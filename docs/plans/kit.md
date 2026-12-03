@@ -563,8 +563,12 @@ which CI runs at the merge.
   - tests first: an archive whose `aye.toml` names `vendor/inner`
     (inside): builds, and the lock has no line for `inner`; `../x`, an
     absolute path, and a symbolic link in the archive that points out:
-    each E0129 at its line, nothing written to the lock.
-  - The check of point 10 on the canonical directory.
+    each E0129 at its line, nothing written to the lock. Also the
+    vendored `vendor/inner` naming a path out of the archive
+    (`../../../x`): E0129 at the line in the inner `aye.toml`; and
+    naming a sibling inside the archive (`../other`): builds.
+  - The check of point 10 on the canonical directory, for every
+    package whose directory is inside an archive's tree.
   - `src/codes.rs`: E0129 with a wrong and a fixed example (the
     `file:///tmp/lib.tar.gz` mechanism of `examples_are_accurate` makes
     the archive; extend it if the example needs an `aye.toml` inside).
