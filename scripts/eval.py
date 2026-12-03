@@ -12,12 +12,19 @@ copy of it, the prompt asks for a change, and the agent may also Grep and
 Glob. check.sh judges the changed dir; the change is saved as <task>-<run>.diff.
 solution/ and the optional trap/ are overlays on start/.
 
+A task with prompt.any.md (language-neutral) also runs in another
+language: --lang go|rust|zig gives the agent that text and a Bash tool
+limited to the language's toolchain command; check.sh <dir> <lang> builds
+the work dir with tests/eval/build.sh. A solution.<lang>/ dir is that
+language's reference.
+
   python3 scripts/eval.py --self-test     every solution.aye passes its
                                           check.sh; every check.sh rejects
                                           an empty program; for a seeded
                                           task, check.sh rejects start/,
                                           passes start/ + solution/ and
-                                          rejects start/ + trap/
+                                          rejects start/ + trap/; every
+                                          solution.<lang>/ passes check.sh
   python3 scripts/eval.py --runs 1        run the agents, write the table to
                                           docs/aye-eval.md, transcripts to
                                           target/eval/<stamp>/
@@ -46,6 +53,7 @@ WORK_ROOT = "/tmp/aye-eval"
 STD_MODULE = re.compile(r"\bstd\.([a-z]+)")
 ERROR_CODE = re.compile(r"error\[(E\d{4})\]")
 FINDINGS = "## Findings"
+LANGS = ("aye", "go", "rust", "zig")
 EMPTY_PROGRAM = "pub fn main() {\n}\n"
 
 AYE_COMMANDS = (
@@ -89,7 +97,47 @@ change meets every requirement.
 """
 
 
-def tasks(selected):
+# Per language other than aye: its name, the one command Bash may run, the
+# subcommands counted as check calls, and the prompt footer.
+OTHER_LANGS = {
+    "go": ("Go", "go", ("build", "vet"), """
+Work in the current directory and write the program as a Go module named
+`items`: `go.mod` and `main.go` (more files if you like). You may use
+third-party modules. In Bash you can run only `go` commands, for example
+`go mod init items`, `go build`, `go vet .` and `go mod tidy`. Each Bash
+call must be one `go` command: `&&`, `;`, pipes and other commands are
+refused. The program is built with `go build` in this directory. Stop
+when `go build` succeeds and you believe the program meets every
+requirement.
+"""),
+    "rust": ("Rust", "cargo", ("build", "check", "clippy"), """
+Work in the current directory and write the program as a Cargo package
+named `items` with one binary: `Cargo.toml` and `src/main.rs` (more files
+if you like). You may use crates. In Bash you can run only `cargo`
+commands, for example `cargo init --name items`, `cargo add <crate>`,
+`cargo check` and `cargo build --release`. Each Bash call must be one
+`cargo` command: `&&`, `;`, pipes and other commands are refused. The
+program is built with `cargo build --release` in this directory. Stop
+when it builds and you believe the program meets every requirement.
+"""),
+    "zig": ("Zig", "zig", ("build-exe", "ast-check", "build", "test"), """
+Work in the current directory and write the program to `main.zig`, using
+Zig's standard library only. In Bash you can run only `zig` commands, for
+example `zig version`, `zig ast-check main.zig` and
+`zig build-exe -O ReleaseSafe main.zig`. Each Bash call must be one `zig`
+command: `&&`, `;`, pipes and other commands are refused. The program is
+built with `zig build-exe -O ReleaseSafe main.zig`. Stop when it builds
+and you believe the program meets every requirement.
+"""),
+}
+
+# The main source file of each language: saved beside the transcript and
+# scanned for std modules (aye only).
+MAIN_FILE = {"aye": "main.aye", "go": "main.go", "rust": "src/main.rs",
+             "zig": "main.zig"}
+
+
+def tasks(selected, lang="aye"):
     names = sorted(
         d for d in os.listdir(TASKS_DIR)
         if os.path.isfile(os.path.join(TASKS_DIR, d, "check.sh"))
@@ -99,6 +147,13 @@ def tasks(selected):
         if unknown:
             sys.exit(f"unknown task(s): {', '.join(sorted(unknown))}")
         names = [n for n in names if n in selected]
+    if lang != "aye":
+        neutral = [n for n in names if os.path.isfile(
+            os.path.join(TASKS_DIR, n, "prompt.any.md"))]
+        if selected and len(neutral) < len(names):
+            sys.exit(f"--lang {lang}: no prompt.any.md in "
+                     + ", ".join(n for n in names if n not in neutral))
+        names = neutral
     return names
 
 
@@ -108,12 +163,14 @@ def env_with(aye):
     return env
 
 
-def run_check(task, workdir, env):
-    """Runs the task's check.sh on workdir; returns (passed, output)."""
+def run_check(task, workdir, env, lang="aye"):
+    """Runs the task's check.sh on workdir; returns (passed, output). A
+    language other than aye is passed as check.sh's second argument."""
     check = os.path.join(TASKS_DIR, task, "check.sh")
     try:
         p = subprocess.run(
-            ["bash", check, workdir], env=env, capture_output=True,
+            ["bash", check, workdir] + ([] if lang == "aye" else [lang]),
+            env=env, capture_output=True,
             text=True, timeout=300,
         )
     except subprocess.TimeoutExpired:
@@ -147,9 +204,28 @@ def self_test_seeded(task, env):
     return ok
 
 
+def self_test_langs(task, env):
+    """Every tests/eval/<task>/solution.<lang>/ passes check.sh <dir> <lang>."""
+    ok = True
+    for lang in LANGS[1:]:
+        src = os.path.join(TASKS_DIR, task, f"solution.{lang}")
+        if not os.path.isdir(src):
+            continue
+        with tempfile.TemporaryDirectory(prefix=f"aye-eval-{task}-{lang}-") as d:
+            shutil.copytree(src, d, dirs_exist_ok=True)
+            good, out = run_check(task, d, env, lang)
+        print(f"{'ok' if good else 'FAIL'} {task} in {lang}: solution "
+              f"{'passes' if good else 'FAILS'}")
+        if not good:
+            print(out.rstrip())
+        ok = ok and good
+    return ok
+
+
 def self_test(names, env):
     ok = True
     for task in names:
+        ok = self_test_langs(task, env) and ok
         if os.path.isdir(os.path.join(TASKS_DIR, task, "start")):
             ok = self_test_seeded(task, env) and ok
             continue
@@ -170,12 +246,20 @@ def self_test(names, env):
     return 0 if ok else 1
 
 
-AYE_CMD = re.compile(r"(?:^|[|;&(]\s*)aye\s+([a-z-]+)")
+def tool_cmd(tool):
+    """Matches `<tool> <subcommand>` at the start of a command or after a
+    shell separator; group 1 is the subcommand."""
+    return re.compile(r"(?:^|[|;&(]\s*)" + re.escape(tool) + r"\s+([a-z-]+)")
 
 
-def parse_stream(path):
+AYE_CMD = tool_cmd("aye")
+
+
+def parse_stream(path, cmd_re=AYE_CMD, check_subs=("check",)):
     """Summarizes a stream-json transcript. Bash calls that were refused
-    (permission_denials) do not count as `aye` commands. Error codes come
+    (permission_denials) do not count as `aye` commands (or as the
+    toolchain commands that cmd_re matches; check_subs are counted as
+    check calls). Error codes come
     from the results of failed Bash calls only, so the spec's own examples
     (`aye spec` succeeds) do not count."""
     s = {"checks": 0, "cmds": {}, "turns": None, "in_tok": None,
@@ -215,9 +299,9 @@ def parse_stream(path):
     for id, command in bash.items():
         if id in denied:
             continue
-        for sub in AYE_CMD.findall(command):
+        for sub in cmd_re.findall(command):
             s["cmds"][sub] = s["cmds"].get(sub, 0) + 1
-            if sub == "check":
+            if sub in check_subs:
                 s["checks"] += 1
         for code in ERROR_CODE.findall(failed.get(id, "")):
             codes[code] = codes.get(code, 0) + 1
@@ -272,27 +356,39 @@ def seed_diff(start, workdir):
 
 
 def run_agent(task, run, args, env, outdir, stamp):
+    lang = args.lang
     start_dir = os.path.join(TASKS_DIR, task, "start")
     seeded = os.path.isdir(start_dir)
-    prompt = (open(os.path.join(TASKS_DIR, task, "prompt.md")).read()
-              + (SEED_FOOTER if seeded else PROMPT_FOOTER))
-    workdir = os.path.join(WORK_ROOT, stamp, f"{task}-{run}")
+    if lang == "aye":
+        prompt = (open(os.path.join(TASKS_DIR, task, "prompt.md")).read()
+                  + (SEED_FOOTER if seeded else PROMPT_FOOTER))
+        system = SEED_SYSTEM_PROMPT if seeded else SYSTEM_PROMPT
+        tool, check_subs = "aye", ("check",)
+    else:
+        name, tool, check_subs, footer = OTHER_LANGS[lang]
+        prompt = (open(os.path.join(TASKS_DIR, task, "prompt.any.md")).read()
+                  + footer)
+        system = (f"You are writing a program in {name}. Work only in the "
+                  f"current directory; in Bash you can run only `{tool}` "
+                  "commands.")
+    tag = task if lang == "aye" else f"{task}-{lang}"
+    workdir = os.path.join(WORK_ROOT, stamp, f"{tag}-{run}")
     os.makedirs(workdir, mode=0o700)
     if seeded:
         shutil.copytree(start_dir, workdir, dirs_exist_ok=True)
-    base = os.path.join(outdir, f"{task}-{run}")
+    base = os.path.join(outdir, f"{tag}-{run}")
     cmd = [
         args.claude, "-p", prompt,
         "--model", args.model,
         "--output-format", "stream-json", "--verbose",
         "--max-turns", str(args.max_turns),
         "--tools", "Bash,Edit,Glob,Grep,Read,Write" if seeded else "Bash,Edit,Read,Write",
-        "--allowedTools", "Write", "Edit", "Read", "Bash(aye *)",
+        "--allowedTools", "Write", "Edit", "Read", f"Bash({tool} *)",
         *(["Grep", "Glob"] if seeded else []),
         "--permission-mode", "dontAsk",
         "--safe-mode", "--strict-mcp-config", "--restricted",
         "--no-session-persistence",
-        "--append-system-prompt", SEED_SYSTEM_PROMPT if seeded else SYSTEM_PROMPT,
+        "--append-system-prompt", system,
     ]
     start = time.time()
     with open(base + ".jsonl", "w") as out, open(base + ".err", "w") as err:
@@ -302,8 +398,8 @@ def run_agent(task, run, args, env, outdir, stamp):
         except subprocess.TimeoutExpired:
             err.write(f"eval.py: killed after {args.timeout} s\n")
     wall = time.time() - start
-    s = parse_stream(base + ".jsonl")
-    main = os.path.join(workdir, "main.aye")
+    s = parse_stream(base + ".jsonl", tool_cmd(tool), check_subs)
+    main = os.path.join(workdir, MAIN_FILE[lang])
     s["std"] = ""
     if seeded:
         diff, changed = seed_diff(start_dir, workdir)
@@ -313,17 +409,18 @@ def run_agent(task, run, args, env, outdir, stamp):
                                if c.endswith(".aye"))
         passed, check_out = run_check(task, workdir, env)
     elif os.path.exists(main):
-        shutil.copy(main, base + ".aye")
-        s["std"] = std_modules([main])
-        passed, check_out = run_check(task, workdir, env)
+        shutil.copy(main, base + os.path.splitext(main)[1])
+        if lang == "aye":
+            s["std"] = std_modules([main])
+        passed, check_out = run_check(task, workdir, env, lang)
     else:
-        passed, check_out = False, "no main.aye\n"
+        passed, check_out = False, f"no {MAIN_FILE[lang]}\n"
     with open(base + ".check.txt", "w") as f:
         f.write(check_out)
     if not args.keep:
         shutil.rmtree(workdir, ignore_errors=True)
-    s.update(task=task, run=run, passed=passed, wall=wall)
-    print(f"{task} run {run}: {'pass' if passed else 'FAIL'}, "
+    s.update(task=task, lang=lang, run=run, passed=passed, wall=wall)
+    print(f"{tag} run {run}: {'pass' if passed else 'FAIL'}, "
           f"{s['checks']} checks, {s['turns']} turns, {wall:.0f} s, "
           f"end {s['end']}", flush=True)
     return s
@@ -343,38 +440,43 @@ def fmt_int(v):
     return "–" if v is None else f"{v:,}"
 
 
-def table_rows(text):
-    """The result rows of the table in `text`: (task, line) in order."""
+def table_rows(text, width=None):
+    """The result rows of the table in `text`: ((task, lang), line) in
+    order. A row from before the Lang column gets `aye`; with `width` (the
+    header's count of `|`), a row from before the Error codes column gets
+    an empty cell."""
     rows = []
     for line in text.split("\n"):
         if line.startswith("| ") and not line.startswith("| Task |"):
-            rows.append((line.split("|")[1].strip(), line))
+            cells = line.split("|")
+            if cells[2].strip().isdigit():
+                cells.insert(2, " aye ")
+            if width is not None and len(cells) <= width:
+                cells.insert(-2, "  ")
+            rows.append(((cells[1].strip(), cells[2].strip()), "|".join(cells)))
     return rows
 
 
 def merge_doc(new, old):
-    """`new` (a full doc of the tasks that ran), with the rows of the tasks
-    it lacks kept from `old`, in `old`'s order; rows of tasks that ran are
-    replaced where they stood, new tasks go last."""
+    """`new` (a full doc of the tasks that ran), with the rows of the
+    (task, language) pairs it lacks kept from `old`, in `old`'s order; rows
+    of pairs that ran are replaced where they stood, new pairs go last."""
     if old is None:
         return new
     width = next(l for l in new.split("\n") if l.startswith("| Task |")).count("|")
     fresh = {}
-    for task, line in table_rows(new):
-        fresh.setdefault(task, []).append(line)
+    for key, line in table_rows(new):
+        fresh.setdefault(key, []).append(line)
     merged, done = [], set()
-    for task, line in table_rows(old):
-        if task in fresh:
-            if task not in done:
-                merged += fresh[task]
-                done.add(task)
+    for key, line in table_rows(old, width):
+        if key in fresh:
+            if key not in done:
+                merged += fresh[key]
+                done.add(key)
         else:
-            cells = line.split("|")
-            if len(cells) <= width:
-                cells.insert(-2, "  ")
-            merged.append("|".join(cells))
-    for task, ls in fresh.items():
-        if task not in done:
+            merged.append(line)
+    for key, ls in fresh.items():
+        if key not in done:
             merged += ls
     out, placed = [], False
     for line in new.split("\n"):
@@ -386,7 +488,7 @@ def merge_doc(new, old):
             out.append(line)
     text = "\n".join(out)
     n = len(merged)
-    p = sum(1 for m in merged if m.split("|")[3].strip() == "yes")
+    p = sum(1 for m in merged if m.split("|")[4].strip() == "yes")
     return re.sub(r"Passed \d+ of \d+ runs\.", f"Passed {p} of {n} runs.", text)
 
 
@@ -407,20 +509,26 @@ def write_doc(results, args, outdir):
         "`main.aye`. A task with `start/` asks for a change instead: the dir "
         "starts as a copy of `start/`, Grep and Glob are allowed too, "
         "`check.sh` judges the changed dir, the change is in `<task>-<run>.diff`.",
+        "- Lang other than `aye` (`--lang go|rust|zig`, tasks with "
+        "`prompt.any.md`): the agent gets the language-neutral prompt and "
+        "`Bash(go *)`, `Bash(cargo *)` or `Bash(zig *)` instead of `aye`; "
+        "`check.sh <dir> <lang>` builds it with `tests/eval/build.sh`; the "
+        "check calls column counts `go build`/`vet`, `cargo build`/`check`/"
+        "`clippy`, or `zig build-exe`/`ast-check`/`build`/`test`.",
         "- Error codes: the compiler error codes in the results of the agent's "
         "failed `aye` calls, with counts.",
         "- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, "
         "`--aye <binary>`); `--self-test` checks the tasks. Transcripts: "
         f"`{rel_out}/` (not in git).",
         "",
-        "| Task | Run | Pass | `aye check` calls | Turns | Input tokens | "
+        "| Task | Lang | Run | Pass | Check calls | Turns | Input tokens | "
         "Output tokens | Cost (USD) | Wall (s) | Refused calls | std modules | Error codes | End |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
         cost = "–" if r["cost"] is None else f"{r['cost']:.2f}"
         lines.append(
-            f"| {r['task']} | {r['run']} | {'yes' if r['passed'] else 'no'} | "
+            f"| {r['task']} | {r.get('lang', 'aye')} | {r['run']} | {'yes' if r['passed'] else 'no'} | "
             f"{r['checks']} | {fmt_int(r['turns'])} | {fmt_int(r['in_tok'])} | "
             f"{fmt_int(r['out_tok'])} | {cost} | {r['wall']:.0f} | {r['denied']} | {r['std'] or '–'} | {r['errors']} | {r['end']} |"
         )
@@ -452,16 +560,20 @@ def main():
     ap.add_argument("--keep", action="store_true",
                     help="keep the agents' working directories")
     ap.add_argument("--jobs", type=int, default=5, help="runs at once")
+    ap.add_argument("--lang", default="aye", choices=LANGS,
+                    help="language the agents write (not aye: only tasks "
+                         "with prompt.any.md)")
     args = ap.parse_args()
 
     args.aye = os.path.abspath(args.aye)
     if not os.access(args.aye, os.X_OK):
         sys.exit(f"no aye binary at {args.aye} (build it, or pass --aye)")
     env = env_with(args.aye)
-    names = tasks([t for t in args.tasks.split(",") if t])
-
     if args.self_test:
-        return self_test(names, env)
+        return self_test(tasks([t for t in args.tasks.split(",") if t]), env)
+    names = tasks([t for t in args.tasks.split(",") if t], args.lang)
+    if not names:
+        sys.exit(f"no task to run in {args.lang}")
 
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     outdir = os.path.join(ROOT, "target", "eval", stamp)
