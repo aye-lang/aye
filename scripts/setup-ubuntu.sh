@@ -30,10 +30,10 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 $SUDO apt-get update
 $SUDO apt-get install -y --no-install-recommends \
-    ca-certificates curl git gnupg build-essential pkg-config \
+    ca-certificates curl git gnupg build-essential pkg-config xz-utils \
     clang lld libclang-dev libclang-rt-18-dev \
     libcurl4-openssl-dev libfreetype-dev libsdl2-dev libsqlite3-dev \
-    fonts-dejavu-core python3 apache2-utils golang-go
+    fonts-dejavu-core python3 apache2-utils wrk golang-go
 
 # wasi-sdk (see the header). /opt/wasi-sdk/resource is its clang
 # resource directory under a name without the clang version.
@@ -50,6 +50,24 @@ if [ ! -x /opt/wasi-sdk/bin/clang ]; then
 fi
 printf 'export AYE_WASI_CLANG=/opt/wasi-sdk/bin/clang\nexport AYE_WASI_SYSROOT=/opt/wasi-sdk/share/wasi-sysroot\nexport AYE_WASI_RESOURCE_DIR=/opt/wasi-sdk/resource\n' \
     | $SUDO tee /etc/profile.d/aye-wasi.sh >/dev/null
+
+# Zig, for the eval's language comparison (tests/eval/build.sh): the
+# release tarball from ziglang.org in /opt/zig, pinned by version and
+# SHA-256 (from ziglang.org/download/index.json), zig in /usr/local/bin.
+ZIG=0.17.1
+if ! [ -x /opt/zig/zig ] || [ "$(/opt/zig/zig version)" != "$ZIG" ]; then
+    case "$(uname -m)" in
+    aarch64) arch=aarch64 sum=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;;
+    *) arch=x86_64 sum=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;;
+    esac
+    curl -fsSL "https://ziglang.org/download/$ZIG/zig-$arch-linux-$ZIG.tar.xz" -o /tmp/zig.tar.xz
+    echo "$sum  /tmp/zig.tar.xz" | sha256sum -c -
+    $SUDO rm -rf /opt/zig "/opt/zig-$arch-linux-$ZIG"
+    $SUDO tar -xJf /tmp/zig.tar.xz -C /opt
+    $SUDO mv "/opt/zig-$arch-linux-$ZIG" /opt/zig
+    rm -f /tmp/zig.tar.xz
+    $SUDO ln -sf /opt/zig/zig /usr/local/bin/zig
+fi
 
 # Node 22 (apt's nodejs is older).
 if ! command -v node >/dev/null 2>&1 || ! node --version | grep -q '^v22\.'; then

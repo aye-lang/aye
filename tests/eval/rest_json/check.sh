@@ -1,15 +1,18 @@
 #!/bin/bash
-# check.sh <dir>: build <dir>/main.aye with `aye` from PATH, start it on a
+# check.sh <dir> [lang]: build <dir> with ../build.sh (lang aye, go, rust or
+# zig; default aye: <dir>/main.aye with `aye` from PATH), start it on a
 # free port and run a scripted curl sequence against it. JSON bodies are
 # compared after parsing (whitespace and key order are free). Exit 0 when
 # every case passes.
 set -u
 D=$(cd "$1" && pwd)
+LANG_=${2:-aye}
+BUILD=$(cd "$(dirname "$0")/.." && pwd)/build.sh
 T=$(mktemp -d)
 PID=
 trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$T"' EXIT
 cd "$T"
-aye build "$D/main.aye" -o "$T/prog" >"$T/build.log" 2>&1 || {
+bash "$BUILD" "$LANG_" "$D" "$T/prog" >"$T/build.log" 2>&1 || {
     echo "FAIL build"; tail -n 20 "$T/build.log"; exit 1
 }
 PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
