@@ -1,0 +1,35 @@
+test "every path frees: 3 failure points tried" ... ok (N ms)
+test "a missing errdefer is named" ... FAILED (N ms)
+    error: leak on an out-of-memory path: allocation 1 failed and the function returned OutOfMemory; live allocations left: 1 (16 bytes)
+        still live: allocation 0 (16 bytes)
+    hint: an errdefer (or defer) that frees each one is missing on the path taken when allocation 1 fails
+    error: Leak
+    error return trace:
+    std/testing/testing.aye:204:13
+    tests/tests/std_testing_failing.aye:82:9
+test "a swallowed failure that frees everything passes" ... ok (N ms)
+test "a swallowed failure that leaks is named" ... FAILED (N ms)
+    error: leak on an out-of-memory path: allocation 1 failed and the function returned success; live allocations left: 1 (8 bytes)
+        still live: allocation 0 (8 bytes)
+    hint: the function handled the failure of allocation 1 and returned success; a defer that frees each one is missing on that path (an errdefer runs only on error)
+    error: Leak
+    error return trace:
+    std/testing/testing.aye:204:13
+    tests/tests/std_testing_failing.aye:93:9
+test "each grow is an allocation that can fail" ... ok (N ms)
+test "a failed grow leaves the old block valid and live" ... ok (N ms)
+test "no fail index: nothing fails" ... ok (N ms)
+test "a double free is named" ... FAILED (N ms)
+    error: with no allocation failed, the function freed memory that was not live; bad frees: 1 (a second free, or memory not from its allocator)
+    error: BadFree
+    error return trace:
+    std/testing/testing.aye:199:13
+    tests/tests/std_testing_failing.aye:156:9
+test "OutOfMemory with no failed allocation is named" ... FAILED (N ms)
+    error: the function returned OutOfMemory but no allocation failed; allocations made: 1
+    error: UnexpectedOutOfMemory
+    error return trace:
+    std/testing/testing.aye:189:17
+    tests/tests/std_testing_failing.aye:161:9
+
+5 passed; 4 failed; 1 modules; N ms
