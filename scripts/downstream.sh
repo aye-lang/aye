@@ -5,7 +5,8 @@
 #
 #     sh scripts/downstream.sh
 #
-# Clones (or updates) target/downstream/dweller at the rev in
+# Fetches target/downstream/dweller (git init in place when it has no .git,
+# e.g. when CI restored only its cached target/) at the rev in
 # tests/downstream/DWELLER_REV, then runs inside it, with
 # AYE=<this checkout>/target/release/aye (override with AYE):
 #
@@ -33,11 +34,11 @@ mkdir -p "$root/target/downstream"
 : > "$log"
 
 fetch() {
-    if [ -d "$dir/.git" ]; then
-        git -C "$dir" fetch --quiet origin
-    else
-        git clone --quiet https://github.com/aye-lang/dweller "$dir"
+    if [ ! -d "$dir/.git" ]; then
+        git init --quiet "$dir"
+        git -C "$dir" remote add origin https://github.com/aye-lang/dweller
     fi
+    git -C "$dir" fetch --quiet origin
     git -C "$dir" checkout --quiet --detach "$rev"
 }
 
