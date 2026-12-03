@@ -2547,7 +2547,17 @@ impl<'a> Checker<'a> {
                 _ => unreachable!(),
             },
             TExprKind::Binary { op, lhs, rhs } => {
-                let (l, r) = (self.fold_in(lhs, frame)?, self.fold_in(rhs, frame)?);
+                let l = self.fold_in(lhs, frame)?;
+                // `&&` and `||` short-circuit as at run time: the right
+                // operand is computed only when the left one does not
+                // decide the result (it was type-checked all the same).
+                match (op, &l) {
+                    (BinOp::And, ConstVal::Bool(false)) | (BinOp::Or, ConstVal::Bool(true)) => {
+                        return Ok(l);
+                    }
+                    _ => {}
+                }
+                let r = self.fold_in(rhs, frame)?;
                 let op = *op;
                 let cmp = |o: std::cmp::Ordering| match op {
                     BinOp::Eq => o.is_eq(),
