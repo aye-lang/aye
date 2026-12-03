@@ -18,7 +18,7 @@ fn two(c: bool) i64 {
 }
 
 fn empty(c: bool) i64 {
-    return if c { 1 } else { }
+    return if c { 1 } else {}
 }
 
 pub fn main() {

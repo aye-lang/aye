@@ -1,0 +1,2 @@
+if_expr_all_leave.aye:2:18: error[E0124]: `if` used as a value, but every branch returns, breaks or continues: write it as a statement, or give a branch a value
+if_expr_all_leave.aye:10:22: error[E0124]: `if` used as a value, but every branch returns, breaks or continues: write it as a statement, or give a branch a value

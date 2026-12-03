@@ -1,0 +1,4 @@
+if_expr_not_single.aye:3:9: error[E0127]: a branch of an `if` used as a value is one expression, or `return [value]`, `break` or `continue`: to run statements, write the `if` as a statement and assign in it
+if_expr_not_single.aye:10:21: error[E0127]: a branch of an `if` used as a value is one expression, or `return [value]`, `break` or `continue`: to run statements, write the `if` as a statement and assign in it
+if_expr_not_single.aye:16:9: error[E0127]: a branch of an `if` used as a value is one expression, or `return [value]`, `break` or `continue`: to run statements, write the `if` as a statement and assign in it
+if_expr_not_single.aye:21:29: error[E0127]: a branch of an `if` used as a value is one expression, or `return [value]`, `break` or `continue`: to run statements, write the `if` as a statement and assign in it
