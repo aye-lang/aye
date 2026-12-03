@@ -1,0 +1,199 @@
+import std
+import std.mem.Allocator
+
+/// A new image of `size` with the layout of `src` (Rgba filtered premultiplied); free it with `deinit`. Invalid if a side is 0 or `src.pixels.len` does not match its size.
+/// The filter is a triangle whose support grows with the reduction: an
+/// area average when shrinking, bilinear when enlarging, each axis on
+/// its own; it is not a sharp filter (no Lanczos). The same size gives
+/// a copy. Unsupported if a side is over 16384, as in `decode`.
+pub fn resize(alloc: Allocator, src: *Image, size: Size) ImageError!Image {
+    try checkPixelsMatch(src)
+    try checkSide(size.width, size.height)
+    if size.width == src.width && size.height == src.height {
+        let copy = try alloc.alloc(0 as u8, src.pixels.len)
+        std.mem.copy(copy, src.pixels)
+        return Image { width: src.width, height: src.height, layout: src.layout, pixels: copy }
+    }
+    let bytes_per_pixel = channels(src.layout)
+    let columns = try resizeTaps(alloc, src.width, size.width)
+    defer columns.deinit(alloc)
+    let rows = try resizeTaps(alloc, src.height, size.height)
+    defer rows.deinit(alloc)
+    // Rows of `size.width` pixels, `src.height` of them, between the passes.
+    let between = try alloc.alloc(0 as u16, size.width * src.height * bytes_per_pixel)
+    defer alloc.free(between)
+    let pixels = try alloc.alloc(0 as u8, size.width * size.height * bytes_per_pixel)
+    resizeRows(src, &columns, size.width, between)
+    resizeColumns(between, src.layout, &rows, size.width, pixels)
+    return Image { width: size.width, height: size.height, layout: src.layout, pixels: pixels }
+}
+
+// Weights are fixed point: RESIZE_ONE is a weight of 1.
+let RESIZE_SHIFT: u32 = 14
+let RESIZE_ONE: u32 = 16384
+
+// Which source pixels make each output pixel along one axis: output `i`
+// is the weighted sum of `count[i]` source pixels from `first[i]`, with
+// the weights `weights[i * stride..i * stride + count[i]]`, which sum to
+// RESIZE_ONE.
+struct ResizeTaps {
+    first: []mut usize
+    count: []mut usize
+    weights: []mut u32
+    stride: usize
+
+    fn deinit(self: *Self, alloc: Allocator) {
+        alloc.free(self.first)
+        alloc.free(self.count)
+        alloc.free(self.weights)
+    }
+}
+
+// The taps of one axis from `src_len` pixels to `dst_len`.
+//
+// Positions are integers in units of 1 / (2 * dst_len) source pixels:
+// source pixel `i` is centred at (2i + 1) * dst_len and output pixel `x`
+// at (2x + 1) * src_len. The triangle reaches `reach` from its centre:
+// one source pixel when enlarging (bilinear), one output pixel when
+// shrinking (an area average). So the weights are exact, and the same on
+// every machine.
+fn resizeTaps(alloc: Allocator, src_len: usize, dst_len: usize) ImageError!ResizeTaps {
+    let reach = 2 * std.math.maxOf(usize, src_len, dst_len)
+    // Whole source pixels on each side of the nearest one that the
+    // triangle can touch: ceil(reach / (2 * dst_len)).
+    let radius = (reach + 2 * dst_len - 1) / (2 * dst_len)
+    let stride = 2 * radius + 1
+    let first = try alloc.alloc(0 as usize, dst_len)
+    errdefer alloc.free(first)
+    let count = try alloc.alloc(0 as usize, dst_len)
+    errdefer alloc.free(count)
+    let weights = try alloc.alloc(0 as u32, dst_len * stride)
+    for x in 0..dst_len {
+        let nearest = (2 * x + 1) * src_len / (2 * dst_len)
+        var start: usize = 0
+        if nearest > radius {
+            start = nearest - radius
+        }
+        var end = std.math.minOf(usize, nearest + radius + 1, src_len)
+        while resizeRawWeight(start, x, src_len, dst_len, reach) == 0 {
+            start += 1
+        }
+        while resizeRawWeight(end - 1, x, src_len, dst_len, reach) == 0 {
+            end -= 1
+        }
+        first[x] = start
+        count[x] = end - start
+        let row = weights[x * stride..x * stride + count[x]]
+        var total: u64 = 0
+        for k in 0..row.len {
+            row[k] = resizeRawWeight(start + k, x, src_len, dst_len, reach)
+            total += row[k] as u64
+        }
+        // Each weight is the step of the rounded running total, so the
+        // weights sum to exactly RESIZE_ONE.
+        var running: u64 = 0
+        var given: u32 = 0
+        for k in 0..row.len {
+            running += row[k] as u64
+            let rounded = ((running * (RESIZE_ONE as u64) + total / 2) / total) as u32
+            row[k] = rounded - given
+            given = rounded
+        }
+    }
+    return ResizeTaps { first: first, count: count, weights: weights, stride: stride }
+}
+
+// The triangle's height at source pixel `i` for output pixel `x`, in
+// the units of `resizeTaps`: `reach` at the centre, 0 at `reach` and
+// beyond.
+fn resizeRawWeight(i: usize, x: usize, src_len: usize, dst_len: usize, reach: usize) u32 {
+    let source_centre = (2 * i + 1) * dst_len
+    let output_centre = (2 * x + 1) * src_len
+    let distance = if source_centre > output_centre { source_centre - output_centre } else { output_centre - source_centre }
+    if distance >= reach {
+        return 0
+    }
+    return (reach - distance) as u32
+}
+
+// The horizontal pass: each row of `src` to `width` pixels in `between`.
+//
+// Values in `between` are scaled by 255, so that a premultiplied color
+// keeps its precision: a color c of alpha a is c * a, and an alpha, or a
+// channel of an image without alpha, is v * 255. Both are at most 65025.
+fn resizeRows(src: *Image, columns: *ResizeTaps, width: usize, between: []mut u16) {
+    let bytes_per_pixel = channels(src.layout)
+    let has_alpha = src.layout == Layout.Rgba
+    let color_channels = if has_alpha { 3 } else { bytes_per_pixel }
+    let src_row_bytes = src.width * bytes_per_pixel
+    for y in 0..src.height {
+        let row = src.pixels[y * src_row_bytes..(y + 1) * src_row_bytes]
+        for x in 0..width {
+            var sums = [4]u32{0, 0, 0, 0}
+            let taps = columns.weights[x * columns.stride..x * columns.stride + columns.count[x]]
+            for k, weight in taps {
+                let pixel = (columns.first[x] + k) * bytes_per_pixel
+                let alpha: u32 = if has_alpha { row[pixel + 3] as u32 } else { 255 }
+                for c in 0..color_channels {
+                    sums[c] += weight * (row[pixel + c] as u32 * alpha)
+                }
+                if has_alpha {
+                    sums[3] += weight * (alpha * 255)
+                }
+            }
+            let at = (y * width + x) * bytes_per_pixel
+            for c in 0..bytes_per_pixel {
+                between[at + c] = resizeRound(sums[c]) as u16
+            }
+        }
+    }
+}
+
+// The vertical pass: the rows of `between`, `width` pixels each, to the
+// rows of `pixels`, unscaled (see `resizeRows`).
+fn resizeColumns(between: []u16, layout: Layout, rows: *ResizeTaps, width: usize, pixels: []mut u8) {
+    let bytes_per_pixel = channels(layout)
+    let height = pixels.len / (width * bytes_per_pixel)
+    for y in 0..height {
+        let taps = rows.weights[y * rows.stride..y * rows.stride + rows.count[y]]
+        for x in 0..width {
+            var sums = [4]u32{0, 0, 0, 0}
+            for k, weight in taps {
+                let at = ((rows.first[y] + k) * width + x) * bytes_per_pixel
+                for c in 0..bytes_per_pixel {
+                    sums[c] += weight * (between[at + c] as u32)
+                }
+            }
+            let at_out = (y * width + x) * bytes_per_pixel
+            let pixel = pixels[at_out..at_out + bytes_per_pixel]
+            if layout == Layout.Rgba {
+                resizeStorePremultiplied(sums, pixel)
+            } else {
+                for c in 0..bytes_per_pixel {
+                    pixel[c] = ((resizeRound(sums[c]) + 127) / 255) as u8
+                }
+            }
+        }
+    }
+}
+
+// One Rgba pixel from the sums of the vertical pass: alpha unscaled, the
+// colors divided by it (straight alpha again). A pixel of alpha 0 is
+// transparent black.
+fn resizeStorePremultiplied(sums: [4]u32, pixel: []mut u8) {
+    let alpha = resizeRound(sums[3])
+    pixel[3] = ((alpha + 127) / 255) as u8
+    for c in 0..3 {
+        if alpha == 0 {
+            pixel[c] = 0
+        } else {
+            let color = (resizeRound(sums[c]) * 255 + alpha / 2) / alpha
+            pixel[c] = std.math.minOf(u32, color, 255) as u8
+        }
+    }
+}
+
+// A weighted sum back to the units of its values, rounded.
+fn resizeRound(sum: u32) u32 {
+    return (sum + RESIZE_ONE / 2) >> RESIZE_SHIFT
+}

@@ -110,7 +110,7 @@ fn image_path_dependency() {
 }
 
 /// The public names of the image package (decision 5's draft, as far as
-/// P5.S3 builds it): the start of each declaration as `aye doc
+/// P5.S4 builds it): the start of each declaration as `aye doc
 /// --signatures` prints it.
 const IMAGE_API: &[&str] = &[
     "pub enum Layout {",
@@ -124,6 +124,8 @@ const IMAGE_API: &[&str] = &[
     "pub fn decode(alloc: Allocator, data: []u8) ImageError!Image",
     "pub fn decodeScaled(alloc: Allocator, data: []u8, max_side: usize) ImageError!Image",
     "pub fn fit(size: Size, max_side: usize) Size",
+    "pub fn resize(alloc: Allocator, src: *Image, size: Size) ImageError!Image",
+    "pub fn convert(alloc: Allocator, src: *Image, layout: Layout) ImageError!Image",
 ];
 
 #[test]
