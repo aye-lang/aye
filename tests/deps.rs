@@ -1145,3 +1145,89 @@ fn cimport_same_header_that_includes_different_files_stays_two_modules() {
     assert!(errors[0].contains("error[E0096]"), "{err}");
     assert!(errors[0].contains("C function `twopt_sum`"), "{err}");
 }
+
+// ------------------------------------------ `aye test` of a tree of packages (P4.S8)
+//
+// `aye test` in the top directory of `tests/deps/nested/`: every package
+// directory is a root of its own (decision K4, point 13), so each of the
+// five packages' tests runs once, `json`'s too although `web` and `cli`
+// both reach it. The lines of a test name its package by its path from
+// the top (`json: ...`).
+
+/// The lines of `out` that report a test.
+fn test_lines(out: &str) -> Vec<&str> {
+    out.lines().filter(|l| l.starts_with("test \"")).collect()
+}
+
+#[test]
+fn aye_test_at_the_top_runs_each_package_once() {
+    let n = Nested::new("aye-test-top");
+    let (out, err, code) = n.aye_in("", &["test"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let names: Vec<&str> = test_lines(&out)
+        .iter()
+        .map(|l| l.split(" ... ").next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "test \"app: app own test\"",
+            "test \"cli: cli own test\"",
+            "test \"json: json own test\"",
+            "test \"util: util own test\"",
+            "test \"web: web own test\"",
+        ],
+        "{out}"
+    );
+    assert!(
+        test_lines(&out).iter().all(|l| l.contains(" ... ok (")),
+        "{out}"
+    );
+    assert_eq!(out.matches("json own test").count(), 1, "{out}");
+    assert!(out.contains("\n5 passed; 0 failed; 5 modules; "), "{out}");
+}
+
+#[test]
+fn aye_test_in_web_runs_webs_tests_with_its_own_deps() {
+    let n = Nested::new("aye-test-web");
+    // `web`'s own `aye.toml` names another `util`: its test sees it.
+    n.write(
+        "util2/util.aye",
+        "pub fn inc(n: i64) i64 {\n    return n + 100\n}\n",
+    );
+    let toml = n
+        .read("web/aye.toml")
+        .replace("\"../util\"", "\"../util2\"");
+    n.write("web/aye.toml", &toml);
+    let web = n
+        .read("web/web.aye")
+        .replace("@expectEqual(2, make(1).n)", "@expectEqual(101, make(1).n)");
+    n.write("web/web.aye", &web);
+    let (out, err, code) = n.aye_in("web", &["test"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(test_lines(&out).len(), 1, "{out}");
+    assert!(out.starts_with("test \"web own test\" ... ok ("), "{out}");
+    assert!(out.contains("\n1 passed; 0 failed; 1 modules; "), "{out}");
+}
+
+#[test]
+fn aye_test_at_the_top_reports_a_failing_json_test_once() {
+    let n = Nested::new("aye-test-fail");
+    let json = n
+        .read("json/json.aye")
+        .replace("@expectEqual(0, hits)", "@expectEqual(1, hits)");
+    n.write("json/json.aye", &json);
+    let (out, err, code) = n.aye_in("", &["test"]);
+    assert_eq!((code, err.as_str()), (Some(1), ""), "{out}");
+    assert!(
+        out.contains("test \"json: json own test\" ... FAILED ("),
+        "{out}"
+    );
+    assert!(
+        out.contains("    ./json/json.aye:8:5: assertion failed: expected 1, found 0\n"),
+        "{out}"
+    );
+    assert_eq!(out.matches("FAILED").count(), 1, "{out}");
+    assert_eq!(out.matches("json own test").count(), 1, "{out}");
+    assert!(out.contains("\n4 passed; 1 failed; 5 modules; "), "{out}");
+}

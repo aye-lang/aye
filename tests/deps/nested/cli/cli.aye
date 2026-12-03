@@ -7,3 +7,7 @@ pub fn read(v: json.Value) i64 {
 pub fn hits() i64 {
     return json.hits
 }
+
+test "cli own test" {
+    @expectEqual(0, hits())
+}
