@@ -2696,8 +2696,8 @@ pub fn main() {
 "#,
 }
 E0124 = 124 {
-    "`match` value where every arm leaves",
-    "A `match` used as a value (such as `let v = match ...`) needs an arm that gives a value. When every arm is a block that ends in `return`, `break` or `continue`, the `match` never produces one. Write the `match` as a statement, or give an arm a value.",
+    "`match` or `if` value where every arm leaves",
+    "A `match` or `if` used as a value (such as `let v = match ...`) needs an arm or branch that gives a value. When every one ends in `return`, `break` or `continue`, it never produces one. Write the `match` or `if` as a statement, or give an arm a value.",
     r#"fn pick(n: i64) i64 {
     let v = match n {
         0 => {
@@ -2749,6 +2749,79 @@ fn die(msg: []u8) noreturn {
 
 pub fn main() {
     die("bye")
+}
+"#,
+}
+E0126 = 126 {
+    "`if` value without `else`",
+    "An `if` used as a value (such as `let v = if ...`) must give a value whichever way the condition goes, so it needs a final `else`. Add one, or write the `if` as a statement.",
+    r#"fn limit(n: i64) i64 {
+    let v = if n > 10 { 10 }
+    return v
+}
+
+pub fn main() {
+    @println(limit(12))
+}
+"#,
+    r#"fn limit(n: i64) i64 {
+    let v = if n > 10 { 10 } else { n }
+    return v
+}
+
+pub fn main() {
+    @println(limit(12))
+}
+"#,
+}
+E0127 = 127 {
+    "`if` value branch that is not one expression",
+    "Each branch of an `if` used as a value holds one expression, or `return [value]`, `break` or `continue`, as the arms of a `match` used as a value do. A `let`, an assignment, several statements or an empty branch are not values. To run statements in a branch, write the `if` as a statement and assign the variable in each branch.",
+    r#"fn limit(n: i64) i64 {
+    let v = if n > 10 {
+        @println("too big")
+        10
+    } else { n }
+    return v
+}
+
+pub fn main() {
+    @println(limit(12))
+}
+"#,
+    r#"fn limit(n: i64) i64 {
+    var v = n
+    if n > 10 {
+        @println("too big")
+        v = 10
+    }
+    return v
+}
+
+pub fn main() {
+    @println(limit(12))
+}
+"#,
+}
+E0128 = 128 {
+    "capture in an `if` value",
+    "An `if` used as a value cannot capture: `if x |v| { ... }` and `else |e| { ... }` are statements. To take the value of an optional or use a fallback, use `orelse`; for an error union, use `catch`. Otherwise write the `if` as a statement.",
+    r#"fn get(o: ?i64) i64 {
+    let v = if o |n| { n } else { 0 }
+    return v
+}
+
+pub fn main() {
+    @println(get(4))
+}
+"#,
+    r#"fn get(o: ?i64) i64 {
+    let v = o orelse 0
+    return v
+}
+
+pub fn main() {
+    @println(get(4))
 }
 "#,
 }

@@ -488,6 +488,14 @@ pub enum ExprKind {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    /// `if c { a } else if d { b } else { e }` used as a value: the
+    /// conditions with their branches, and the `else` branch. A branch is
+    /// an expression, or `return [value]`, `break` or `continue` (a block
+    /// of that statement).
+    If {
+        branches: Vec<(Expr, ArmBody)>,
+        els: Box<ArmBody>,
+    },
     /// `try x`
     Try(Box<Expr>),
     /// `x catch |e| body`; the body is a block or an expression. A body

@@ -685,6 +685,12 @@ pub enum TExprKind {
         scrutinee: Box<TExpr>,
         arms: Vec<TArm>,
     },
+    /// An `if` used as a value: the conditions with their branches, and
+    /// the `else` branch.
+    If {
+        branches: Vec<(TExpr, TArmBody)>,
+        els: Box<TArmBody>,
+    },
     ArrayLit(Vec<TExpr>),
     /// `[N]T{value, ..}`: `value`, evaluated once, in every element.
     ArrayRepeat(Box<TExpr>),
@@ -1470,6 +1476,26 @@ fn is_jump_block(b: &ast::Block) -> bool {
             ..
         }]
     )
+}
+
+/// The order to check the arms of a `match`, or the branches of an `if`,
+/// in. With `decide` (a value without an expected type), the first that is
+/// not an untyped literal, `null` or `unreachable` decides the type, so it
+/// comes first; `unreachable` takes the type of the others, so it comes
+/// last.
+fn arm_order(bodies: &[&ArmBody], decide: bool) -> Vec<usize> {
+    let unreachable = |b: &ArmBody| matches!(b, ArmBody::Expr(x) if matches!(strip_parens(x).kind, ExprKind::Unreachable));
+    let mut order: Vec<usize> = (0..bodies.len()).collect();
+    if decide
+        && let Some(i) = bodies.iter().position(|b| {
+            matches!(b, ArmBody::Expr(x) if !is_untyped(x) && !is_null(x)) && !unreachable(b)
+        })
+    {
+        order.remove(i);
+        order.insert(0, i);
+    }
+    order.sort_by_key(|&i| unreachable(bodies[i]));
+    order
 }
 
 /// Is a `match` at the end of a value block a statement? It is when an arm
@@ -4596,16 +4622,16 @@ impl<'a> Checker<'a> {
                         }
                         Self::void_return(t, s.span)
                     }
-                    // `return match x { ... }`: each arm is returned, so it
-                    // may be an error union, an error or a payload value.
+                    // `return match x { ... }` or `return if ...`: each arm is
+                    // returned, so it may be an error union, an error or a
+                    // payload value.
                     (Some(e), Type::ErrorUnion(..))
-                        if matches!(strip_parens(e).kind, ExprKind::Match { .. }) =>
+                        if matches!(
+                            strip_parens(e).kind,
+                            ExprKind::Match { .. } | ExprKind::If { .. }
+                        ) =>
                     {
-                        TStmtKind::Return(Some(self.match_expr(
-                            strip_parens(e),
-                            Some(&ret),
-                            false,
-                        )?))
+                        TStmtKind::Return(Some(self.expr(strip_parens(e), Some(&ret))?))
                     }
                     (Some(e), Type::ErrorUnion(set, payload)) => {
                         let t = self
@@ -5044,13 +5070,13 @@ impl<'a> Checker<'a> {
     }
 
     /// The type to check `e` with when `ty` is expected: `T` for `?T`, so
-    /// that the value is wrapped; `null` and `match` need `?T` itself.
+    /// that the value is wrapped; `null`, `match` and `if` need `?T` itself.
     fn hint<'t>(e: &ast::Expr, ty: &'t Type) -> &'t Type {
         match ty {
             Type::Optional(inner)
                 if !matches!(
                     strip_parens(e).kind,
-                    ExprKind::Null | ExprKind::Match { .. }
+                    ExprKind::Null | ExprKind::Match { .. } | ExprKind::If { .. }
                 ) =>
             {
                 inner
@@ -5588,6 +5614,7 @@ impl<'a> Checker<'a> {
                 }
             },
             ExprKind::Match { .. } => return self.match_expr(e, expected, false),
+            ExprKind::If { .. } => return self.if_expr(e, expected),
             ExprKind::Str(s) => (
                 TExprKind::Str(s.clone()),
                 Type::Slice(Box::new(Type::Int(IntTy::U8)), false),
@@ -8684,25 +8711,10 @@ impl<'a> Checker<'a> {
         let ExprKind::Match { arms, .. } = &e.kind else {
             unreachable!()
         };
-        // Without an expected type, the first arm that is not an untyped
-        // literal or `null` decides the type of the `match`.
         let mut want = if is_stmt { None } else { expected.cloned() };
-        let mut order: Vec<usize> = (0..arms.len()).collect();
-        let unreachable = |a: &ast::MatchArm| matches!(&a.body, ArmBody::Expr(x) if matches!(strip_parens(x).kind, ExprKind::Unreachable));
-        if !is_stmt
-            && want.is_none()
-            && let Some(i) = arms.iter().position(|a| {
-                matches!(&a.body, ArmBody::Expr(x) if !is_untyped(x) && !is_null(x))
-                    && !unreachable(a)
-            })
-        {
-            order.remove(i);
-            order.insert(0, i);
-        }
-        // `unreachable` takes the type of the other arms.
-        order.sort_by_key(|&i| unreachable(&arms[i]));
+        let bodies: Vec<&ArmBody> = arms.iter().map(|a| &a.body).collect();
         let mut checked: Vec<Option<TArm>> = vec![None; arms.len()];
-        for i in order {
+        for i in arm_order(&bodies, !is_stmt && want.is_none()) {
             self.scopes.push(HashMap::new());
             let arm = self.match_arm(def.as_ref(), &arms[i], &pats[i].0, want.as_ref(), is_stmt);
             self.scopes.pop();
@@ -8838,7 +8850,18 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let body = match &arm.body {
+        Ok(TArm {
+            variants: variants.to_vec(),
+            ranges: Vec::new(),
+            bindings,
+            body: self.arm_body(&arm.body, want, is_stmt)?,
+        })
+    }
+
+    /// The body of a `match` arm or of a branch of an `if` used as a value;
+    /// `want` is the type of the value, if known yet.
+    fn arm_body(&mut self, body: &ArmBody, want: Option<&Type>, is_stmt: bool) -> Result<TArmBody> {
+        Ok(match body {
             ArmBody::Block(b) if is_stmt || is_jump_block(b) => TArmBody::Block(self.block(b)),
             ArmBody::Block(b) => {
                 return err(
@@ -8866,12 +8889,49 @@ impl<'a> Checker<'a> {
                 Some(t) => self.expect_arm(x, t)?,
                 None => self.arm_value(x, None)?,
             },
+        })
+    }
+
+    /// An `if` used as a value: its branches are checked like the arms of
+    /// a `match` used as a value.
+    fn if_expr(&mut self, e: &ast::Expr, expected: Option<&Type>) -> Result<TExpr> {
+        let ExprKind::If { branches, els } = &e.kind else {
+            unreachable!()
         };
-        Ok(TArm {
-            variants: variants.to_vec(),
-            ranges: Vec::new(),
-            bindings,
-            body,
+        let mut conds = Vec::new();
+        for (c, _) in branches {
+            conds.push(self.condition(c, "if")?);
+        }
+        let bodies: Vec<&ArmBody> = branches.iter().map(|(_, b)| b).chain([&**els]).collect();
+        let mut want = expected.cloned();
+        let mut checked: Vec<Option<TArmBody>> = vec![None; bodies.len()];
+        for i in arm_order(&bodies, want.is_none()) {
+            let b = self.arm_body(bodies[i], want.as_ref(), false)?;
+            if let (None, TArmBody::Expr(x)) = (&want, &b) {
+                want = Some(x.ty.clone());
+            }
+            checked[i] = Some(b);
+        }
+        if checked
+            .iter()
+            .flatten()
+            .all(|b| matches!(b, TArmBody::Block(_)))
+        {
+            return err(
+                E0124,
+                e.span,
+                "`if` used as a value, but every branch returns, breaks or continues: write it as a statement, or give a branch a value",
+            );
+        }
+        let mut bodies = checked.into_iter().map(Option::unwrap);
+        let branches = conds.into_iter().zip(bodies.by_ref()).collect();
+        Ok(TExpr {
+            kind: TExprKind::If {
+                branches,
+                els: Box::new(bodies.next().unwrap()),
+            },
+            ty: want.unwrap(),
+            span: e.span,
         })
     }
 }

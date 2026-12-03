@@ -2014,6 +2014,13 @@ impl Loader<'_> {
                     self.arm_body(&mut arm.body);
                 }
             }
+            ExprKind::If { branches, els } => {
+                for (cond, body) in branches {
+                    self.expr(cond);
+                    self.arm_body(body);
+                }
+                self.arm_body(els);
+            }
             ExprKind::Catch {
                 expr,
                 capture,

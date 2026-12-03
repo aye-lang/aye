@@ -1,0 +1,18 @@
+// An `else if` chain gives the value of the first branch whose condition
+// holds, and only that branch runs.
+
+fn say(s: []u8, n: i64) i64 {
+    @println(s)
+    return n
+}
+
+fn grade(score: i64) i64 {
+    return if score >= 90 { say("a", 4) } else if score >= 80 { say("b", 3) } else if score >= 70 { say("c", 2) } else { say("f", 0) }
+}
+
+pub fn main() {
+    @println(grade(95))
+    @println(grade(85))
+    @println(grade(72))
+    @println(grade(10))
+}

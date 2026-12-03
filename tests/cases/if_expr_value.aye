@@ -1,0 +1,19 @@
+// `if` as a value: the branch that runs gives it, with the type expected
+// there or, without one, the type of a typed branch.
+
+fn pick(c: bool) i64 {
+    let x: i64 = if c { 1 } else { 2 }
+    return x
+}
+
+fn bigger(a: u8, b: u8) u8 {
+    let m = if a > b { a } else { b }
+    return m
+}
+
+pub fn main() {
+    @println(pick(true))
+    @println(pick(false))
+    @println(bigger(200, 7))
+    @println(bigger(3, 250))
+}
