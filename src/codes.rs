@@ -54,14 +54,15 @@ pub fn explain(code: &str) -> Option<String> {
             })
             .collect::<String>()
     };
-    Some(format!(
-        "{}: {}\n\n{}\n\nWrong:\n\n{}\nFix:\n\n{}",
-        info.code,
-        info.title,
-        info.text,
-        indent(info.wrong),
-        indent(info.fix)
-    ))
+    // A retired code, or one not reported yet, has no examples: its
+    // sections are left out, not printed empty.
+    let mut out = format!("{}: {}\n\n{}\n", info.code, info.title, info.text);
+    for (head, body) in [("Wrong", info.wrong), ("Fix", info.fix)] {
+        if !body.is_empty() {
+            out.push_str(&format!("\n{head}:\n\n{}", indent(body)));
+        }
+    }
+    Some(out)
 }
 
 codes! {
@@ -2652,7 +2653,7 @@ pub fn main() {
 }
 E0123 = 123 {
     "dependency with dependencies of its own (retired)",
-    "Retired: since K4 a dependency may have `[deps]` of its own, at any depth. Inside a package, the first name of an `import` is `std`, one of that package's own keys, or one of its own directories; packages that depend on each other in a circle are E0130. Older versions reported E0123 for any dependency whose `aye.toml` had a non-empty `[deps]`; until URL packages join the package graph, a URL dependency with `[deps]` still reports it.",
+    "Retired: since K4 a dependency may have `[deps]` of its own, at any depth. Inside a package, the first name of an `import` is `std`, one of that package's own keys, or one of its own directories; packages that depend on each other in a circle are E0130. Older versions reported E0123 for any dependency whose `aye.toml` had a non-empty `[deps]`; now path and URL dependencies at any depth are one package graph, and the app's `aye.lock` pins every URL package reached.",
     "",
     "",
 }
@@ -2924,7 +2925,8 @@ mod tests {
         let libclang = crate::cimport::libclang_available();
         for info in ALL {
             // An entry with no wrong example is retired (E0123), or not
-            // reported yet (E0129, until URL packages are in the graph).
+            // reported yet (E0129, until paths inside an archive are
+            // checked).
             if info.wrong.is_empty() {
                 continue;
             }
@@ -2976,5 +2978,14 @@ mod tests {
             "{text}"
         );
         assert!(explain("E9999").is_none());
+    }
+
+    #[test]
+    fn explain_leaves_out_empty_sections() {
+        for code in ["E0123", "E0129"] {
+            let text = explain(code).unwrap();
+            assert!(!text.contains("Wrong:") && !text.contains("Fix:"), "{text}");
+            assert!(text.ends_with(".\n"), "{text:?}");
+        }
     }
 }

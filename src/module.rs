@@ -420,8 +420,7 @@ fn rebuild(first: String, span: Span, rest: &[(String, Span)]) -> ast::Expr {
 }
 
 /// A package of the program: the root's, and each one of the package
-/// graph (`pkg::resolve`), at the same index; then the URL dependencies of
-/// the root, fetched by the loader until P4.S4.
+/// graph (`pkg::resolve`), at the same index.
 struct Pkg {
     /// The keys from the root, joined by `.`; `""` for the root.
     chain: String,
@@ -431,18 +430,6 @@ struct Pkg {
     /// Its `[deps]` keys with their packages; `None` when the dependency
     /// could not be had (already reported).
     keys: Vec<(String, Option<usize>)>,
-}
-
-/// The URL dependencies of a manifest while they are fetched.
-struct UrlDeps {
-    /// The manifest, for the spans of the errors.
-    file: u16,
-    /// The entries of `aye.lock` that was read.
-    old: Vec<LockEntry>,
-    /// The cache directory, if one can be found.
-    cache: Option<PathBuf>,
-    /// The archives had so far, with the line of the dependency.
-    pinned: Vec<(LockEntry, Span)>,
 }
 
 struct Loader<'a> {
@@ -762,25 +749,57 @@ impl Loader<'_> {
         id
     }
 
-    /// Read the manifest `mf` of the root module and build the package
-    /// graph (`pkg::resolve`): every manifest becomes an aux file, and the
-    /// graph's errors are reported in them. The root's URL dependencies are
-    /// fetched here, with `aye.lock` (O4), until P4.S4 puts them in the graph.
+    /// Read the manifest `mf` of the root module and its `aye.lock`, and
+    /// build the package graph (`pkg::resolve`, which fetches URL packages
+    /// at any depth). Every manifest becomes an aux file, then the lock;
+    /// the errors are reported in them. The lock is written from the graph
+    /// when the whole graph was had.
     fn add_deps(&mut self, mf: ManifestFile) {
         let mdir = mf.dir.clone();
-        let parsed = manifest::parse(&mf.file.text).is_ok();
-        let pkg::Graph {
-            packages,
-            files,
-            errors,
-            lock: _,
-        } = pkg::resolve(mf, None);
-        let ids: Vec<u16> = files.into_iter().map(|f| self.add_aux(f.file)).collect();
+        // The lock is read only when the root's manifest parses (O4).
+        // `old` is `None` when it cannot be read: URLs are then not fetched.
+        let mut old: Option<Vec<LockEntry>> = Some(Vec::new());
+        let mut lock = None;
+        let mut lock_errors = Vec::new();
+        if manifest::parse(&mf.file.text).is_ok() {
+            match manifest::read_lock(&mdir) {
+                Err(msg) => {
+                    old = None;
+                    lock_errors.push(Error::new(E0119, Span::new(1, 1), msg));
+                }
+                Ok(None) => {}
+                Ok(Some(file)) => {
+                    match manifest::parse_lock(&file.text) {
+                        Ok(entries) => old = Some(entries.into_iter().map(|(e, _)| e).collect()),
+                        Err(errs) => {
+                            old = None;
+                            lock_errors = errs;
+                        }
+                    }
+                    lock = Some(file);
+                }
+            }
+        }
+        let cache = self.cache.clone().or_else(fetch::cache_root);
+        let graph = pkg::resolve(mf, cache.as_deref(), old.as_deref());
+        let ids: Vec<u16> = graph
+            .files
+            .into_iter()
+            .map(|f| self.add_aux(f.file))
+            .collect();
+        // A lock that cannot be read is reported at the top of aye.toml.
+        let exists = lock.is_some();
+        let lock_id = lock.map_or(ids[0], |f| self.add_aux(f));
+        for mut e in lock_errors {
+            e.span.file = lock_id;
+            self.report(e);
+        }
         let at = |mut s: Span| {
             s.file = ids[s.file as usize];
             s
         };
-        for mut e in errors {
+        let complete = graph.errors.is_empty();
+        for mut e in graph.errors {
             e.span = at(e.span);
             for edit in e.fix.iter_mut().flat_map(|f| &mut f.edits) {
                 edit.start = at(edit.start);
@@ -788,207 +807,65 @@ impl Loader<'_> {
             }
             self.report(e);
         }
-        for p in packages.iter().skip(1) {
-            self.pkgs.push(Pkg {
-                chain: p.chain.clone(),
-                dir: p.dir.clone(),
-                keys: Vec::new(),
-            });
-        }
-        let has_url = packages[0]
-            .keys
-            .iter()
-            .any(|k| matches!(k.to, pkg::To::Url(_)));
-        let mut urls = UrlDeps {
-            file: ids[0],
-            old: Vec::new(),
-            cache: None,
-            pinned: Vec::new(),
-        };
-        let mut lock_bad = false;
-        if parsed {
-            if has_url {
-                urls.cache = self.cache.clone().or_else(fetch::cache_root);
-            }
-            match manifest::read_lock(&mdir) {
-                Err(msg) => {
-                    let span = Span {
-                        file: ids[0],
-                        ..Span::new(1, 1)
+        for (i, p) in graph.packages.iter().enumerate() {
+            let keys = p
+                .keys
+                .iter()
+                .map(|k| {
+                    let to = match k.to {
+                        // A path back to the root is a cycle (E0130).
+                        pkg::To::Package(0) | pkg::To::Broken => None,
+                        pkg::To::Package(q) => Some(q),
                     };
-                    self.report(Error::new(E0119, span, msg));
-                    lock_bad = true;
-                }
-                Ok(None) => {}
-                Ok(Some(lock)) => {
-                    let ltext = lock.text.clone();
-                    let lid = self.add_aux(lock);
-                    match manifest::parse_lock(&ltext) {
-                        Ok(old) => urls.old = old.into_iter().map(|(e, _)| e).collect(),
-                        Err(errs) => {
-                            for mut e in errs {
-                                e.span.file = lid;
-                                self.report(e);
-                            }
-                            lock_bad = true;
-                        }
-                    }
-                }
+                    (k.name.clone(), to)
+                })
+                .collect();
+            if i == 0 {
+                self.pkgs[0].keys = keys;
+            } else {
+                self.pkgs.push(Pkg {
+                    chain: p.chain.clone(),
+                    dir: p.dir.clone(),
+                    keys,
+                });
             }
         }
-        for (i, p) in packages.iter().enumerate() {
-            let mut keys = Vec::new();
-            for k in &p.keys {
-                let to = match &k.to {
-                    // A path back to the root is a cycle (E0130).
-                    pkg::To::Package(0) | pkg::To::Broken => None,
-                    pkg::To::Package(q) => Some(*q),
-                    pkg::To::Url(url) if i == 0 => {
-                        if lock_bad {
-                            None
-                        } else {
-                            self.url_dep(&mut urls, &k.name, url, at(k.span))
-                        }
-                    }
-                    pkg::To::Url(_) => {
-                        let msg = format!(
-                            "dependency `{}.{}`: a URL dependency of a dependency is not supported yet; vendor it into `{}`, or name it in the app's aye.toml",
-                            p.chain, k.name, p.chain
-                        );
-                        self.report(Error::new(E0123, at(k.span), msg));
-                        None
-                    }
-                };
-                keys.push((k.name.clone(), to));
-            }
-            self.pkgs[i].keys = keys;
-        }
-        if has_url && !lock_bad {
-            let keys: Vec<String> = packages[0].keys.iter().map(|k| k.name.clone()).collect();
-            self.write_lock(&mdir, urls, &keys);
-        }
-    }
-
-    /// The root's URL dependency `key` as a package (O4): fetched, and its
-    /// own `aye.toml` read; one with `[deps]` is still E0123 until P4.S4.
-    /// `span` is the `[deps]` line. A failure is reported and gives `None`.
-    fn url_dep(&mut self, urls: &mut UrlDeps, key: &str, url: &str, span: Span) -> Option<usize> {
-        let dir = self.fetch_dep(urls, key, url, span)?;
-        match ManifestFile::read(&dir) {
-            Err(msg) => {
-                self.report(Error::new(E0121, span, msg));
-                return None;
-            }
-            Ok(None) => {}
-            Ok(Some(dm)) => {
-                let dtext = dm.file.text.clone();
-                let did = self.add_aux(dm.file);
-                match manifest::parse(&dtext) {
-                    Err(errs) => {
-                        for mut e in errs {
-                            e.span.file = did;
-                            self.report(e);
-                        }
-                        return None;
-                    }
-                    Ok(m) if !m.deps.is_empty() => {
-                        let keys: Vec<String> =
-                            m.deps.iter().map(|x| format!("`{}`", x.key)).collect();
-                        let msg = format!(
-                            "dependency `{key}` has dependencies of its own ({}), which are not supported yet; vendor them into `{key}`, or use a version of it without them",
-                            keys.join(", ")
-                        );
-                        self.report(Error::new(E0123, span, msg));
-                        return None;
-                    }
-                    Ok(_) => {}
-                }
-            }
-        }
-        self.pkgs.push(Pkg {
-            chain: key.to_string(),
-            dir,
-            keys: Vec::new(),
-        });
-        Some(self.pkgs.len() - 1)
-    }
-
-    /// The URL dependency `key`: in the cache, downloaded if need be. A
-    /// failure is reported and gives `None`.
-    fn fetch_dep(
-        &mut self,
-        urls: &mut UrlDeps,
-        key: &str,
-        url: &str,
-        span: Span,
-    ) -> Option<PathBuf> {
-        let mut span = span;
-        span.file = urls.file;
-        let locked = urls.old.iter().find(|e| e.key == key && e.url == url);
-        let Some(cache) = urls.cache.clone() else {
-            let msg = format!(
-                "dependency `{key}`: there is no cache directory; set AYE_CACHE, XDG_CACHE_HOME or HOME"
+        if let (Some(old), true) = (old, complete) {
+            let span = graph.packages[0].keys.first().map_or(
+                Span {
+                    file: ids[0],
+                    ..Span::new(1, 1)
+                },
+                |k| at(k.span),
             );
-            self.report(Error::new(E0121, span, msg));
-            return None;
-        };
-        match fetch::fetch(&cache, url, locked.map(|e| e.sha256.as_str())) {
-            Ok(got) => {
-                let entry = LockEntry {
-                    key: key.to_string(),
-                    url: url.to_string(),
-                    sha256: got.sha256,
-                };
-                urls.pinned.push((entry, span));
-                Some(got.dir)
-            }
-            Err(fetch::Fail::Unavailable(why)) => {
-                let msg = format!("dependency `{key}`: {why}");
-                self.report(Error::new(E0121, span, msg));
-                None
-            }
-            Err(fetch::Fail::Mismatch { got }) => {
-                let want = locked.map(|e| e.sha256.as_str()).unwrap_or_default();
-                let msg = format!(
-                    "dependency `{key}`: {url} hashes to {got}, but aye.lock pins {want}; if the change is intended, delete the line of `{key}` in aye.lock and build again"
-                );
-                self.report(Error::new(E0122, span, msg));
-                None
-            }
+            self.write_lock(&mdir, old, graph.lock, exists, span);
         }
     }
 
-    /// Write `aye.lock` if its entries changed: what was pinned now, and the
-    /// old entries of the keys that are still in `[deps]` but not pinned
-    /// (they failed). Entries of other keys are dropped.
-    fn write_lock(&mut self, dir: &Path, urls: UrlDeps, keys: &[String]) {
-        let file = urls.file;
-        let span = urls.pinned.first().map(|(_, s)| *s);
-        let mut entries: Vec<LockEntry> = urls.pinned.into_iter().map(|(e, _)| e).collect();
-        for e in &urls.old {
-            if keys.contains(&e.key) && !entries.iter().any(|n| n.key == e.key) {
-                entries.push(e.clone());
-            }
-        }
-        entries.sort_by(|a, b| a.key.cmp(&b.key));
-        let mut old = urls.old;
+    /// Write `aye.lock` in `dir` with exactly `new` (one line per URL
+    /// package reached) if that differs from `old`, and announce each new
+    /// line on stderr. No file is made for a graph without URL packages.
+    /// `span` is where a failure to write is reported.
+    fn write_lock(
+        &mut self,
+        dir: &Path,
+        mut old: Vec<LockEntry>,
+        mut new: Vec<LockEntry>,
+        exists: bool,
+        span: Span,
+    ) {
         old.sort_by(|a, b| a.key.cmp(&b.key));
-        if entries == old {
+        new.sort_by(|a, b| a.key.cmp(&b.key));
+        if new == old || new.is_empty() && !exists {
             return;
         }
-        match manifest::write_lock(dir, &entries) {
+        match manifest::write_lock(dir, &new) {
             Ok(()) => {
-                for e in entries.iter().filter(|e| !old.contains(e)) {
+                for e in new.iter().filter(|e| !old.contains(e)) {
                     eprintln!("aye.lock: {} sha256 {}", e.key, e.sha256);
                 }
             }
-            Err(msg) => {
-                let span = span.unwrap_or(Span {
-                    file,
-                    ..Span::new(1, 1)
-                });
-                self.report(Error::new(E0121, span, msg));
-            }
+            Err(msg) => self.report(Error::new(E0121, span, msg)),
         }
     }
 

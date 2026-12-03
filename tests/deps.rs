@@ -297,3 +297,278 @@ fn nested_fix_writes_no_file_of_a_dependency() {
     assert!(err.contains("extra.aye:1:14: error[E0084]"), "{err}");
     assert_eq!(n.read("json/extra.aye"), bad);
 }
+
+// ------------------------------------------- URL packages in the graph (P4.S4)
+//
+// `tests/deps/url/webapp/` -> URL `web` (`web-1.0/`), whose own `aye.toml`
+// names URL `json` (`json-0.3/`). An archive that names another archive is
+// made at test time: its tree is copied to `src/`, every `*.in` file is
+// written without `.in` with `@JSON@` (or `@WEB@`) replaced by the path of
+// the tarball packed before it, and the copy is packed with `tar -czf`.
+
+struct Web {
+    dir: PathBuf,
+}
+
+impl Web {
+    /// Packs `json`, then `web` naming it, and writes the app.
+    fn new(name: &str) -> Web {
+        let dir = std::env::temp_dir().join(format!("aye-web-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = Web { dir };
+        w.pack("json-0.3", &[]);
+        w.pack_web(&[]);
+        let app = w.app();
+        std::fs::create_dir_all(&app).unwrap();
+        w.copy_in(&url_dir().join("webapp"), &app);
+        w
+    }
+
+    fn app(&self) -> PathBuf {
+        self.dir.join("app")
+    }
+
+    fn tarball(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.tar.gz"))
+    }
+
+    fn hex(&self, name: &str) -> String {
+        aye::sha256::hex(&std::fs::read(self.tarball(name)).unwrap())
+    }
+
+    /// Copy `from` to `to`, writing each `*.in` file without `.in` and
+    /// with the placeholders replaced by tarball paths.
+    fn copy_in(&self, from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            let name = e.file_name().into_string().unwrap();
+            if p.is_dir() {
+                self.copy_in(&p, &to.join(&name));
+            } else if let Some(base) = name.strip_suffix(".in") {
+                let text = std::fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("@JSON@", self.tarball("json-0.3").to_str().unwrap())
+                    .replace("@WEB@", self.tarball("web-1.0").to_str().unwrap());
+                std::fs::write(to.join(base), text).unwrap();
+            } else {
+                std::fs::copy(&p, to.join(&name)).unwrap();
+            }
+        }
+    }
+
+    /// Pack `tests/deps/url/<name>` into `<name>.tar.gz`, with `extra`
+    /// files (path in the archive's folder, text) added.
+    fn pack(&self, name: &str, extra: &[(&str, &str)]) {
+        let src = self.dir.join("src");
+        let _ = std::fs::remove_dir_all(&src);
+        self.copy_in(&url_dir().join(name), &src.join(name));
+        for (rel, text) in extra {
+            std::fs::write(src.join(name).join(rel), text).unwrap();
+        }
+        let status = Command::new("tar")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-czf")
+            .arg(self.tarball(name))
+            .arg("-C")
+            .arg(&src)
+            .arg(name)
+            .status()
+            .unwrap();
+        assert!(status.success(), "tar -czf failed");
+    }
+
+    fn pack_web(&self, extra: &[(&str, &str)]) {
+        self.pack("web-1.0", extra);
+    }
+
+    fn lock(&self) -> Option<String> {
+        std::fs::read_to_string(self.app().join("aye.lock")).ok()
+    }
+
+    fn lock_line(&self, name: &str, tarball: &str) -> String {
+        format!(
+            "{name} = {{ url = \"file://{}\", sha256 = \"{}\" }}\n",
+            self.tarball(tarball).display(),
+            self.hex(tarball)
+        )
+    }
+
+    fn aye(&self, args: &[&str]) -> (String, String, Option<i32>) {
+        let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(self.app())
+            .env("AYE_CACHE", self.dir.join("cache"))
+            .env_remove("XDG_CACHE_HOME")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+        )
+    }
+
+    /// Move a tarball away (`away`) or back.
+    fn hide(&self, name: &str, away: bool) {
+        let (a, b) = (self.tarball(name), self.dir.join(format!("{name}.hidden")));
+        let (from, to) = if away { (a, b) } else { (b, a) };
+        std::fs::rename(from, to).unwrap();
+    }
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const LOCK_HEAD: &str = "# Written by aye build. Commit it; do not edit it.\n[deps]\n";
+
+#[test]
+fn url_of_url_locks_both_then_builds_offline() {
+    let w = Web::new("lock");
+    let want = std::fs::read_to_string(url_dir().join("webapp.out")).unwrap();
+    let (hw, hj) = (w.hex("web-1.0"), w.hex("json-0.3"));
+
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!(
+        (out, err, code),
+        (
+            want.clone(),
+            format!("aye.lock: web sha256 {hw}\naye.lock: web-json sha256 {hj}\n"),
+            Some(0)
+        )
+    );
+    let lock = w.lock().unwrap();
+    assert_eq!(
+        lock,
+        format!(
+            "{LOCK_HEAD}{}{}",
+            w.lock_line("web", "web-1.0"),
+            w.lock_line("web-json", "json-0.3")
+        )
+    );
+
+    // Both locked and cached: no download, nothing on stderr.
+    w.hide("web-1.0", true);
+    w.hide("json-0.3", true);
+    assert_eq!(w.aye(&["run"]), (want, String::new(), Some(0)));
+    assert_eq!(w.lock().unwrap(), lock);
+}
+
+#[test]
+fn url_of_url_changed_archive_is_e0122_at_the_line_in_web() {
+    let w = Web::new("changed");
+    let (_, err, code) = w.aye(&["run"]);
+    assert_eq!(code, Some(0), "{err}");
+    let lock = w.lock().unwrap();
+    let (hw, hj) = (w.hex("web-1.0"), w.hex("json-0.3"));
+
+    // A changed `json` archive at the same URL, and a cold cache.
+    w.pack("json-0.3", &[("extra.txt", "changed\n")]);
+    std::fs::remove_dir_all(w.dir.join("cache")).unwrap();
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    let at = format!("sha256/{hw}/aye.toml:5:1: error[E0122]");
+    assert!(err.contains(&at), "{err}");
+    assert!(err.contains("dependency `web.json`"), "{err}");
+    assert!(
+        err.contains("delete the line of `web-json` in aye.lock"),
+        "{err}"
+    );
+    assert!(err.contains(&hj), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert_eq!(w.lock().unwrap(), lock);
+}
+
+#[test]
+fn url_of_url_deleted_line_is_downloaded_and_written_again() {
+    let w = Web::new("deleted");
+    let want = std::fs::read_to_string(url_dir().join("webapp.out")).unwrap();
+    let (_, err, code) = w.aye(&["run"]);
+    assert_eq!(code, Some(0), "{err}");
+    let lock = w.lock().unwrap();
+    let hj = w.hex("json-0.3");
+
+    let without: String = lock
+        .lines()
+        .filter(|l| !l.starts_with("web-json "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(w.app().join("aye.lock"), &without).unwrap();
+    // `web` cannot be downloaded: it must come from the cache.
+    w.hide("web-1.0", true);
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!(
+        (out, err, code),
+        (want, format!("aye.lock: web-json sha256 {hj}\n"), Some(0))
+    );
+    assert_eq!(w.lock().unwrap(), lock);
+}
+
+#[test]
+fn url_of_url_the_dependencys_own_lock_is_not_read() {
+    let w = Web::new("ownlock");
+    let want = std::fs::read_to_string(url_dir().join("webapp.out")).unwrap();
+    let bad = format!(
+        "{LOCK_HEAD}json = {{ url = \"file://{}\", sha256 = \"{}\" }}\n",
+        w.tarball("json-0.3").display(),
+        "0".repeat(64)
+    );
+    w.pack_web(&[("aye.lock", &bad)]);
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!((out, code), (want, Some(0)), "{err}");
+    assert_eq!(err.lines().count(), 2, "{err}");
+}
+
+#[test]
+fn url_diamond_by_url_is_one_package_with_one_line() {
+    let w = Web::new("diamond");
+    let toml = std::fs::read_to_string(w.app().join("aye.toml")).unwrap();
+    let toml = format!(
+        "{toml}json = {{ url = \"file://{}\" }}\n",
+        w.tarball("json-0.3").display()
+    );
+    std::fs::write(w.app().join("aye.toml"), toml).unwrap();
+    let (_, err, code) = w.aye(&["run"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        w.lock().unwrap(),
+        format!(
+            "{LOCK_HEAD}{}{}",
+            w.lock_line("json", "json-0.3"),
+            w.lock_line("web", "web-1.0")
+        )
+    );
+}
+
+#[test]
+fn an_o4_lock_is_read_unchanged_and_lines_are_matched_by_url() {
+    let fx = Fx::new("o4", true);
+    let want = std::fs::read_to_string(url_dir().join("app.out")).unwrap();
+    let hex = aye::sha256::hex(&std::fs::read(&fx.tarball).unwrap());
+    let line = |name: &str| {
+        format!(
+            "{LOCK_HEAD}{name} = {{ url = \"file://{}\", sha256 = \"{hex}\" }}\n",
+            fx.tarball.display()
+        )
+    };
+    // An O4 lock, direct entries only: read, not written again.
+    let o4 = line("tinyjson");
+    std::fs::write(fx.app().join("aye.lock"), &o4).unwrap();
+    assert_eq!(fx.aye(&["run"]), (want.clone(), String::new(), Some(0)));
+    assert_eq!(fx.lock().unwrap(), o4);
+
+    // A line under another name with the same URL pins it: no download
+    // (the tarball is gone), the line renamed, its hash kept.
+    std::fs::write(fx.app().join("aye.lock"), line("old_name")).unwrap();
+    std::fs::rename(&fx.tarball, fx.dir.join("gone")).unwrap();
+    assert_eq!(
+        fx.aye(&["run"]),
+        (want, format!("aye.lock: tinyjson sha256 {hex}\n"), Some(0))
+    );
+    assert_eq!(fx.lock().unwrap(), o4);
+}

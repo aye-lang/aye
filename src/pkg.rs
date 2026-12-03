@@ -11,14 +11,20 @@
 //! the breadth-first walk). A cycle of packages, a path back to the root's
 //! own directory included, is E0130 at the `[deps]` line that closes it.
 //!
-//! URL dependencies are recorded as [`To::Url`], not fetched yet (P4.S4).
-//! Errors carry spans whose `file` is an index into [`Graph::files`]; the
+//! A URL dependency is fetched here (`fetch::fetch`), at any depth, with
+//! the hash that the root's `aye.lock` pins for its URL (point 8: lines are
+//! matched by URL alone, never by name), and its package is the archive's
+//! directory in the cache. Two manifests that name one URL reach one
+//! package. [`Graph::lock`] is one entry per URL reached, named by the
+//! package's chain with `-` for `.` (`web-json`); a dependency's own
+//! `aye.lock` is never read. Errors carry spans whose `file` is an index into [`Graph::files`]; the
 //! caller registers those files and moves the spans to its own ids.
 
 use crate::codes::*;
 use crate::diag::{Error, Span};
+use crate::fetch;
 use crate::manifest::{self, LockEntry, ManifestFile, Source};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
 /// What a key of a package names.
@@ -26,8 +32,6 @@ use std::path::{Component, Path, PathBuf};
 pub enum To {
     /// A package of the graph (an index into [`Graph::packages`]).
     Package(usize),
-    /// A URL dependency, not resolved yet (P4.S4 fetches it).
-    Url(String),
     /// A dependency that could not be had; the error is in [`Graph::errors`].
     Broken,
 }
@@ -39,6 +43,8 @@ pub struct Key {
     pub to: To,
     /// The path or URL as written.
     pub source: String,
+    /// Is `source` a URL (else a path)?
+    pub url: bool,
     /// The line in the package's manifest (`file` is an index into
     /// [`Graph::files`]).
     pub span: Span,
@@ -72,7 +78,9 @@ pub struct Graph {
     /// them as aux files.
     pub files: Vec<ManifestFile>,
     pub errors: Vec<Error>,
-    /// The lock entries to write (URL packages; empty until P4.S4).
+    /// The lock entries of the URL packages reached, one per URL, named by
+    /// chain (`web-json`). The caller writes them only when `errors` is
+    /// empty (the whole graph was had).
     pub lock: Vec<LockEntry>,
 }
 
@@ -83,10 +91,27 @@ impl Graph {
     }
 }
 
+/// How URL dependencies are had.
+struct Urls<'a> {
+    /// The cache directory; `None`: there is none (E0121 for a URL).
+    cache: Option<&'a Path>,
+    /// The entries of the root's `aye.lock`; `None`: it could not be read
+    /// (already reported), so no URL is fetched.
+    locked: Option<&'a [LockEntry]>,
+    /// The URLs reached so far, with their package (`None`: failed).
+    seen: HashMap<String, Option<usize>>,
+}
+
 /// The package graph of the root whose manifest is `root`. `cache` is the
-/// cache directory for URL packages (unused until P4.S4).
-pub fn resolve(root: ManifestFile, cache: Option<&Path>) -> Graph {
-    let _ = cache;
+/// cache directory for URL packages (`None`: there is none); `locked` is
+/// the root's `aye.lock` (`None` when it could not be read: its error is
+/// the caller's, and URL dependencies are then left [`To::Broken`]).
+pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEntry]>) -> Graph {
+    let mut urls = Urls {
+        cache,
+        locked,
+        seen: HashMap::new(),
+    };
     let dir = if root.dir.as_os_str().is_empty() {
         PathBuf::from(".")
     } else {
@@ -142,24 +167,28 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>) -> Graph {
                 let msg = format!("the dependency key `{key}` {why}; rename the key");
                 g.errors.push(Error::new(E0120, span, msg));
             }
-            let (source, to) = match d.source {
-                Source::Url(url) if bad => (url, To::Broken),
-                Source::Path(p) if bad => (p, To::Broken),
-                Source::Url(url) => (url.clone(), To::Url(url)),
+            let chain = if g.packages[i].chain.is_empty() {
+                key.clone()
+            } else {
+                format!("{}.{key}", g.packages[i].chain)
+            };
+            let (source, url, to) = match d.source {
+                Source::Url(url) if bad => (url, true, To::Broken),
+                Source::Path(p) if bad => (p, false, To::Broken),
+                Source::Url(url) => {
+                    let to = url_dep(&mut g, &mut queue, &mut urls, &url, chain, span);
+                    (url, true, to)
+                }
                 Source::Path(p) => {
-                    let chain = if g.packages[i].chain.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{}.{key}", g.packages[i].chain)
-                    };
-                    let to = path_dep(&mut g, &mut queue, &mdir, &p, &key, chain, span);
-                    (p, to)
+                    let to = path_dep(&mut g, &mut queue, &mdir, &p, chain, span);
+                    (p, false, to)
                 }
             };
             keys.push(Key {
                 name: key,
                 to,
                 source,
+                url,
                 span,
             });
         }
@@ -169,14 +198,14 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>) -> Graph {
     g
 }
 
-/// The package of the path dependency `key = { path = p }` in the
-/// manifest in `mdir`: a known one, or a new one named `chain` and queued.
+/// The package of the path dependency `path = p`, reached by `chain`, in
+/// the manifest in `mdir`: a known one, or a new one named `chain` and
+/// queued.
 fn path_dep(
     g: &mut Graph,
     queue: &mut VecDeque<usize>,
     mdir: &Path,
     p: &str,
-    key: &str,
     chain: String,
     span: Span,
 ) -> To {
@@ -185,13 +214,26 @@ fn path_dep(
         Ok(id) if id.is_dir() => id,
         _ => {
             let msg = format!(
-                "dependency `{key}`: the path `{p}` is not a directory (looked for {})",
+                "dependency `{chain}`: the path `{p}` is not a directory (looked for {})",
                 dir.display()
             );
             g.errors.push(Error::new(E0121, span, msg));
             return To::Broken;
         }
     };
+    add_package(g, queue, id, dir, chain, span)
+}
+
+/// The package of the directory whose canonical form is `id`: a known one,
+/// or a new one named `chain`, with its `aye.toml` read, and queued.
+fn add_package(
+    g: &mut Graph,
+    queue: &mut VecDeque<usize>,
+    id: PathBuf,
+    dir: PathBuf,
+    chain: String,
+    span: Span,
+) -> To {
     if let Some(n) = g.packages.iter().position(|q| q.id == id) {
         return To::Package(n);
     }
@@ -215,6 +257,75 @@ fn path_dep(
     });
     queue.push_back(g.packages.len() - 1);
     To::Package(g.packages.len() - 1)
+}
+
+/// The package of the URL dependency `url`, reached by `chain` (its line is
+/// `span`): in the cache, downloaded if need be, with the hash the root's
+/// lock pins for that URL. A failure is reported once per URL.
+fn url_dep(
+    g: &mut Graph,
+    queue: &mut VecDeque<usize>,
+    urls: &mut Urls,
+    url: &str,
+    chain: String,
+    span: Span,
+) -> To {
+    if let Some(&seen) = urls.seen.get(url) {
+        return seen.map_or(To::Broken, To::Package);
+    }
+    let to = fetch_url(g, queue, urls, url, chain, span);
+    let seen = match to {
+        To::Package(n) => Some(n),
+        To::Broken => None,
+    };
+    urls.seen.insert(url.to_string(), seen);
+    to
+}
+
+fn fetch_url(
+    g: &mut Graph,
+    queue: &mut VecDeque<usize>,
+    urls: &Urls,
+    url: &str,
+    chain: String,
+    span: Span,
+) -> To {
+    let Some(locked) = urls.locked else {
+        return To::Broken;
+    };
+    let Some(cache) = urls.cache else {
+        let msg = format!(
+            "dependency `{chain}`: there is no cache directory; set AYE_CACHE, XDG_CACHE_HOME or HOME"
+        );
+        g.errors.push(Error::new(E0121, span, msg));
+        return To::Broken;
+    };
+    let pin = locked.iter().find(|e| e.url == url);
+    match fetch::fetch(cache, url, pin.map(|e| e.sha256.as_str())) {
+        Ok(got) => {
+            g.lock.push(LockEntry {
+                key: chain.replace('.', "-"),
+                url: url.to_string(),
+                sha256: got.sha256,
+            });
+            let id = std::fs::canonicalize(&got.dir).unwrap_or_else(|_| got.dir.clone());
+            add_package(g, queue, id, got.dir, chain, span)
+        }
+        Err(fetch::Fail::Unavailable(why)) => {
+            let msg = format!("dependency `{chain}`: {why}");
+            g.errors.push(Error::new(E0121, span, msg));
+            To::Broken
+        }
+        Err(fetch::Fail::Mismatch { got }) => {
+            let pin = pin.expect("a mismatch needs a pinned hash");
+            let msg = format!(
+                "dependency `{chain}`: {url} hashes to {got}, but aye.lock pins {}; if the change is intended, delete the line of `{}` in aye.lock and build again",
+                pin.sha256, pin.key
+            );
+            g.errors.push(Error::new(E0122, span, msg));
+            To::Broken
+        }
+    }
 }
 
 /// Report each cycle of packages (E0130), depth-first from the root in key
@@ -253,7 +364,8 @@ fn cycles(g: &mut Graph, root_name: &str) {
                 for w in path.windows(2) {
                     let (from, k) = w[0];
                     let via = &g.packages[from].keys[k - 1];
-                    text.push_str(&format!(" -> {} (path {})", name(w[1].0), via.source));
+                    let kind = if via.url { "url" } else { "path" };
+                    text.push_str(&format!(" -> {} ({kind} {})", name(w[1].0), via.source));
                 }
                 text.push_str(&format!(" -> {}", name(q)));
                 let msg = format!("packages form a cycle: {text}");
@@ -317,7 +429,7 @@ mod tests {
     }
 
     fn graph(root: &Path) -> Graph {
-        resolve(ManifestFile::read(root).unwrap().unwrap(), None)
+        resolve(ManifestFile::read(root).unwrap().unwrap(), None, Some(&[]))
     }
 
     fn chains(g: &Graph) -> Vec<&str> {
@@ -437,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_path_is_e0121_and_a_url_is_left_unresolved() {
+    fn a_missing_path_or_a_url_without_a_cache_is_e0121() {
         let d = tmp("missing");
         put(
             &d,
@@ -448,17 +560,25 @@ mod tests {
         let looked = normalize(&d.join("app/../no"));
         assert_eq!(
             msgs(&g),
-            [format!(
-                "E0121 5:1 dependency `no`: the path `../no` is not a directory (looked for {})",
-                looked.display()
-            )]
+            [
+                "E0121 4:1 dependency `lib`: there is no cache directory; set AYE_CACHE, XDG_CACHE_HOME or HOME".to_string(),
+                format!(
+                    "E0121 5:1 dependency `no`: the path `../no` is not a directory (looked for {})",
+                    looked.display()
+                )
+            ]
         );
-        assert_eq!(
-            g.packages[0].dep("lib"),
-            Some(&To::Url("https://example.com/lib.tar.gz".to_string()))
-        );
+        assert_eq!(g.packages[0].dep("lib"), Some(&To::Broken));
         assert_eq!(g.packages[0].dep("no"), Some(&To::Broken));
         assert_eq!(g.packages.len(), 1);
+        assert!(g.lock.is_empty());
+
+        // A lock that could not be read: the URL is not fetched, and the
+        // error is the caller's.
+        let mf = ManifestFile::read(&d.join("app")).unwrap().unwrap();
+        let g = resolve(mf, None, None);
+        assert_eq!(g.packages[0].dep("lib"), Some(&To::Broken));
+        assert_eq!(g.errors.len(), 1, "{:?}", msgs(&g));
         let _ = std::fs::remove_dir_all(&d);
     }
 

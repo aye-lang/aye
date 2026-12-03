@@ -1,0 +1,5 @@
+# An app whose URL dependency `web` has a URL dependency `json`. @WEB@ is replaced by the test.
+name = "webapp"
+
+[deps]
+web = { url = "file://@WEB@" }

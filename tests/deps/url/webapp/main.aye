@@ -1,0 +1,7 @@
+// An app with a URL dependency that has a URL dependency of its own
+// (aye.toml.in becomes aye.toml in the test).
+import web
+
+pub fn main() {
+    @println(web.total("1,2,3"))
+}
