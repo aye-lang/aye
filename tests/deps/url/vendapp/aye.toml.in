@@ -1,0 +1,5 @@
+# An app whose URL dependency `vend` vendors a path dependency. @VEND@ is replaced by the test.
+name = "vendapp"
+
+[deps]
+vend = { url = "file://@VEND@" }

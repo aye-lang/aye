@@ -1,0 +1,4 @@
+// A sibling of `inner` inside the archive `vend`.
+pub fn one() i64 {
+    return 1
+}

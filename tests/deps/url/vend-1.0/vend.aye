@@ -1,0 +1,6 @@
+// The top module of the archive `vend`; `inner` is vendored in the archive.
+import inner
+
+pub fn total() i64 {
+    return inner.two() * 10
+}

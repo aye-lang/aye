@@ -351,7 +351,8 @@ impl Web {
                 let text = std::fs::read_to_string(&p)
                     .unwrap()
                     .replace("@JSON@", self.tarball("json-0.3").to_str().unwrap())
-                    .replace("@WEB@", self.tarball("web-1.0").to_str().unwrap());
+                    .replace("@WEB@", self.tarball("web-1.0").to_str().unwrap())
+                    .replace("@VEND@", self.tarball("vend-1.0").to_str().unwrap());
                 std::fs::write(to.join(base), text).unwrap();
             } else {
                 std::fs::copy(&p, to.join(&name)).unwrap();
@@ -362,11 +363,24 @@ impl Web {
     /// Pack `tests/deps/url/<name>` into `<name>.tar.gz`, with `extra`
     /// files (path in the archive's folder, text) added.
     fn pack(&self, name: &str, extra: &[(&str, &str)]) {
+        self.pack_links(name, extra, &[]);
+    }
+
+    /// [`Web::pack`], also with symbolic `links` (path in the archive's
+    /// folder, target as written) added.
+    fn pack_links(&self, name: &str, extra: &[(&str, &str)], links: &[(&str, &Path)]) {
         let src = self.dir.join("src");
         let _ = std::fs::remove_dir_all(&src);
         self.copy_in(&url_dir().join(name), &src.join(name));
         for (rel, text) in extra {
-            std::fs::write(src.join(name).join(rel), text).unwrap();
+            let p = src.join(name).join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        for (rel, target) in links {
+            let p = src.join(name).join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, p).unwrap();
         }
         let status = Command::new("tar")
             .env("COPYFILE_DISABLE", "1")
@@ -571,4 +585,126 @@ fn an_o4_lock_is_read_unchanged_and_lines_are_matched_by_url() {
         (want, format!("aye.lock: tinyjson sha256 {hex}\n"), Some(0))
     );
     assert_eq!(fx.lock().unwrap(), o4);
+}
+
+// ------------------------------------------------ paths inside an archive (P4.S5)
+//
+// `tests/deps/url/vendapp/` -> URL `vend` (`vend-1.0/`), whose `aye.toml`
+// names `inner = { path = "vendor/inner" }` at line 5, inside its archive.
+// A test repacks `vend` with its own `aye.toml` files (`extra`) or symbolic
+// links. A path that leaves the archive is E0129 at its line, and nothing
+// is written to the lock.
+
+impl Web {
+    /// The app `vendapp` -> URL `vend`, packed with `extra` and `links`.
+    fn vend(name: &str, extra: &[(&str, &str)], links: &[(&str, &Path)]) -> Web {
+        let dir = std::env::temp_dir().join(format!("aye-vend-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = Web { dir };
+        w.pack_links("vend-1.0", extra, links);
+        w.copy_in(&url_dir().join("vendapp"), &w.app());
+        w
+    }
+
+    /// A directory with an Aye file outside the archive, at `rel`.
+    fn outside(&self, rel: &str) -> PathBuf {
+        let p = self.dir.join(rel);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("x.aye"), "pub fn two() i64 {\n    return 2\n}\n").unwrap();
+        p
+    }
+
+    /// `aye check` fails with one E0129 at `at` (a path under the archive's
+    /// directory in the cache, with line and column), and writes no lock.
+    fn assert_e0129(&self, at: &str) {
+        let (out, err, code) = self.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        let at = format!("sha256/{}/{at}: error[E0129]", self.hex("vend-1.0"));
+        assert!(err.contains(&at), "{err}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(!err.contains("aye.lock:"), "{err}");
+        assert!(self.lock().is_none());
+    }
+}
+
+/// `vend`'s `aye.toml` with `inner` named by `path`.
+fn vend_toml(path: &str) -> String {
+    format!("# vend\nname = \"vend\"\n\n[deps]\ninner = {{ path = \"{path}\" }}\n")
+}
+
+#[test]
+fn archive_path_vendored_inside_builds_without_a_lock_line() {
+    let w = Web::vend("inside", &[], &[]);
+    let want = std::fs::read_to_string(url_dir().join("vendapp.out")).unwrap();
+    let hv = w.hex("vend-1.0");
+    assert_eq!(
+        w.aye(&["run"]),
+        (want, format!("aye.lock: vend sha256 {hv}\n"), Some(0))
+    );
+    assert_eq!(
+        w.lock().unwrap(),
+        format!("{LOCK_HEAD}{}", w.lock_line("vend", "vend-1.0"))
+    );
+}
+
+#[test]
+fn archive_path_up_and_out_is_e0129() {
+    let w = Web::vend("up", &[("aye.toml", &vend_toml("../x"))], &[]);
+    // `../x` from the archive's directory is a sibling in the cache: it
+    // exists, and must not be used.
+    w.outside("cache/sha256/x");
+    w.assert_e0129("aye.toml:5:1");
+}
+
+#[test]
+fn archive_path_absolute_is_e0129() {
+    let w = Web::vend("absolute", &[], &[]);
+    let out = w.outside("x");
+    w.pack(
+        "vend-1.0",
+        &[("aye.toml", &vend_toml(out.to_str().unwrap()))],
+    );
+    w.assert_e0129("aye.toml:5:1");
+}
+
+#[test]
+fn archive_path_symbolic_link_out_is_e0129() {
+    let w = Web::vend("link", &[], &[]);
+    let out = w.outside("x");
+    w.pack_links(
+        "vend-1.0",
+        &[("aye.toml", &vend_toml("vendor/out"))],
+        &[("vendor/out", &out)],
+    );
+    w.assert_e0129("aye.toml:5:1");
+}
+
+#[test]
+fn archive_path_vendored_package_naming_a_path_out_is_e0129_in_its_own_toml() {
+    let inner = "# inner\nname = \"inner\"\n\n[deps]\nx = { path = \"../../../x\" }\n";
+    let w = Web::vend("inner-out", &[("vendor/inner/aye.toml", inner)], &[]);
+    w.outside("cache/sha256/x");
+    w.assert_e0129("vendor/inner/aye.toml:5:1");
+}
+
+#[test]
+fn archive_path_vendored_package_naming_a_sibling_inside_builds() {
+    let inner = "# inner\nname = \"inner\"\n\n[deps]\nother = { path = \"../other\" }\n";
+    let code = "import other\n\npub fn two() i64 {\n    return other.one() * 2\n}\n";
+    let w = Web::vend(
+        "sibling",
+        &[
+            ("vendor/inner/aye.toml", inner),
+            ("vendor/inner/inner.aye", code),
+        ],
+        &[],
+    );
+    let want = std::fs::read_to_string(url_dir().join("vendapp.out")).unwrap();
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!((out, code), (want, Some(0)), "{err}");
+    assert_eq!(
+        w.lock().unwrap(),
+        format!("{LOCK_HEAD}{}", w.lock_line("vend", "vend-1.0"))
+    );
 }

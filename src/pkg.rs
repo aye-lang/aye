@@ -17,7 +17,17 @@
 //! directory in the cache. Two manifests that name one URL reach one
 //! package. [`Graph::lock`] is one entry per URL reached, named by the
 //! package's chain with `-` for `.` (`web-json`); a dependency's own
-//! `aye.lock` is never read. Errors carry spans whose `file` is an index into [`Graph::files`]; the
+//! `aye.lock` is never read.
+//!
+//! A package reached by URL starts an archive's tree (its directory in the
+//! cache), and a path package reached from inside a tree belongs to that
+//! tree. A `path` named in a package of a tree must stay inside it (point
+//! 10): an absolute path, or one whose canonical directory (or, when it
+//! does not exist, its lexical one) is outside the tree, is E0129 at that
+//! line, since no hash pins those bytes. A path package of the developer's
+//! own tree is not confined (point 11).
+//!
+//! Errors carry spans whose `file` is an index into [`Graph::files`]; the
 //! caller registers those files and moves the spans to its own ids.
 
 use crate::codes::*;
@@ -62,6 +72,9 @@ pub struct Package {
     pub keys: Vec<Key>,
     /// Its `aye.toml` (an index into [`Graph::files`]), if it has one.
     pub manifest: Option<usize>,
+    /// The URL package whose archive's tree it is in (itself for a URL
+    /// package); `None` for the developer's own tree.
+    pub tree: Option<usize>,
 }
 
 impl Package {
@@ -124,6 +137,7 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEn
             dir,
             keys: Vec::new(),
             manifest: Some(0),
+            tree: None,
         }],
         files: vec![root],
         errors: Vec::new(),
@@ -180,7 +194,8 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEn
                     (url, true, to)
                 }
                 Source::Path(p) => {
-                    let to = path_dep(&mut g, &mut queue, &mdir, &p, chain, span);
+                    let tree = g.packages[i].tree;
+                    let to = path_dep(&mut g, &mut queue, &mdir, tree, &p, chain, span);
                     (p, false, to)
                 }
             };
@@ -199,18 +214,39 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEn
 }
 
 /// The package of the path dependency `path = p`, reached by `chain`, in
-/// the manifest in `mdir`: a known one, or a new one named `chain` and
-/// queued.
+/// the manifest in `mdir` of a package in the archive's tree `tree` (if
+/// any): a known one, or a new one named `chain` and queued.
 fn path_dep(
     g: &mut Graph,
     queue: &mut VecDeque<usize>,
     mdir: &Path,
+    tree: Option<usize>,
     p: &str,
     chain: String,
     span: Span,
 ) -> To {
     let dir = normalize(&mdir.join(p));
-    let id = match std::fs::canonicalize(&dir) {
+    let canonical = std::fs::canonicalize(&dir);
+    if let Some(t) = tree {
+        let top = &g.packages[t];
+        let why = if Path::new(p).is_absolute() {
+            Some("is absolute".to_string())
+        } else {
+            let inside = match &canonical {
+                Ok(id) => id.starts_with(&top.id),
+                Err(_) => dir.starts_with(normalize(&top.dir)),
+            };
+            (!inside).then(|| format!("leads outside the archive of `{}`", top.chain))
+        };
+        if let Some(why) = why {
+            let msg = format!(
+                "dependency `{chain}`: the path `{p}` {why}; a package from an archive may name only paths inside that archive, whose hash pins their bytes"
+            );
+            g.errors.push(Error::new(E0129, span, msg));
+            return To::Broken;
+        }
+    }
+    let id = match canonical {
         Ok(id) if id.is_dir() => id,
         _ => {
             let msg = format!(
@@ -221,17 +257,19 @@ fn path_dep(
             return To::Broken;
         }
     };
-    add_package(g, queue, id, dir, chain, span)
+    add_package(g, queue, id, dir, chain, tree, span)
 }
 
 /// The package of the directory whose canonical form is `id`: a known one,
-/// or a new one named `chain`, with its `aye.toml` read, and queued.
+/// or a new one named `chain` in the archive's tree `tree`, with its
+/// `aye.toml` read, and queued.
 fn add_package(
     g: &mut Graph,
     queue: &mut VecDeque<usize>,
     id: PathBuf,
     dir: PathBuf,
     chain: String,
+    tree: Option<usize>,
     span: Span,
 ) -> To {
     if let Some(n) = g.packages.iter().position(|q| q.id == id) {
@@ -254,6 +292,7 @@ fn add_package(
         dir,
         keys: Vec::new(),
         manifest,
+        tree,
     });
     queue.push_back(g.packages.len() - 1);
     To::Package(g.packages.len() - 1)
@@ -309,7 +348,9 @@ fn fetch_url(
                 sha256: got.sha256,
             });
             let id = std::fs::canonicalize(&got.dir).unwrap_or_else(|_| got.dir.clone());
-            add_package(g, queue, id, got.dir, chain, span)
+            // A new URL package starts its own tree.
+            let tree = Some(g.packages.len());
+            add_package(g, queue, id, got.dir, chain, tree, span)
         }
         Err(fetch::Fail::Unavailable(why)) => {
             let msg = format!("dependency `{chain}`: {why}");

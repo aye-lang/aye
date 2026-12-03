@@ -2790,8 +2790,44 @@ pub fn main() {
 E0129 = 129 {
     "path dependency outside its archive",
     "A package that came from a URL archive names a `path` dependency outside that archive, or an absolute one. The archive's SHA-256 pins only the bytes inside it, so such a path would build with files that no hash pins. Vendor the dependency into the archive, or name it by a URL of its own.",
-    "",
-    "",
+    r#"// file: aye.toml
+name = "app"
+
+[deps]
+lib = { url = "file:///tmp/lib.tar.gz" }
+// file: lib.tar.gz/aye.toml
+name = "lib"
+
+[deps]
+util = { path = "../util" }
+// file: main.aye
+import lib
+
+pub fn main() {
+    @println(lib.one())
+}
+"#,
+    r#"// file: aye.toml
+name = "app"
+
+[deps]
+lib = { url = "file:///tmp/lib.tar.gz" }
+// file: lib.tar.gz/aye.toml
+name = "lib"
+
+[deps]
+util = { path = "vendor/util" }
+// file: lib.tar.gz/vendor/util/util.aye
+pub fn two() i64 {
+    return 2
+}
+// file: main.aye
+import lib
+
+pub fn main() {
+    @println(lib.one())
+}
+"#,
 }
 E0130 = 130 {
     "packages form a cycle",
@@ -2886,10 +2922,25 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         // An example with a URL dependency names `file:///tmp/lib.tar.gz`:
-        // that archive is made here, and the cache is inside `dir`.
+        // that archive is made here, and the cache is inside `dir`. The
+        // archive holds `lib.aye` and the example's files whose path starts
+        // with `lib.tar.gz/`.
         let url = "file:///tmp/lib.tar.gz";
         let fetched = text.contains(url);
         let text = text.replace(url, &format!("file://{}/lib.tar.gz", dir.display()));
+        let mut files = Vec::new();
+        for part in text.split("// file: ").skip(1) {
+            let (path, body) = part.split_once('\n').unwrap();
+            let p = match path.strip_prefix("lib.tar.gz/") {
+                Some(rel) => dir.join("src/lib").join(rel),
+                None => dir.join(path),
+            };
+            files.push((p, body));
+        }
+        for (p, body) in files {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+        }
         if fetched {
             let src = dir.join("src/lib");
             std::fs::create_dir_all(&src).unwrap();
@@ -2903,12 +2954,6 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(tar.success());
-        }
-        for part in text.split("// file: ").skip(1) {
-            let (path, body) = part.split_once('\n').unwrap();
-            let p = dir.join(path);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, body).unwrap();
         }
         let main = dir.join("main.aye");
         let mut root = driver::Root::load(main.to_str().unwrap()).unwrap();
@@ -2924,9 +2969,7 @@ mod tests {
     fn examples_are_accurate() {
         let libclang = crate::cimport::libclang_available();
         for info in ALL {
-            // An entry with no wrong example is retired (E0123), or not
-            // reported yet (E0129, until paths inside an archive are
-            // checked).
+            // An entry with no wrong example is retired (E0123).
             if info.wrong.is_empty() {
                 continue;
             }
@@ -2982,10 +3025,8 @@ mod tests {
 
     #[test]
     fn explain_leaves_out_empty_sections() {
-        for code in ["E0123", "E0129"] {
-            let text = explain(code).unwrap();
-            assert!(!text.contains("Wrong:") && !text.contains("Fix:"), "{text}");
-            assert!(text.ends_with(".\n"), "{text:?}");
-        }
+        let text = explain("E0123").unwrap();
+        assert!(!text.contains("Wrong:") && !text.contains("Fix:"), "{text}");
+        assert!(text.ends_with(".\n"), "{text:?}");
     }
 }

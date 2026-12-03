@@ -1,0 +1,7 @@
+// An app with a URL dependency that vendors a path dependency inside its
+// archive (aye.toml.in becomes aye.toml in the test).
+import vend
+
+pub fn main() {
+    @println(vend.total())
+}
