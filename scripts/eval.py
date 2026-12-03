@@ -7,9 +7,17 @@ that may run only `aye` commands; it learns Aye from `aye spec`,
 `aye check` and `aye explain`. The task's check.sh then builds and tests
 the agent's main.aye.
 
+A seeded task has tests/eval/<task>/start/: the agent's dir starts as a
+copy of it, the prompt asks for a change, and the agent may also Grep and
+Glob. check.sh judges the changed dir; the change is saved as <task>-<run>.diff.
+solution/ and the optional trap/ are overlays on start/.
+
   python3 scripts/eval.py --self-test     every solution.aye passes its
                                           check.sh; every check.sh rejects
-                                          an empty program
+                                          an empty program; for a seeded
+                                          task, check.sh rejects start/,
+                                          passes start/ + solution/ and
+                                          rejects start/ + trap/
   python3 scripts/eval.py --runs 1        run the agents, write the table to
                                           docs/aye-eval.md, transcripts to
                                           target/eval/<stamp>/
@@ -21,6 +29,7 @@ with a result event (a task may still fail); 1 otherwise.
 import argparse
 import concurrent.futures
 import datetime
+import difflib
 import json
 import os
 import re
@@ -35,17 +44,28 @@ TASKS_DIR = os.path.join(ROOT, "tests", "eval")
 DOC = os.path.join(ROOT, "docs", "aye-eval.md")
 WORK_ROOT = "/tmp/aye-eval"
 STD_MODULE = re.compile(r"\bstd\.([a-z]+)")
+ERROR_CODE = re.compile(r"error\[(E\d{4})\]")
 FINDINGS = "## Findings"
 EMPTY_PROGRAM = "pub fn main() {\n}\n"
 
-SYSTEM_PROMPT = (
-    "You are writing a program in Aye, a new compiled programming language "
-    "that you have not seen before. Learn Aye only from the `aye` command: "
+AYE_COMMANDS = (
     "`aye spec` prints the language reference, `aye check <file>` reports "
     "compile errors, `aye explain <code>` explains an error code, and "
     "`aye doc --signatures <module>` (for example `std.text`) prints the "
     "public signatures of a standard-library module. Do not "
     "look for Aye sources, examples or docs anywhere else."
+)
+
+SYSTEM_PROMPT = (
+    "You are writing a program in Aye, a new compiled programming language "
+    "that you have not seen before. Learn Aye only from the `aye` command: "
+    + AYE_COMMANDS
+)
+
+SEED_SYSTEM_PROMPT = (
+    "You are changing a program written in Aye, a new compiled programming "
+    "language that you have not seen before. Learn Aye only from the Aye "
+    "files in the current directory and the `aye` command: " + AYE_COMMANDS
 )
 
 PROMPT_FOOTER = """
@@ -56,6 +76,16 @@ main.aye`, `aye explain E0023`, `aye run main.aye -- <args>` and
 `&&`, `;`, pipes and other commands are refused, so to give a program
 input, Write a file and redirect it. Stop when `aye check main.aye` reports
 no errors and you believe the program meets every requirement.
+"""
+
+SEED_FOOTER = """
+Work in the current directory: make the change in its files. In Bash you
+can run only `aye` commands, for example `aye spec`, `aye check .`,
+`aye explain E0023`, `aye run . -- <args>` and `aye run . < input.txt`.
+Each Bash call must be one `aye` command: `&&`, `;`, pipes and other
+commands are refused, so to give a program input, Write a file and
+redirect it. Stop when `aye check` reports no errors and you believe the
+change meets every requirement.
 """
 
 
@@ -91,9 +121,34 @@ def run_check(task, workdir, env):
     return p.returncode == 0, p.stdout + p.stderr
 
 
+def self_test_seeded(task, env):
+    """check.sh rejects start/, passes start/ + solution/ and rejects
+    start/ + trap/ when trap/ exists."""
+    tdir = os.path.join(TASKS_DIR, task)
+    cases = [("start", [], False), ("start + solution", ["solution"], True)]
+    if os.path.isdir(os.path.join(tdir, "trap")):
+        cases.append(("start + trap", ["trap"], False))
+    ok = True
+    for label, overlays, want in cases:
+        with tempfile.TemporaryDirectory(prefix=f"aye-eval-{task}-") as d:
+            for layer in ["start"] + overlays:
+                shutil.copytree(os.path.join(tdir, layer), d, dirs_exist_ok=True)
+            passed, out = run_check(task, d, env)
+        verdict = "passes" if passed else "fails"
+        print(f"{'ok' if passed == want else 'FAIL'} {task}: {label} "
+              f"{verdict if passed == want else verdict.upper()}")
+        if want and not passed:
+            print(out.rstrip())
+        ok = ok and passed == want
+    return ok
+
+
 def self_test(names, env):
     ok = True
     for task in names:
+        if os.path.isdir(os.path.join(TASKS_DIR, task, "start")):
+            ok = self_test_seeded(task, env) and ok
+            continue
         with tempfile.TemporaryDirectory(prefix=f"aye-eval-{task}-") as d:
             shutil.copy(os.path.join(TASKS_DIR, task, "solution.aye"),
                         os.path.join(d, "main.aye"))
@@ -116,10 +171,13 @@ AYE_CMD = re.compile(r"(?:^|[|;&(]\s*)aye\s+([a-z-]+)")
 
 def parse_stream(path):
     """Summarizes a stream-json transcript. Bash calls that were refused
-    (permission_denials) do not count as `aye` commands."""
+    (permission_denials) do not count as `aye` commands. Error codes come
+    from the results of failed Bash calls only, so the spec's own examples
+    (`aye spec` succeeds) do not count."""
     s = {"checks": 0, "cmds": {}, "turns": None, "in_tok": None,
          "out_tok": None, "cost": None, "end": "no result", "denied": 0}
     bash = {}
+    failed = {}
     denied = set()
     with open(path) as f:
         for line in f:
@@ -131,6 +189,13 @@ def parse_stream(path):
                 for c in e.get("message", {}).get("content", []):
                     if c.get("type") == "tool_use" and c.get("name") == "Bash":
                         bash[c.get("id")] = c.get("input", {}).get("command", "")
+            elif e.get("type") == "user":
+                for c in e.get("message", {}).get("content", []):
+                    if c.get("type") == "tool_result" and c.get("is_error"):
+                        text = c.get("content", "")
+                        if isinstance(text, list):
+                            text = " ".join(x.get("text", "") for x in text)
+                        failed[c.get("tool_use_id")] = text
             elif e.get("type") == "result":
                 denied = {d.get("tool_use_id") for d in e.get("permission_denials") or []}
                 u = e.get("usage") or {}
@@ -142,6 +207,7 @@ def parse_stream(path):
                 s["cost"] = e.get("total_cost_usd")
                 s["end"] = e.get("subtype", "?")
                 s["denied"] = len(denied)
+    codes = {}
     for id, command in bash.items():
         if id in denied:
             continue
@@ -149,34 +215,80 @@ def parse_stream(path):
             s["cmds"][sub] = s["cmds"].get(sub, 0) + 1
             if sub == "check":
                 s["checks"] += 1
+        for code in ERROR_CODE.findall(failed.get(id, "")):
+            codes[code] = codes.get(code, 0) + 1
+    s["errors"] = " ".join(
+        c if n == 1 else f"{c}×{n}"
+        for c, n in sorted(codes.items(), key=lambda cn: (-cn[1], cn[0]))
+    )
     return s
 
 
-def std_modules(path):
-    """Distinct `std.<name>` prefixes in a main.aye, sorted, space-joined."""
-    try:
-        text = open(path).read()
-    except OSError:
-        return ""
-    return " ".join(sorted({f"std.{m}" for m in STD_MODULE.findall(text)}))
+def std_modules(paths):
+    """Distinct `std.<name>` prefixes in the files, sorted, space-joined;
+    a missing file counts as empty."""
+    mods = set()
+    for path in paths:
+        try:
+            mods |= {f"std.{m}" for m in STD_MODULE.findall(open(path).read())}
+        except OSError:
+            pass
+    return " ".join(sorted(mods))
+
+
+def tree_files(d):
+    return {os.path.relpath(os.path.join(r, f), d)
+            for r, _, fs in os.walk(d) for f in fs}
+
+
+def seed_diff(start, workdir):
+    """Unified diff of workdir against start (added and removed files
+    included) and the changed paths, relative to both."""
+    out, changed = [], []
+    for rel in sorted(tree_files(start) | tree_files(workdir)):
+        pa, pb = os.path.join(start, rel), os.path.join(workdir, rel)
+        a = open(pa, "rb").read() if os.path.exists(pa) else None
+        b = open(pb, "rb").read() if os.path.exists(pb) else None
+        if a == b:
+            continue
+        changed.append(rel)
+        name_a = "/dev/null" if a is None else f"a/{rel}"
+        name_b = "/dev/null" if b is None else f"b/{rel}"
+        a, b = a or b"", b or b""
+        if b"\0" in a + b:
+            out.append(f"Binary files {name_a} and {name_b} differ\n")
+            continue
+        lines_a, lines_b = (
+            [l if l.endswith("\n") else l + "\n"
+             for l in x.decode(errors="replace").splitlines(True)]
+            for x in (a, b)
+        )
+        out += difflib.unified_diff(lines_a, lines_b, name_a, name_b)
+    return "".join(out), changed
 
 
 def run_agent(task, run, args, env, outdir, stamp):
-    prompt = open(os.path.join(TASKS_DIR, task, "prompt.md")).read() + PROMPT_FOOTER
+    start_dir = os.path.join(TASKS_DIR, task, "start")
+    seeded = os.path.isdir(start_dir)
+    prompt = (open(os.path.join(TASKS_DIR, task, "prompt.md")).read()
+              + (SEED_FOOTER if seeded else PROMPT_FOOTER))
     workdir = os.path.join(WORK_ROOT, stamp, f"{task}-{run}")
     os.makedirs(workdir, mode=0o700)
+    if seeded:
+        shutil.copytree(start_dir, workdir, dirs_exist_ok=True)
     base = os.path.join(outdir, f"{task}-{run}")
     cmd = [
         args.claude, "-p", prompt,
         "--model", args.model,
         "--output-format", "stream-json", "--verbose",
         "--max-turns", str(args.max_turns),
-        "--tools", "Bash,Edit,Read,Write",
+        "--tools", "Bash,Edit,Glob,Grep,Read,Write" if seeded else "Bash,Edit,Read,Write",
         "--allowedTools", "Write", "Edit", "Read", "Bash(aye *)",
+        *(["Grep", "Glob"] if seeded else []),
         "--permission-mode", "dontAsk",
         "--safe-mode", "--strict-mcp-config", "--restricted",
         "--no-session-persistence",
-        "--append-system-prompt", SYSTEM_PROMPT,
+        "--append-system-prompt", SEED_SYSTEM_PROMPT if seeded else SYSTEM_PROMPT,
     ]
     start = time.time()
     with open(base + ".jsonl", "w") as out, open(base + ".err", "w") as err:
@@ -189,9 +301,16 @@ def run_agent(task, run, args, env, outdir, stamp):
     s = parse_stream(base + ".jsonl")
     main = os.path.join(workdir, "main.aye")
     s["std"] = ""
-    if os.path.exists(main):
+    if seeded:
+        diff, changed = seed_diff(start_dir, workdir)
+        with open(base + ".diff", "w") as f:
+            f.write(diff)
+        s["std"] = std_modules(os.path.join(workdir, c) for c in changed
+                               if c.endswith(".aye"))
+        passed, check_out = run_check(task, workdir, env)
+    elif os.path.exists(main):
         shutil.copy(main, base + ".aye")
-        s["std"] = std_modules(main)
+        s["std"] = std_modules([main])
         passed, check_out = run_check(task, workdir, env)
     else:
         passed, check_out = False, "no main.aye\n"
@@ -235,6 +354,7 @@ def merge_doc(new, old):
     replaced where they stood, new tasks go last."""
     if old is None:
         return new
+    width = next(l for l in new.split("\n") if l.startswith("| Task |")).count("|")
     fresh = {}
     for task, line in table_rows(new):
         fresh.setdefault(task, []).append(line)
@@ -245,7 +365,10 @@ def merge_doc(new, old):
                 merged += fresh[task]
                 done.add(task)
         else:
-            merged.append(line)
+            cells = line.split("|")
+            if len(cells) <= width:
+                cells.insert(-2, "  ")
+            merged.append("|".join(cells))
     for task, ls in fresh.items():
         if task not in done:
             merged += ls
@@ -277,21 +400,25 @@ def write_doc(results, args, outdir):
         "- Each run: a fresh agent in an empty short dir under `/tmp/aye-eval/`, tools Write, Edit, Read "
         "and `Bash(aye *)`; it learns Aye from `aye spec`, `aye check`, "
         "`aye explain`. The task's `tests/eval/<task>/check.sh` judges its "
-        "`main.aye`.",
+        "`main.aye`. A task with `start/` asks for a change instead: the dir "
+        "starts as a copy of `start/`, Grep and Glob are allowed too, "
+        "`check.sh` judges the changed dir, the change is in `<task>-<run>.diff`.",
+        "- Error codes: the compiler error codes in the results of the agent's "
+        "failed `aye` calls, with counts.",
         "- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, "
         "`--aye <binary>`); `--self-test` checks the tasks. Transcripts: "
         f"`{rel_out}/` (not in git).",
         "",
         "| Task | Run | Pass | `aye check` calls | Turns | Input tokens | "
-        "Output tokens | Cost (USD) | Wall (s) | Refused calls | std modules | End |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "Output tokens | Cost (USD) | Wall (s) | Refused calls | std modules | Error codes | End |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
         cost = "–" if r["cost"] is None else f"{r['cost']:.2f}"
         lines.append(
             f"| {r['task']} | {r['run']} | {'yes' if r['passed'] else 'no'} | "
             f"{r['checks']} | {fmt_int(r['turns'])} | {fmt_int(r['in_tok'])} | "
-            f"{fmt_int(r['out_tok'])} | {cost} | {r['wall']:.0f} | {r['denied']} | {r['std'] or '–'} | {r['end']} |"
+            f"{fmt_int(r['out_tok'])} | {cost} | {r['wall']:.0f} | {r['denied']} | {r['std'] or '–'} | {r['errors']} | {r['end']} |"
         )
     passed = sum(1 for r in results if r["passed"])
     lines += ["", f"Passed {passed} of {len(results)} runs.", ""]
