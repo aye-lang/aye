@@ -9,7 +9,7 @@ the other by hand (decision 3). Every change made here is listed below.
 ## Licence and attribution notices
 
 None of the copied files carries a licence or attribution notice in its
-header. Two comments point at the Chromium source a constant or a rule
+header (`browser/paint/png.aye`, copied in P5.S5, has none either). Two comments point at the Chromium source a constant or a rule
 follows (`image.aye`, `MAX_DECODED_BYTES`; `jpeg-scale.aye`, `jpegScale`),
 and `jpeg.aye` names libjpeg's choices it follows; they are kept unchanged.
 
@@ -32,6 +32,8 @@ and `jpeg.aye` names libjpeg's choices it follows; they are kept unchanged.
 | `decode-cap_test.aye` | `browser/image/decode-cap_test.aye` | natural size and WebP removed |
 | `header-size_test.aye` | `browser/image/header-size_test.aye` | threshold 140 to 110; dead `ico_` skip removed (P5.S3) |
 | `api_test.aye` | new in P5.S3 | tests of the API of decision 5 |
+| `png-encode.aye` | `browser/paint/png.aye` | `Image` and three color types; `adler32` and the test moved out (P5.S5), see below |
+| `testdata/encode/make_photo.py` | `photo_image` of `browser/tests/image/make_fixtures.py` | the function unchanged; size 300x200 and the file name new (P5.S5) |
 | `testdata/png_*`, `jpeg_*`, `gif_*` (with their `.rgba`), `empty.bin`, `cap_deep.png`, `cap_large.jpg`, `cap_progressive.jpg`, `cap_wide.png` | `browser/tests/image/` | none |
 | `testdata/manifest.txt` | `browser/tests/image/manifest.txt` | only the `png_`, `jpeg_`, `gif_` and `empty` lines, in their order |
 
@@ -117,3 +119,30 @@ Not copied: `webp.aye`, `webp-size.aye`, `vp8.aye`, `vp8-size.aye`,
 - `header-size_test.aye`: the skip of `ico_` names is removed (no fixture
   has one).
 - `testdata/make_fixtures.py`: removed (see above).
+
+## Changes in P5.S5 (`encodePng`)
+
+`png-encode.aye` is `browser/paint/png.aye` at `b3f80e4` (dweller's
+clone has that commit at HEAD) with these changes and no other:
+
+- `encodePng(alloc, width, height, rgba)` is `encodePng(alloc, img:
+  *Image)` and returns `ImageError![]mut u8`, not `AllocError![]mut u8`;
+  it first checks `img` with `checkPixelsMatch` (`convert.aye`): a side
+  of 0 or a `pixels.len` that does not match is `Invalid`, a side over
+  16384 `Unsupported`. Its doc comment is decision 5's first line and
+  three lines on the color types and the compression.
+- The IHDR color type follows `img.layout`: 0 (Gray), 2 (Rgb), 6 (Rgba),
+  where dweller wrote 6 always (`"\x08\x06\x00\x00\x00"` is now the bit
+  depth 8, the color type, and `"\x00\x00\x00"`); a row is
+  `width * channels(img.layout)` bytes, not `width * 4`. The local
+  `rgba` is `pixels`.
+- The header comment says "8-bit gray, RGB or RGBA" for "8-bit RGBA"
+  (rewrapped), and the blank line before the first `import` is removed
+  (as in P5.S3, so `aye doc` shows no file documentation).
+- `crc32` and `zlib` are private (`pub` dropped; `encodePng` is the only
+  public name).
+- `adler32` is removed: `inflate.aye` has the same function (the same
+  body, private) and the encoder calls that one, so the package has one
+  `adler32`, the decoder's.
+- The test "crc32 and adler32" moved, unchanged in its assertions, into
+  `png-encode_test.aye` as "encodePng: crc32 and adler32".

@@ -126,6 +126,7 @@ const IMAGE_API: &[&str] = &[
     "pub fn fit(size: Size, max_side: usize) Size",
     "pub fn resize(alloc: Allocator, src: *Image, size: Size) ImageError!Image",
     "pub fn convert(alloc: Allocator, src: *Image, layout: Layout) ImageError!Image",
+    "pub fn encodePng(alloc: Allocator, img: *Image) ImageError![]mut u8",
 ];
 
 #[test]

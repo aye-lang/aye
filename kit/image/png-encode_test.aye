@@ -1,0 +1,145 @@
+// Tests of `encodePng` (decision 11 of docs/decisions.md, "The image
+// package (P5)"): round trips through `decode` for each layout and
+// size, the checksums, the `Invalid` cases, and every allocation
+// failing in turn.
+import std
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+
+// `encodePng(src)` read back by `decode` gives exactly `src`'s pixels
+// (through `convert` to Rgba, which repeats gray and adds alpha 255
+// exactly), and the file's IHDR says 8 bits and the color type of
+// `src.layout` (0 gray, 2 RGB, 6 RGBA).
+fn roundTrips(a: Allocator, src: *Image) !bool {
+    let file = try encodePng(a, src)
+    defer a.free(file)
+    if file.len < 26 || file[24] != 8 {
+        @println("not an 8-bit IHDR")
+        return false
+    }
+    let color_type: u8 = match src.layout {
+        .Gray => 0
+        .Rgb => 2
+        .Rgba => 6
+    }
+    if file[25] != color_type {
+        @println("wrong color type")
+        return false
+    }
+    var back = try decode(a, file)
+    defer back.deinit(a)
+    var want = try convert(a, src, Layout.Rgba)
+    defer want.deinit(a)
+    if back.width != src.width || back.height != src.height || !std.mem.eql(want.pixels, back.pixels) {
+        @println("decoded pixels differ")
+        return false
+    }
+    return true
+}
+
+// Round trip of a noise image of `width` x `height` in each layout.
+fn noiseRoundTrips(a: Allocator, width: usize, height: usize) !bool {
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for layout in layouts {
+        var src = try noiseImage(a, width, height, layout, 7)
+        defer src.deinit(a)
+        if !try roundTrips(a, &src) {
+            return false
+        }
+    }
+    return true
+}
+
+test "encodePng: noise round trips exactly in each layout and size" {
+    let a = @testAllocator()
+    @expect(try noiseRoundTrips(a, 1, 1))
+    @expect(try noiseRoundTrips(a, 1, 37))
+    @expect(try noiseRoundTrips(a, 37, 1))
+    @expect(try noiseRoundTrips(a, 17, 13))
+}
+
+test "encodePng: a constant image round trips (long matches)" {
+    let a = @testAllocator()
+    var src = try noiseImage(a, 300, 200, Layout.Rgba, 1)
+    defer src.deinit(a)
+    for i in 0..src.pixels.len {
+        src.pixels[i] = 77
+    }
+    @expect(try roundTrips(a, &src))
+}
+
+test "encodePng: the 300x200 photo round trips in each layout" {
+    let a = @testAllocator()
+    let data = try readFixture(a, "encode/photo_300x200.png")
+    defer a.free(data)
+    var photo = try decode(a, data)
+    defer photo.deinit(a)
+    @expectEqual(300, photo.width)
+    @expectEqual(200, photo.height)
+    // Alpha from 0 at the left to 255 at the right, so that Rgba has
+    // a real alpha channel.
+    for y in 0..photo.height {
+        for x in 0..photo.width {
+            photo.pixels[(y * photo.width + x) * 4 + 3] = (x * 255 / (photo.width - 1)) as u8
+        }
+    }
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for layout in layouts {
+        var src = try convert(a, &photo, layout)
+        defer src.deinit(a)
+        @expect(try roundTrips(a, &src))
+    }
+}
+
+test "encodePng: crc32 and adler32" {
+    @expectEqual(0xCBF43926, crc32("123456789"))
+    @expectEqual(0x11E60398, adler32("Wikipedia"))
+}
+
+// Is `encodePng(src)` the error Invalid?
+fn encodeIsInvalid(a: Allocator, src: *Image) bool {
+    let file = encodePng(a, src) catch |e| {
+        return e == ImageError.Invalid
+    }
+    a.free(file)
+    return false
+}
+
+test "encodePng: a pixels.len that does not match, or a side of 0, is Invalid" {
+    let a = @testAllocator()
+    var src = try noiseImage(a, 4, 3, Layout.Rgba, 1)
+    defer src.deinit(a)
+    var short = Image { width: 4, height: 3, layout: Layout.Rgba, pixels: src.pixels[0..47] }
+    @expect(encodeIsInvalid(a, &short))
+    var other_layout = Image { width: 4, height: 3, layout: Layout.Rgb, pixels: src.pixels }
+    @expect(encodeIsInvalid(a, &other_layout))
+    var wider = Image { width: 5, height: 3, layout: Layout.Rgba, pixels: src.pixels }
+    @expect(encodeIsInvalid(a, &wider))
+    var empty = Image { width: 0, height: 3, layout: Layout.Rgba, pixels: src.pixels[0..0] }
+    @expect(encodeIsInvalid(a, &empty))
+}
+
+// `encodePng` as `checkAllocationFailures` calls it: the file is freed,
+// and any error but OutOfMemory fails the test.
+fn encodeAndFree(alloc: Allocator, src: *mut Image) AllocError!void {
+    let file = encodePng(alloc, src) catch |e| {
+        if e == ImageError.OutOfMemory {
+            return AllocError.OutOfMemory
+        }
+        @expect(false)
+        return
+    }
+    alloc.free(file)
+}
+
+test "encodePng: every allocation that fails is OutOfMemory and nothing leaks" {
+    let a = @testAllocator()
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for layout in layouts {
+        var src = try noiseImage(a, 6, 5, layout, 3)
+        defer src.deinit(a)
+        let tried = try testing.checkAllocationFailures(Image, a, encodeAndFree, &mut src)
+        @expect(tried > 1)
+    }
+}
