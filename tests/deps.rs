@@ -158,3 +158,142 @@ fn http_is_e0119() {
     assert!(fx.lock().is_none());
     assert!(!fx.cache().exists());
 }
+
+// ------------------------------------------------- nested path packages (P4.S3)
+//
+// `tests/deps/nested/`: `app` -> `web`, `cli`; both -> `json` (a diamond
+// by path); `web` -> `util`. Each test copies the tree to a temporary
+// directory first, so a test may change files of its copy.
+
+struct Nested {
+    dir: PathBuf,
+}
+
+impl Nested {
+    fn new(name: &str) -> Nested {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/deps/nested");
+        let dir = std::env::temp_dir().join(format!("aye-nested-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        copy_tree(&from, &dir);
+        Nested { dir }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.join(rel)
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let p = self.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.path(rel)).unwrap()
+    }
+
+    /// `aye ARGS` in the app.
+    fn aye(&self, args: &[&str]) -> (String, String, Option<i32>) {
+        let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(self.path("app"))
+            .env("AYE_CACHE", self.path("cache"))
+            .env_remove("XDG_CACHE_HOME")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+        )
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let p = e.path();
+        if p.is_dir() {
+            copy_tree(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+#[test]
+fn nested_run_shares_one_package_json() {
+    let n = Nested::new("run");
+    let want = n.read("app.out");
+    assert_eq!(n.aye(&["run"]), (want, String::new(), Some(0)));
+}
+
+#[test]
+fn nested_app_cannot_import_a_key_of_web() {
+    let n = Nested::new("util");
+    n.write(
+        "app/main.aye",
+        "import util\n\npub fn main() {\n    @println(util.inc(1))\n}\n",
+    );
+    let (out, err, code) = n.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("main.aye:1:8: error[E0081]"), "{err}");
+    assert!(err.contains("cannot find module `util`"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+}
+
+#[test]
+fn nested_type_error_names_the_shared_package_by_its_chain() {
+    let n = Nested::new("types");
+    n.write(
+        "app/main.aye",
+        "import web\n\nstruct Mine {\n    n: i64\n}\n\npub fn main() {\n    let m: Mine = web.make(1)\n    @println(m.n)\n}\n",
+    );
+    let (out, err, code) = n.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0023]"), "{err}");
+    assert!(err.contains("`cli.json.Value`"), "{err}");
+}
+
+#[test]
+fn nested_key_that_is_also_a_directory_of_its_package_is_e0120() {
+    let n = Nested::new("clash");
+    n.write(
+        "web/util/util.aye",
+        "pub fn inc(n: i64) i64 {\n    return n\n}\n",
+    );
+    let (out, err, code) = n.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("web.aye:2:8: error[E0120]"), "{err}");
+    assert!(err.contains("`util` names both the dependency"), "{err}");
+}
+
+#[test]
+fn nested_test_runs_only_the_apps_tests() {
+    let n = Nested::new("test");
+    let (out, err, code) = n.aye(&["test"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert!(out.contains("test \"app own test\" ... ok"), "{out}");
+    for dep in ["web", "cli", "json", "util"] {
+        assert!(!out.contains(&format!("{dep} own test")), "{out}");
+    }
+    assert!(out.contains("1 passed; 0 failed"), "{out}");
+}
+
+#[test]
+fn nested_fix_writes_no_file_of_a_dependency() {
+    let n = Nested::new("fix");
+    let bad = "fn unused(a: Allocator) {\n}\n";
+    n.write("json/extra.aye", bad);
+    let (_, err, code) = n.aye(&["fix"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("extra.aye:1:14: error[E0084]"), "{err}");
+    assert_eq!(n.read("json/extra.aye"), bad);
+}

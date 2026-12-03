@@ -2651,49 +2651,10 @@ pub fn main() {
 "#,
 }
 E0123 = 123 {
-    "dependency with dependencies of its own",
-    "A dependency whose own `aye.toml` has a non-empty `[deps]` is not supported yet. Copy what it needs into the dependency (vendor it), or use a version of it without dependencies.",
-    r#"// file: aye.toml
-name = "app"
-
-[deps]
-a = { path = "vendor/a" }
-// file: vendor/a/aye.toml
-name = "a"
-
-[deps]
-b = { path = "../b" }
-// file: vendor/a/a.aye
-pub fn one() i64 {
-    return 1
-}
-// file: vendor/b/b.aye
-pub fn two() i64 {
-    return 1
-}
-// file: main.aye
-pub fn main() {
-    @println("hello")
-}
-"#,
-    r#"// file: aye.toml
-name = "app"
-
-[deps]
-a = { path = "vendor/a" }
-// file: vendor/a/aye.toml
-name = "a"
-
-[deps]
-// file: vendor/a/a.aye
-pub fn one() i64 {
-    return 1
-}
-// file: main.aye
-pub fn main() {
-    @println("hello")
-}
-"#,
+    "dependency with dependencies of its own (retired)",
+    "Retired: since K4 a dependency may have `[deps]` of its own, at any depth. Inside a package, the first name of an `import` is `std`, one of that package's own keys, or one of its own directories; packages that depend on each other in a circle are E0130. Older versions reported E0123 for any dependency whose `aye.toml` had a non-empty `[deps]`; until URL packages join the package graph, a URL dependency with `[deps]` still reports it.",
+    "",
+    "",
 }
 E0124 = 124 {
     "`match` or `if` value where every arm leaves",
@@ -2905,24 +2866,6 @@ mod tests {
         }
     }
 
-    /// Write the files of an example with `// file: path` lines to a new
-    /// directory, and give it.
-    fn write_example(name: &str, text: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "aye-codes-graph-{}-{name}-{}",
-            std::process::id(),
-            text.len()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        for part in text.split("// file: ").skip(1) {
-            let (path, body) = part.split_once('\n').unwrap();
-            let p = dir.join(path);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, body).unwrap();
-        }
-        dir
-    }
-
     /// Check an example. One with `// file: path` lines is several files:
     /// they are written to a new directory, and `main.aye` is checked.
     fn check(
@@ -2980,23 +2923,9 @@ mod tests {
     fn examples_are_accurate() {
         let libclang = crate::cimport::libclang_available();
         for info in ALL {
-            // An entry with no wrong example is retired, or not reported
-            // yet (E0129, until URL packages are in the package graph).
+            // An entry with no wrong example is retired (E0123), or not
+            // reported yet (E0129, until URL packages are in the graph).
             if info.wrong.is_empty() {
-                continue;
-            }
-            // E0130 is reported by the package graph, which the loader
-            // does not use yet: its examples are checked by `pkg::resolve`.
-            if info.code == E0130 {
-                let codes = |name: &str, text: &str| {
-                    let dir = write_example(name, text);
-                    let mf = crate::manifest::ManifestFile::read(&dir).unwrap().unwrap();
-                    let g = crate::pkg::resolve(mf, None);
-                    let _ = std::fs::remove_dir_all(&dir);
-                    g.errors.iter().map(|e| e.code).collect::<Vec<_>>()
-                };
-                assert_eq!(codes("wrong", info.wrong), [E0130]);
-                assert_eq!(codes("fix", info.fix), []);
                 continue;
             }
             // `@cimport` needs libclang; E0114's wrong example reports it

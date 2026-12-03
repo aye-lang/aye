@@ -1,0 +1,14 @@
+import json
+import util
+
+pub fn make(n: i64) json.Value {
+    return json.Value { n: util.inc(n) }
+}
+
+pub fn bump() {
+    json.hits += 1
+}
+
+test "web own test" {
+    @expectEqual(2, make(1).n)
+}
