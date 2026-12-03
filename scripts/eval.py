@@ -135,8 +135,12 @@ def self_test_seeded(task, env):
                 shutil.copytree(os.path.join(tdir, layer), d, dirs_exist_ok=True)
             passed, out = run_check(task, d, env)
         verdict = "passes" if passed else "fails"
+        # A check.sh that prints its build mode ("mode: ...") has it shown.
+        mode = next((l.strip() for l in out.splitlines()
+                     if l.startswith("mode: ")), "")
         print(f"{'ok' if passed == want else 'FAIL'} {task}: {label} "
-              f"{verdict if passed == want else verdict.upper()}")
+              f"{verdict if passed == want else verdict.upper()}"
+              f"{f' ({mode})' if mode else ''}")
         if want and not passed:
             print(out.rstrip())
         ok = ok and passed == want
