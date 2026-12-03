@@ -1,0 +1,155 @@
+// The checklist as a tree of items, kept in one list and linked by index.
+
+import std.list.List
+import std.mem.Allocator
+import std.text
+
+error OutlineError { BadIndent, OutOfMemory }
+
+// One item. `depth` is 1 for a top-level item; children are linked by
+// index: `first` and `last` child, `next` sibling, `parent`.
+struct Node {
+    text: []u8
+    minutes: i64
+    depth: usize
+    parent: ?usize
+    first: ?usize
+    last: ?usize
+    next: ?usize
+}
+
+// Node 0 is the root: no text, depth 0; the top-level items are its
+// children. `badLine` is the line number of the last parse error.
+struct Outline {
+    nodes: List(Node)
+    badLine: usize
+
+    fn init(alloc: Allocator) OutlineError!Outline {
+        var o = Outline { nodes: List(Node).init(alloc), badLine: 0 }
+        try o.nodes.append(Node {
+            text: "",
+            minutes: 0,
+            depth: 0,
+            parent: null,
+            first: null,
+            last: null,
+            next: null,
+        })
+        return o
+    }
+
+    fn deinit(self: *mut Self) {
+        self.nodes.deinit()
+    }
+
+    // Add an item as the last child of `parent`; gives its index.
+    fn add(self: *mut Self, parent: usize, label: []u8, minutes: i64) OutlineError!usize {
+        let depth = self.nodes.items()[parent].depth + 1
+        let i = self.nodes.len()
+        try self.nodes.append(Node {
+            text: label,
+            minutes: minutes,
+            depth: depth,
+            parent: parent,
+            first: null,
+            last: null,
+            next: null,
+        })
+        self.link(parent, i)
+        return i
+    }
+
+    // Make `child` the last child of `parent`.
+    fn link(self: *mut Self, parent: usize, child: usize) {
+        let items = self.nodes.items()
+        if items[parent].last |l| {
+            items[l].next = child
+        } else {
+            items[parent].first = child
+        }
+        items[parent].last = child
+    }
+
+    // Read the checklist text: one item per line, two spaces of indent per
+    // level. Blank lines are skipped.
+    fn parse(self: *mut Self, alloc: Allocator, input: []u8) OutlineError!void {
+        // open[d] is the last item seen at depth d (open[0] the root).
+        var open = List(usize).init(alloc)
+        defer open.deinit()
+        try open.append(0)
+        var lineNo: usize = 0
+        var it = text.split(input, "\n")
+        while it.next() |raw| {
+            lineNo += 1
+            var line = raw
+            if text.endsWith(line, "\r") {
+                line = line[..line.len - 1]
+            }
+            if text.trim(line).len == 0 {
+                continue
+            }
+            var spaces: usize = 0
+            while line[spaces] == ' ' {
+                spaces += 1
+            }
+            let depth = spaces / 2 + 1
+            if spaces % 2 != 0 || line[spaces] == '\t' || depth > open.len() {
+                self.badLine = lineNo
+                return OutlineError.BadIndent
+            }
+            while open.len() > depth {
+                _ = open.pop()
+            }
+            let est = splitEstimate(text.trim(line))
+            let i = try self.add(open.items()[depth - 1], est.text, est.minutes)
+            try open.append(i)
+        }
+    }
+
+    // The minutes of item `i` and everything under it.
+    fn total(self: *Self, i: usize) i64 {
+        let n = self.nodes.items()[i]
+        var sum = n.minutes
+        var c = n.first
+        while c |k| {
+            sum += self.total(k)
+            c = self.nodes.items()[k].next
+        }
+        return sum
+    }
+
+    // The number of items under `i`, not counting `i`.
+    fn count(self: *Self, i: usize) usize {
+        var n: usize = 0
+        var c = self.nodes.items()[i].first
+        while c |k| {
+            n += 1 + self.count(k)
+            c = self.nodes.items()[k].next
+        }
+        return n
+    }
+}
+
+struct Estimate {
+    text: []u8
+    minutes: i64
+}
+
+// "write tests ~30" is the item "write tests" with 30 minutes; without a
+// last word `~N` (N >= 0) the item has 0 minutes of its own.
+fn splitEstimate(s: []u8) Estimate {
+    var sp = s.len
+    while sp > 0 && s[sp - 1] != ' ' {
+        sp -= 1
+    }
+    if sp == 0 || s[sp] != '~' {
+        return Estimate { text: s, minutes: 0 }
+    }
+    let m = text.parseInt(s[sp + 1..]) catch {
+        return Estimate { text: s, minutes: 0 }
+    }
+    if m < 0 || s[sp + 1] == '+' || s[sp + 1] == '-' {
+        return Estimate { text: s, minutes: 0 }
+    }
+    return Estimate { text: text.trim(s[..sp]), minutes: m }
+}
