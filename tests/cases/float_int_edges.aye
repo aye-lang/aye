@@ -1,0 +1,143 @@
+// A float converts to an integer type when its value truncated toward zero
+// fits: the edges, each converted once as a constant (`C_*`) and once at run
+// time from a variable, which must agree. The rejected ones are in
+// tests/errors/float_int_edges.aye and the `float_int_*` panic cases.
+let I64_MIN = -9223372036854775808.0
+let I64_TOP = 9223372036854774784.0 // the largest f64 below 2^63
+let U64_TOP = 18446744073709549568.0 // the largest f64 below 2^64
+let I32_LO = -2147483648.9
+let I32_HI = 2147483647.9
+let U32_HI = 4294967295.9
+let U8_LO = -0.5
+let U32_LO = -0.9999
+let U8_HI = 255.9
+let F32_I64_MIN = -9223372036854775808.0 as f32
+let F32_I64_TOP = 9223371487098961920.0 as f32 // 2^63 - 2^39
+let F32_U64_TOP = 18446742974197923840.0 as f32 // 2^64 - 2^40
+let F32_I32_MIN = -2147483648.0 as f32
+let F32_I32_TOP = 2147483520.0 as f32 // 2^31 - 128; 2^31 - 1 is no f32
+let F32_U32_TOP = 4294967040.0 as f32 // 2^32 - 256
+
+let C_I64_MIN = I64_MIN as i64
+let C_I64_TOP = I64_TOP as i64
+let C_U64_TOP = U64_TOP as u64
+let C_I32_LO = I32_LO as i32
+let C_I32_HI = I32_HI as i32
+let C_U32_HI = U32_HI as u32
+let C_U8_LO = U8_LO as u8
+let C_U32_LO = U32_LO as u32
+let C_U8_HI = U8_HI as u8
+let C_I16_LO = -32768.9 as i16
+let C_I16_HI = 32767.9 as i16
+let C_I8_LO = -128.9 as i8
+let C_I8_HI = 127.9 as i8
+let C_U16_HI = 65535.9 as u16
+let C_F32_I64_MIN = F32_I64_MIN as i64
+let C_F32_I64_TOP = F32_I64_TOP as i64
+let C_F32_U64_TOP = F32_U64_TOP as u64
+let C_F32_I32_MIN = F32_I32_MIN as i32
+let C_F32_I32_TOP = F32_I32_TOP as i32
+let C_F32_U32_TOP = F32_U32_TOP as u32
+let C_F32_I8_LO = -128.5 as f32 as i8
+let C_F32_U8_LO = -0.5 as f32 as u8
+let C_F32_U8_HI = 255.5 as f32 as u8
+let C_F32_I16_HI = 32767.5 as f32 as i16
+
+pub fn main() {
+    var d = I64_MIN
+    @print(C_I64_MIN)
+    @print(" ")
+    @println(d as i64)
+    d = I64_TOP
+    @print(C_I64_TOP)
+    @print(" ")
+    @println(d as i64)
+    d = U64_TOP
+    @print(C_U64_TOP)
+    @print(" ")
+    @println(d as u64)
+    d = I32_LO
+    @print(C_I32_LO)
+    @print(" ")
+    @println(d as i32)
+    d = I32_HI
+    @print(C_I32_HI)
+    @print(" ")
+    @println(d as i32)
+    d = U32_HI
+    @print(C_U32_HI)
+    @print(" ")
+    @println(d as u32)
+    d = U8_LO
+    @print(C_U8_LO)
+    @print(" ")
+    @println(d as u8)
+    d = U32_LO
+    @print(C_U32_LO)
+    @print(" ")
+    @println(d as u32)
+    d = U8_HI
+    @print(C_U8_HI)
+    @print(" ")
+    @println(d as u8)
+    d = -32768.9
+    @print(C_I16_LO)
+    @print(" ")
+    @println(d as i16)
+    d = 32767.9
+    @print(C_I16_HI)
+    @print(" ")
+    @println(d as i16)
+    d = -128.9
+    @print(C_I8_LO)
+    @print(" ")
+    @println(d as i8)
+    d = 127.9
+    @print(C_I8_HI)
+    @print(" ")
+    @println(d as i8)
+    d = 65535.9
+    @print(C_U16_HI)
+    @print(" ")
+    @println(d as u16)
+    var s = F32_I64_MIN
+    @print(C_F32_I64_MIN)
+    @print(" ")
+    @println(s as i64)
+    s = F32_I64_TOP
+    @print(C_F32_I64_TOP)
+    @print(" ")
+    @println(s as i64)
+    s = F32_U64_TOP
+    @print(C_F32_U64_TOP)
+    @print(" ")
+    @println(s as u64)
+    s = F32_I32_MIN
+    @print(C_F32_I32_MIN)
+    @print(" ")
+    @println(s as i32)
+    s = F32_I32_TOP
+    @print(C_F32_I32_TOP)
+    @print(" ")
+    @println(s as i32)
+    s = F32_U32_TOP
+    @print(C_F32_U32_TOP)
+    @print(" ")
+    @println(s as u32)
+    s = -128.5 as f32
+    @print(C_F32_I8_LO)
+    @print(" ")
+    @println(s as i8)
+    s = -0.5 as f32
+    @print(C_F32_U8_LO)
+    @print(" ")
+    @println(s as u8)
+    s = 255.5 as f32
+    @print(C_F32_U8_HI)
+    @print(" ")
+    @println(s as u8)
+    s = 32767.5 as f32
+    @print(C_F32_I16_HI)
+    @print(" ")
+    @println(s as i16)
+}

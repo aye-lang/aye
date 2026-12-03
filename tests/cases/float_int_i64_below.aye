@@ -1,0 +1,6 @@
+pub fn main() {
+    let ok: f64 = -0.9999
+    @println(ok as u8)
+    let x: f64 = -9223372036854777856.0 // the f64 below -2^63
+    @println(x as i64)
+}

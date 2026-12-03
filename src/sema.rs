@@ -70,6 +70,37 @@ impl IntTy {
         }
     }
 
+    /// The floats that `as` converts to this type: those whose value
+    /// truncated toward zero is in range (NaN and the infinities are not).
+    /// Returns `(lo, lo_closed, hi)`: `x` converts exactly when `x > lo`
+    /// (`x >= lo` if `lo_closed`) and `x < hi`, compared in `f64`. An `f32`
+    /// widens to `f64` exactly, so one test serves both sources, and every
+    /// bound is exact in `f64`, so no comparison rounds at the edges:
+    /// - `hi` is 2^(N-1) (signed) or 2^N (unsigned), a power of two: below
+    ///   it a value truncates to at most the maximum, at it it does not fit.
+    /// - unsigned: `lo` is -1, open: (-1, 0) truncates to 0.
+    /// - signed, N ≤ 53: `lo` is -2^(N-1) - 1, open, an integer of at most
+    ///   53 bits. For N = 64 that is not exact (it rounds to -2^63, which
+    ///   rejected the minimum), but no `f64` lies strictly between
+    ///   -2^63 - 1 and -2^63 (the spacing there is 2^11), so the closed
+    ///   bound -2^63 is the same set.
+    pub fn float_bounds(self, l: Layout) -> (f64, bool, f64) {
+        let n = self.bits(l) as i32;
+        if !self.signed() {
+            (-1.0, false, 2f64.powi(n))
+        } else if n <= 53 {
+            (-(2f64.powi(n - 1)) - 1.0, false, 2f64.powi(n - 1))
+        } else {
+            (-(2f64.powi(n - 1)), true, 2f64.powi(n - 1))
+        }
+    }
+
+    /// Whether `x as T` of the float `x` fits this type: `float_bounds`.
+    pub fn float_fits(self, l: Layout, x: f64) -> bool {
+        let (lo, closed, hi) = self.float_bounds(l);
+        (if closed { x >= lo } else { x > lo }) && x < hi
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             IntTy::I8 => "i8",
@@ -2623,9 +2654,7 @@ impl<'a> Checker<'a> {
                 }
                 (ConstVal::Int(v), t) => ConstVal::Float(round_float(v as f64, t)),
                 (ConstVal::Float(f), Type::Int(it)) => {
-                    if !(f > it.min(self.layout) as f64 - 1.0
-                        && f < it.max(self.layout) as f64 + 1.0)
-                    {
+                    if !it.float_fits(self.layout, f) {
                         return err(
                             E0089,
                             span,

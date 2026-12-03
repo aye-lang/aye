@@ -1,0 +1,1 @@
+float_int_u8_neg.aye:5:16: panic: float to integer cast out of range

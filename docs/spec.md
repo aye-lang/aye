@@ -690,7 +690,8 @@ type):
 
 - int to int panics (debug, safe) if the value does not fit; it never
   truncates silently.
-- float to int truncates toward zero and panics on NaN or out of range.
+- float to int truncates toward zero and panics (debug, safe) unless the
+  result fits; NaN panics.
 - int to float and float to float are plain conversions.
 - bool to int gives `0` for `false` and `1` for `true`, for every integer
   type (and a `T` with `where T: Integer`). There is no cast to `bool`
