@@ -790,8 +790,9 @@ fn module_roots(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 /// `jobs` test processes run at once; `results` stay in test order. A test
 /// process that uses more than `time_limit` seconds of CPU time (0: no
 /// limit) is killed and fails. Of several directory roots, one that does
-/// not compile is a failed result (`Failure::Compile`) and the run goes on;
-/// a single root that does not compile is an error.
+/// not compile is a failed result (`Failure::Compile`) and the run goes on,
+/// whatever `filter` says (its tests cannot be listed), unless `module`
+/// names another root; a single root that does not compile is an error.
 pub fn run_tests(
     path: &str,
     target: &'static Target,
@@ -845,13 +846,14 @@ pub fn run_tests(
             Ok(r) => r,
             Err(ds) if roots_n > 1 => {
                 // A root that does not compile is one failed entry; the
-                // other roots still run.
+                // other roots still run. Its tests cannot be listed, so
+                // `filter` cannot rule it out; `module` still scopes.
                 let name = if prefix.is_empty() {
                     path.to_string()
                 } else {
                     prefix.join(".")
                 };
-                if name.contains(filter) && module.is_none_or(|m| m == prefix.join(".")) {
+                if module.is_none_or(|m| m == prefix.join(".")) {
                     let message = ds.iter().map(|d| d.render()).collect::<Vec<_>>().join("\n");
                     results.push(TestResult {
                         name,

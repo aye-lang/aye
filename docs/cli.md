@@ -205,7 +205,8 @@ ends only that test. A test of another module than the root shows as
 directory, `aye test dir` also runs the modules under it that nothing
 imports, each module once; one that does not compile is a single failed
 entry, `test "sub" ... FAILED (compile)` with its diagnostics on stderr, and
-the run goes on. A test
+the run goes on. `--filter` does not leave it out (its tests cannot be
+listed); `--module` does, unless it names that module. A test
 fails when it panics, fails an assertion, returns an error, or leaks memory
 from `@testAllocator()`:
 

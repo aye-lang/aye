@@ -1001,6 +1001,73 @@ fn cli_test_module() -> Result<(), String> {
     Ok(())
 }
 
+/// `aye test DIR --filter` with a module that does not compile: its tests
+/// cannot be listed, so the filter cannot rule it out and the run fails
+/// with its diagnostics. `--module` still scopes: a module outside it is
+/// not reported.
+fn cli_test_filter_broken() -> Result<(), String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/modules");
+    let diag = "treebroken/lonely/lonely.aye:2:12: error[E0018]: undefined variable `missing`";
+    let runs: Vec<(Vec<&str>, String, String, i32)> = vec![
+        (
+            vec!["test", "treebroken", "--filter", "answer"],
+            "test \"lonely\" ... FAILED (compile)\n\n0 passed; 1 failed; 0 modules; N ms\n".to_string(),
+            format!("{diag}\n"),
+            1,
+        ),
+        (
+            vec!["test", "treebroken", "--filter", "answer", "--json"],
+            format!(
+                "{{\"file\":\"treebroken\",\"diagnostics\":[],\"tests\":[{{\"name\":\"lonely\",\"status\":\"fail\",\"ms\":N,\"cpu_ms\":N,\"failures\":[{{\"kind\":\"compile\",\"message\":\"{diag}\"}}],\"stdout\":\"\",\"stderr\":\"\"}}],\"passed\":0,\"failed\":1}}\n"
+            ),
+            String::new(),
+            1,
+        ),
+        // The passing tests of the other modules that match still run.
+        (
+            vec!["test", "treebroken", "--filter", "twice"],
+            "test \"util: twice\" ... ok (N ms)\ntest \"lonely\" ... FAILED (compile)\n\n1 passed; 1 failed; 1 modules; N ms\n".to_string(),
+            format!("{diag}\n"),
+            1,
+        ),
+        (
+            vec!["test", "treebroken", "--module", "lonely"],
+            "test \"lonely\" ... FAILED (compile)\n\n0 passed; 1 failed; 0 modules; N ms\n".to_string(),
+            format!("{diag}\n"),
+            1,
+        ),
+        (
+            vec!["test", "treebroken", "--module", "lonely", "--filter", "answer"],
+            "test \"lonely\" ... FAILED (compile)\n\n0 passed; 1 failed; 0 modules; N ms\n".to_string(),
+            format!("{diag}\n"),
+            1,
+        ),
+        (
+            vec!["test", "treebroken", "--module", "util", "--filter", "twice"],
+            "test \"util: twice\" ... ok (N ms)\n\n1 passed; 0 failed; 1 modules; N ms\n".to_string(),
+            String::new(),
+            0,
+        ),
+        (
+            vec!["test", "modtests", "--filter", "no such test"],
+            "\n0 passed; 0 failed; 0 modules; N ms\n".to_string(),
+            String::new(),
+            0,
+        ),
+    ];
+    for (args, want_out, want_err, want_code) in &runs {
+        let (out, err, code) = aye(&dir, args)?;
+        let out = scrub_ms(&out);
+        if out != *want_out || err != *want_err || code != Some(*want_code) {
+            return Err(format!(
+                "`aye {}`: {code:?} (expected {want_code})\n--- expected stdout\n{want_out}--- got\n{out}--- expected stderr\n{want_err}--- got\n{err}",
+                args.join(" ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The `aye run` CLI end to end.
 fn cli_run(work: &Path) -> Result<(), String> {
     let _ = work;
@@ -2395,6 +2462,11 @@ fn main() {
             &mut jobs,
             "cli/aye test --module".to_string(),
             cli_test_module,
+        );
+        add(
+            &mut jobs,
+            "cli/aye test --filter: a module that does not compile".to_string(),
+            cli_test_filter_broken,
         );
         add(
             &mut jobs,
