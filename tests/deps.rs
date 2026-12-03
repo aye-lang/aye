@@ -352,7 +352,11 @@ impl Web {
                     .unwrap()
                     .replace("@JSON@", self.tarball("json-0.3").to_str().unwrap())
                     .replace("@WEB@", self.tarball("web-1.0").to_str().unwrap())
-                    .replace("@VEND@", self.tarball("vend-1.0").to_str().unwrap());
+                    .replace("@VEND@", self.tarball("vend-1.0").to_str().unwrap())
+                    .replace("@JSON10@", self.tarball("json-1.0").to_str().unwrap())
+                    .replace("@JSON11@", self.tarball("json-1.1").to_str().unwrap())
+                    .replace("@TWOWEB@", self.tarball("two-web").to_str().unwrap())
+                    .replace("@TWOCLI@", self.tarball("two-cli").to_str().unwrap());
                 std::fs::write(to.join(base), text).unwrap();
             } else {
                 std::fs::copy(&p, to.join(&name)).unwrap();
@@ -922,4 +926,70 @@ fn doc_chain_of_path_packages_shows_the_shared_package_by_its_chain() {
     assert_eq!(headers(&out), ["web.util", "web"], "{out}");
     assert!(out.contains("pub fn inc(n: i64) i64"), "{out}");
     assert!(!n.path("app/aye.lock").exists());
+}
+
+// ------------------------------------------- two copies of a library (P4.S7)
+//
+// `tests/deps/url/two-app/` -> URL `web` (`two-web/`) and URL `cli`
+// (`two-cli/`); `web` names the archive `json-1.0/`, `cli` the archive
+// `json-1.1/`, which differ only in the body of `get`. Two archives are
+// two packages (K4 decision 2): `web.json` and `cli.json`.
+
+/// One file in an archive or in the app: (path, text).
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+impl Web {
+    /// Packs both copies of `json` (each with `json` files added), `web`
+    /// and `cli` (each with `user` files added), and writes the app.
+    fn two(name: &str, json: Files, user: Files) -> Web {
+        let dir = std::env::temp_dir().join(format!("aye-two-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = Web { dir };
+        w.pack("json-1.0", json);
+        w.pack("json-1.1", json);
+        w.pack("two-web", user);
+        w.pack("two-cli", user);
+        w.copy_in(&url_dir().join("two-app"), &w.app());
+        w
+    }
+
+    fn write_app(&self, rel: &str, text: &str) {
+        std::fs::write(self.app().join(rel), text).unwrap();
+    }
+}
+
+#[test]
+fn two_copies_build_and_run_side_by_side() {
+    let w = Web::two("run", &[], &[]);
+    let want = std::fs::read_to_string(url_dir().join("two-app.out")).unwrap();
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!((out.as_str(), code), (want.as_str(), Some(0)), "{err}");
+    // Each archive has its line, named by its chain.
+    let lock = w.lock().unwrap();
+    let mut want_lock = LOCK_HEAD.to_string();
+    want_lock += &w.lock_line("cli", "two-cli");
+    want_lock += &w.lock_line("cli-json", "json-1.1");
+    want_lock += &w.lock_line("web", "two-web");
+    want_lock += &w.lock_line("web-json", "json-1.0");
+    assert_eq!(lock, want_lock);
+}
+
+#[test]
+fn two_copies_type_error_names_both_copies() {
+    let w = Web::two("types", &[], &[]);
+    w.write_app(
+        "main.aye",
+        "import web\nimport cli\n\npub fn main() {\n    @println(cli.show(web.make(\"1,2\")))\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    let errors: Vec<&str> = err.lines().filter(|l| l.contains("error[")).collect();
+    assert_eq!(
+        errors,
+        [
+            "./main.aye:5:27: error[E0023]: mismatched types: expected `cli.json.Value`, found `web.json.Value`"
+        ],
+        "{err}"
+    );
 }

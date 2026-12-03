@@ -1,0 +1,10 @@
+// `cli`: uses its copy of `json` (1.1).
+import json
+
+pub fn show(v: json.Value) i64 {
+    return json.get(v)
+}
+
+pub fn total(text: []u8) i64 {
+    return json.get(json.parse(text))
+}

@@ -1,0 +1,5 @@
+# `cli`, a URL package naming its own copy of `json` (1.1). @JSON11@ is replaced by the test.
+name = "cli"
+
+[deps]
+json = { url = "file://@JSON11@" }

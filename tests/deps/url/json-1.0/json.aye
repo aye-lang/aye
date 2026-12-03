@@ -1,0 +1,19 @@
+// Copy 1.0 of the archive `json` (P4.S7): json-1.0 and json-1.1 differ only
+// in the body of `get`. `two-web` names 1.0, `two-cli` names 1.1.
+pub struct Value {
+    n: i64
+}
+
+pub fn parse(text: []u8) Value {
+    var n: i64 = 0
+    for i in 0..text.len {
+        if text[i] == ',' {
+            n += 1
+        }
+    }
+    return Value { n: n + 1 }
+}
+
+pub fn get(v: Value) i64 {
+    return v.n
+}
