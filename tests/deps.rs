@@ -708,3 +708,218 @@ fn archive_path_vendored_package_naming_a_sibling_inside_builds() {
         format!("{LOCK_HEAD}{}", w.lock_line("vend", "vend-1.0"))
     );
 }
+
+// --------------------------------- `aye doc --signatures` of a dependency (P4.S6)
+//
+// The first segment of an argument that is a key of `./aye.toml` names
+// that dependency (the graph is resolved as `aye check .` does it, so it
+// may download and write `aye.lock`); a chain (`web.json`) walks the keys
+// of each package; what follows is a module of the last package. Headers
+// are the modules' shown names. Anything else is a path, as before.
+
+/// The `// module ...` headers of `aye doc --signatures` output.
+fn headers(out: &str) -> Vec<&str> {
+    out.lines()
+        .filter_map(|l| l.strip_prefix("// module "))
+        .collect()
+}
+
+/// `aye doc --signatures ARGS` of std alone, run anywhere.
+fn std_doc(module: &str) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+        .args(["doc", "--signatures", module])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn doc_key_alone_prints_the_top_module_and_the_modules_under_it() {
+    let fx = Fx::new("doc-key", true);
+    let hex = aye::sha256::hex(&std::fs::read(&fx.tarball).unwrap());
+    let (out, err, code) = fx.aye(&["doc", "--signatures", "tinyjson"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(err, format!("aye.lock: tinyjson sha256 {hex}\n"));
+    assert_eq!(headers(&out), ["tinyjson", "tinyjson.parse"], "{out}");
+    assert!(out.contains("\npub fn count(text: []u8) i64\n"), "{out}");
+    assert!(out.contains("\npub fn digits(text: []u8) i64\n"), "{out}");
+    assert!(!out.contains("return"), "{out}");
+    assert!(fx.lock().unwrap().contains(&hex));
+
+    // Locked and cached: the same without the tarball, nothing on stderr.
+    std::fs::remove_file(&fx.tarball).unwrap();
+    assert_eq!(
+        fx.aye(&["doc", "--signatures", "tinyjson"]),
+        (out, String::new(), Some(0))
+    );
+}
+
+#[test]
+fn doc_key_dot_module_prints_that_module() {
+    let fx = Fx::new("doc-module", true);
+    let (out, err, code) = fx.aye(&["doc", "--signatures", "tinyjson.parse"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        out,
+        "// module tinyjson.parse\n\npub fn digits(text: []u8) i64\n"
+    );
+}
+
+#[test]
+fn doc_chain_of_url_packages() {
+    let w = Web::new("doc-chain");
+    let (hw, hj) = (w.hex("web-1.0"), w.hex("json-0.3"));
+    let (out, err, code) = w.aye(&["doc", "--signatures", "web.json"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        err,
+        format!("aye.lock: web sha256 {hw}\naye.lock: web-json sha256 {hj}\n")
+    );
+    assert_eq!(headers(&out), ["web.json"], "{out}");
+    assert!(out.contains("\npub fn count(text: []u8) i64\n"), "{out}");
+    assert_eq!(
+        w.lock().unwrap(),
+        format!(
+            "{LOCK_HEAD}{}{}",
+            w.lock_line("web", "web-1.0"),
+            w.lock_line("web-json", "json-0.3")
+        )
+    );
+    // The key alone: `web`'s modules only, not its dependency's.
+    let (out, err, code) = w.aye(&["doc", "--signatures", "web"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(headers(&out), ["web"], "{out}");
+    assert!(out.contains("\npub fn total(text: []u8) i64\n"), "{out}");
+}
+
+#[test]
+fn doc_several_arguments_mix_std_and_keys() {
+    let fx = Fx::new("doc-mix", true);
+    let (dep, _, code) = fx.aye(&["doc", "--signatures", "tinyjson.parse"]);
+    assert_eq!(code, Some(0));
+    let (out, err, code) = fx.aye(&[
+        "doc",
+        "--signatures",
+        "std.text",
+        "tinyjson.parse",
+        "std.json",
+    ]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(
+        out,
+        format!("{}\n{dep}\n{}", std_doc("std.text"), std_doc("std.json"))
+    );
+}
+
+#[test]
+fn doc_unknown_key_names_the_keys_of_the_manifest() {
+    let fx = Fx::new("doc-unknown", true);
+    for arg in ["nope", "nope.parse"] {
+        let (out, err, code) = fx.aye(&["doc", "--signatures", arg]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains(&format!("{arg}:")), "{err}");
+        assert!(
+            err.contains("`tinyjson`") && err.contains("aye.toml"),
+            "{err}"
+        );
+    }
+    // A key with a module it does not have.
+    let (out, err, code) = fx.aye(&["doc", "--signatures", "tinyjson.nope"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("`tinyjson.nope`"), "{err}");
+}
+
+#[test]
+fn doc_directory_that_is_not_a_key_is_a_path_as_before() {
+    let fx = Fx::new("doc-dir", true);
+    let lib = fx.app().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("lib.aye"), "pub fn one() i64 {\n    return 1\n}\n").unwrap();
+    let (out, err, code) = fx.aye(&["doc", "--signatures", "lib"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(out, "// module lib\n\npub fn one() i64\n");
+    // A path argument does not resolve the graph: nothing downloaded.
+    assert!(fx.lock().is_none());
+}
+
+#[test]
+fn doc_graph_error_is_printed_as_check_prints_it_and_std_still_prints() {
+    let w = Web::new("doc-error");
+    let (_, err, code) = w.aye(&["run"]);
+    assert_eq!(code, Some(0), "{err}");
+    let lock = w.lock().unwrap();
+    // A changed `json` archive at the same URL and a cold cache: E0122.
+    w.pack("json-0.3", &[("extra.txt", "changed\n")]);
+    std::fs::remove_dir_all(w.dir.join("cache")).unwrap();
+    let (out, err, code) = w.aye(&["doc", "--signatures", "std.text", "web.json", "std.json"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(
+        out,
+        format!("{}\n{}", std_doc("std.text"), std_doc("std.json"))
+    );
+    assert!(err.contains("aye.toml:5:1: error[E0122]"), "{err}");
+    let (_, check_err, _) = w.aye(&["check"]);
+    assert_eq!(err, check_err);
+    assert_eq!(w.lock().unwrap(), lock);
+}
+
+impl Nested {
+    /// `aye ARGS` in the directory `rel` of the tree.
+    fn aye_in(&self, rel: &str, args: &[&str]) -> (String, String, Option<i32>) {
+        let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(self.path(rel))
+            .env("AYE_CACHE", self.path("cache"))
+            .env_remove("XDG_CACHE_HOME")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+        )
+    }
+}
+
+#[test]
+fn doc_path_dependency_and_full_doc_comments() {
+    let n = Nested::new("doc-path");
+    let json = n.read("json/json.aye").replace(
+        "pub struct Value {",
+        "/// A JSON value.\n/// Only a number here.\npub struct Value {",
+    );
+    n.write("json/json.aye", &json);
+    let (out, err, code) = n.aye_in("cli", &["doc", "--signatures", "json"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(headers(&out), ["json"], "{out}");
+    assert!(
+        out.contains("/// A JSON value.\npub struct Value {"),
+        "{out}"
+    );
+    assert!(out.contains("pub var hits: i64 = 0"), "{out}");
+    let (full, err, code) = n.aye_in("cli", &["doc", "--signatures", "--full", "json"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{full}");
+    assert!(
+        full.contains("/// A JSON value.\n/// Only a number here.\npub struct Value {"),
+        "{full}"
+    );
+    // Path packages are never locked.
+    assert!(!n.path("cli/aye.lock").exists());
+}
+
+#[test]
+fn doc_chain_of_path_packages_shows_the_shared_package_by_its_chain() {
+    let n = Nested::new("doc-path-chain");
+    let (out, err, code) = n.aye(&["doc", "--signatures", "web.json"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    // `json` is reached by `cli` and `web`; its shown name is `cli.json`.
+    assert_eq!(headers(&out), ["cli.json"], "{out}");
+    assert!(out.contains("pub struct Value {"), "{out}");
+    assert_eq!(n.aye(&["doc", "--signatures", "cli.json"]).0, out);
+    let (out, err, code) = n.aye(&["doc", "--signatures", "web.util", "web"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(headers(&out), ["web.util", "web"], "{out}");
+    assert!(out.contains("pub fn inc(n: i64) i64"), "{out}");
+    assert!(!n.path("app/aye.lock").exists());
+}

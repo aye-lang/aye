@@ -23,7 +23,7 @@ use crate::ast::{self, ArmBody, ExprKind, Item as AstItem, StmtKind, TypeExprKin
 use crate::codes::*;
 use crate::diag::{Error, Span};
 use crate::driver::Target;
-use crate::manifest::{self, LockEntry, ManifestFile};
+use crate::manifest::ManifestFile;
 use crate::{cimport, fetch, lexer, parser, pkg};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -749,57 +749,23 @@ impl Loader<'_> {
         id
     }
 
-    /// Read the manifest `mf` of the root module and its `aye.lock`, and
-    /// build the package graph (`pkg::resolve`, which fetches URL packages
-    /// at any depth). Every manifest becomes an aux file, then the lock;
-    /// the errors are reported in them. The lock is written from the graph
-    /// when the whole graph was had.
+    /// Build the package graph of the root module's manifest `mf` with its
+    /// `aye.lock` (`pkg::resolve_root`, which fetches URL packages at any
+    /// depth and writes the lock when the whole graph was had). Every
+    /// manifest becomes an aux file, then the lock; the errors are reported
+    /// in them.
     fn add_deps(&mut self, mf: ManifestFile) {
-        let mdir = mf.dir.clone();
-        // The lock is read only when the root's manifest parses (O4).
-        // `old` is `None` when it cannot be read: URLs are then not fetched.
-        let mut old: Option<Vec<LockEntry>> = Some(Vec::new());
-        let mut lock = None;
-        let mut lock_errors = Vec::new();
-        if manifest::parse(&mf.file.text).is_ok() {
-            match manifest::read_lock(&mdir) {
-                Err(msg) => {
-                    old = None;
-                    lock_errors.push(Error::new(E0119, Span::new(1, 1), msg));
-                }
-                Ok(None) => {}
-                Ok(Some(file)) => {
-                    match manifest::parse_lock(&file.text) {
-                        Ok(entries) => old = Some(entries.into_iter().map(|(e, _)| e).collect()),
-                        Err(errs) => {
-                            old = None;
-                            lock_errors = errs;
-                        }
-                    }
-                    lock = Some(file);
-                }
-            }
-        }
         let cache = self.cache.clone().or_else(fetch::cache_root);
-        let graph = pkg::resolve(mf, cache.as_deref(), old.as_deref());
-        let ids: Vec<u16> = graph
-            .files
-            .into_iter()
-            .map(|f| self.add_aux(f.file))
-            .collect();
-        // A lock that cannot be read is reported at the top of aye.toml.
-        let exists = lock.is_some();
-        let lock_id = lock.map_or(ids[0], |f| self.add_aux(f));
-        for mut e in lock_errors {
-            e.span.file = lock_id;
-            self.report(e);
+        let rooted = pkg::resolve_root(mf, cache.as_deref());
+        let base = self.files.len() as u16;
+        for f in rooted.files {
+            self.add_aux(f);
         }
         let at = |mut s: Span| {
-            s.file = ids[s.file as usize];
+            s.file += base;
             s
         };
-        let complete = graph.errors.is_empty();
-        for mut e in graph.errors {
+        for mut e in rooted.errors {
             e.span = at(e.span);
             for edit in e.fix.iter_mut().flat_map(|f| &mut f.edits) {
                 edit.start = at(edit.start);
@@ -807,7 +773,7 @@ impl Loader<'_> {
             }
             self.report(e);
         }
-        for (i, p) in graph.packages.iter().enumerate() {
+        for (i, p) in rooted.packages.iter().enumerate() {
             let keys = p
                 .keys
                 .iter()
@@ -829,43 +795,6 @@ impl Loader<'_> {
                     keys,
                 });
             }
-        }
-        if let (Some(old), true) = (old, complete) {
-            let span = graph.packages[0].keys.first().map_or(
-                Span {
-                    file: ids[0],
-                    ..Span::new(1, 1)
-                },
-                |k| at(k.span),
-            );
-            self.write_lock(&mdir, old, graph.lock, exists, span);
-        }
-    }
-
-    /// Write `aye.lock` in `dir` with exactly `new` (one line per URL
-    /// package reached) if that differs from `old`, and announce each new
-    /// line on stderr. No file is made for a graph without URL packages.
-    /// `span` is where a failure to write is reported.
-    fn write_lock(
-        &mut self,
-        dir: &Path,
-        mut old: Vec<LockEntry>,
-        mut new: Vec<LockEntry>,
-        exists: bool,
-        span: Span,
-    ) {
-        old.sort_by(|a, b| a.key.cmp(&b.key));
-        new.sort_by(|a, b| a.key.cmp(&b.key));
-        if new == old || new.is_empty() && !exists {
-            return;
-        }
-        match manifest::write_lock(dir, &new) {
-            Ok(()) => {
-                for e in new.iter().filter(|e| !old.contains(e)) {
-                    eprintln!("aye.lock: {} sha256 {}", e.key, e.sha256);
-                }
-            }
-            Err(msg) => self.report(Error::new(E0121, span, msg)),
         }
     }
 

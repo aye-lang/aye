@@ -18,7 +18,7 @@ const USAGE: &str = "usage (<path> is a .aye file, or a directory: a module of a
   (AYE_SYSROOT=<dir>: a Linux sysroot, to link a Linux --target on macOS, with lld)
   (--target: aarch64-macos, x86_64-macos, aarch64-linux, x86_64-linux, wasm32-wasip1, wasm32-freestanding; default: this machine)
   aye fmt [--check] <path>      (<path>: a .aye file, or a directory searched recursively)
-  aye doc --signatures [--full] <path>...   (<path> may also be `std` or `std.<module>`; --full: whole doc comments, not their first lines)
+  aye doc --signatures [--full] <path>...   (<path> may also be `std`, `std.<module>`, or a dependency of ./aye.toml: `<key>`, `<key>.<module>`, a chain `<key>.<key>`; --full: whole doc comments, not their first lines)
   aye doc --html <path> [-o <dir>]   (HTML pages of the same documentation into <dir>, default `doc`)
   aye cimport <header> [-Idir] [-DNAME[=value]] [--link <lib>]   (print the Aye declarations `@cimport` makes of a C header)
   aye lsp                       (a language server on stdin and stdout: diagnostics and formatting)
@@ -517,30 +517,46 @@ fn aye_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 /// `aye doc --signatures [--full] <path>...`: the pub declarations of the
-/// modules at each `path`, in order (see `doc::signatures`). `aye doc --html
+/// modules at each `path`, in order (see `doc::signatures`; a dependency of
+/// `./aye.toml` by its key or chain, see `doc::Deps`). One that fails is
+/// reported and the others are still printed; the exit code is then 1. `aye doc --html
 /// <path> [-o <dir>]`: the same as HTML pages in `dir` (see `doc::html`).
 fn doc_cmd(args: Vec<String>) -> ExitCode {
     let paths: Vec<&String> = args.iter().skip(1).filter(|a| *a != "--full").collect();
     if args.first().is_some_and(|a| a == "--signatures") && !paths.is_empty() {
         let full = paths.len() < args.len() - 1;
         let mut text = String::new();
+        let mut deps = doc::Deps::here();
+        let mut failed = false;
         for path in paths {
             let is_std = path == "std" || path.starts_with("std.");
-            let sigs = match missing_path("doc --signatures", path).filter(|_| !is_std) {
-                Some(e) => Err(e),
-                None => doc::signatures(path, full),
+            let sigs = if is_std {
+                doc::signatures(path, full)
+            } else if let Some(sigs) = deps.signatures(path, full) {
+                sigs
+            } else if let Some(e) = missing_path("doc --signatures", path) {
+                Err(deps.unknown(path).unwrap_or(e))
+            } else {
+                doc::signatures(path, full)
             };
             match sigs {
                 Ok(t) if text.is_empty() => text = t,
                 Ok(t) => text.push_str(&format!("\n{t}")),
                 Err(e) => {
-                    eprintln!("{e}");
-                    return ExitCode::FAILURE;
+                    // An empty error was printed by an earlier argument.
+                    if !e.is_empty() {
+                        eprintln!("{e}");
+                    }
+                    failed = true;
                 }
             }
         }
         print!("{text}");
-        return ExitCode::SUCCESS;
+        return if failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        };
     }
     let html = args.first().is_some_and(|a| a == "--html");
     let (path, out_dir) = match &args[..] {

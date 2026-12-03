@@ -18,9 +18,13 @@
 //!
 //! `aye doc --html` writes the same documentation as HTML pages: see `html`.
 
+use crate::diag::Diag;
+use crate::fetch;
 use crate::fmt::{self, Br, Item, Role, Scan};
 use crate::lexer::{Kw, Tok};
+use crate::manifest::{self, ManifestFile};
 use crate::module::{STD_FILES, std_module_hint};
+use crate::pkg::{self, Package};
 use std::path::{Path, PathBuf};
 
 /// Modules as (module name, files as (name, text)).
@@ -83,8 +87,13 @@ fn module_text(files: &[(String, String)]) -> Result<String, String> {
 /// (it and every directory under it with `.aye` files is a module). Unless
 /// `full`, each `///` comment is cut to its first line.
 pub fn signatures(path: &str, full: bool) -> Result<String, String> {
+    render(&load(path)?, full)
+}
+
+/// The text of `signatures` for `modules`.
+fn render(modules: &Modules, full: bool) -> Result<String, String> {
     let mut out = String::new();
-    for (module, files) in &load(path)? {
+    for (module, files) in modules {
         if !out.is_empty() {
             out.push('\n');
         }
@@ -104,6 +113,130 @@ pub fn signatures(path: &str, full: bool) -> Result<String, String> {
             keep
         })
         .collect())
+}
+
+/// The dependencies of the project in the current directory, for the
+/// arguments of `aye doc --signatures` that name them (`docs/decisions.md`,
+/// K4 point 6): an argument whose first segment is a key of `./aye.toml`
+/// is a module of that dependency, `<key>`, `<key>.<module>` or a chain
+/// (`web.json`, keys of each package in turn, then a module of the last).
+/// The graph is resolved once, at the first such argument, as `aye check .`
+/// resolves it (`pkg::resolve_root`: it may download and write `aye.lock`).
+pub struct Deps {
+    /// `./aye.toml`, until the graph is resolved.
+    manifest: Option<ManifestFile>,
+    /// The keys of `./aye.toml`, sorted; empty if it does not parse.
+    keys: Vec<String>,
+    /// Does `./aye.toml` exist and parse?
+    parses: Option<bool>,
+    /// The graph once resolved; `None` after errors, which were reported
+    /// by the first argument that needed it.
+    graph: Option<Option<Vec<Package>>>,
+}
+
+impl Deps {
+    /// The dependencies named by `./aye.toml`, if there is one.
+    pub fn here() -> Deps {
+        let manifest = ManifestFile::read(Path::new(".")).ok().flatten();
+        let parsed = manifest.as_ref().map(|m| manifest::parse(&m.file.text));
+        let mut keys: Vec<String> = match &parsed {
+            Some(Ok(m)) => m.deps.iter().map(|d| d.key.clone()).collect(),
+            _ => Vec::new(),
+        };
+        keys.sort();
+        Deps {
+            manifest,
+            keys,
+            parses: parsed.map(|p| p.is_ok()),
+            graph: None,
+        }
+    }
+
+    /// The signatures of the dependency's modules that `arg` names, as
+    /// `signatures` prints a directory's, headed by their shown names
+    /// (`// module web.json`); `None` if its first segment is no key. An
+    /// empty error was printed already (the graph's, by an earlier argument).
+    pub fn signatures(&mut self, arg: &str, full: bool) -> Option<Result<String, String>> {
+        let segs: Vec<&str> = arg.split('.').collect();
+        if !self.keys.iter().any(|k| k == segs[0]) {
+            return None;
+        }
+        Some(self.modules(arg, &segs).and_then(|m| render(&m, full)))
+    }
+
+    fn modules(&mut self, arg: &str, segs: &[&str]) -> Result<Modules, String> {
+        let packages = self.graph()?;
+        let mut p = 0;
+        let mut i = 0;
+        while let Some(pkg::To::Package(q)) = segs.get(i).and_then(|s| packages[p].dep(s)) {
+            p = *q;
+            i += 1;
+        }
+        let pkg = &packages[p];
+        let shown = std::iter::once(pkg.chain.as_str())
+            .chain(segs[i..].iter().copied())
+            .collect::<Vec<_>>()
+            .join(".");
+        let dir = pkg.dir.join(segs[i..].join("/"));
+        let mut modules = Vec::new();
+        if dir.is_dir() {
+            collect(&dir, &shown, &shown, &mut modules)?;
+        }
+        if modules.is_empty() {
+            return Err(format!(
+                "aye: `{arg}`: the dependency `{}` has no module `{shown}` (no .aye files in {})",
+                pkg.chain,
+                dir.display()
+            ));
+        }
+        Ok(modules)
+    }
+
+    /// The packages of the graph, resolved the first time. On errors they
+    /// are rendered as `aye check` prints them, the first time only.
+    fn graph(&mut self) -> Result<&[Package], String> {
+        if self.graph.is_none() {
+            let mf = self.manifest.take().expect("a key means a manifest");
+            let rooted = pkg::resolve_root(mf, fetch::cache_root().as_deref());
+            if rooted.errors.is_empty() {
+                self.graph = Some(Some(rooted.packages));
+            } else {
+                self.graph = Some(None);
+                let names: Vec<String> = rooted.files.iter().map(|f| f.name.clone()).collect();
+                let mut diags: Vec<Diag> = rooted
+                    .errors
+                    .into_iter()
+                    .map(|e| e.with_file(&names))
+                    .collect();
+                diags.sort_by_key(|d| (d.span.file, d.span.line, d.span.col));
+                diags.dedup();
+                let text: Vec<String> = diags.iter().map(|d| d.render()).collect();
+                return Err(text.join("\n"));
+            }
+        }
+        match &self.graph {
+            Some(Some(packages)) => Ok(packages),
+            _ => Err(String::new()),
+        }
+    }
+
+    /// The error for an argument that is neither std, a key nor a path:
+    /// it names the keys of `./aye.toml`; `None` without an `aye.toml`.
+    pub fn unknown(&self, arg: &str) -> Option<String> {
+        let first = arg.split('.').next().unwrap_or(arg);
+        let keys = match self.parses? {
+            false => "./aye.toml does not parse; run aye check".to_string(),
+            true if self.keys.is_empty() => "./aye.toml names no dependencies".to_string(),
+            true => {
+                let keys: Vec<String> = self.keys.iter().map(|k| format!("`{k}`")).collect();
+                format!("the dependencies of ./aye.toml are {}", keys.join(", "))
+            }
+        };
+        Some(format!(
+            "error: {arg}: no such file or directory, and `{first}` is not a dependency ({keys}); \
+             name a dependency, a std module or a path, then run aye doc --signatures"
+        ))
+    }
 }
 
 /// The modules under the directory `dir`: `dir` itself if it has `.aye`

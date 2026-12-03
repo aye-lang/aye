@@ -34,6 +34,7 @@ use crate::codes::*;
 use crate::diag::{Error, Span};
 use crate::fetch;
 use crate::manifest::{self, LockEntry, ManifestFile, Source};
+use crate::module::SourceFile;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
@@ -416,6 +417,100 @@ fn cycles(g: &mut Graph, root_name: &str) {
         }
     }
     g.errors.extend(errors);
+}
+
+/// The package graph of a root as every command that loads a program has
+/// it (O4 (a); `aye doc` of a dependency too, decision 6), with the root's
+/// `aye.lock`.
+pub struct Rooted {
+    /// The packages of [`Graph::packages`]; their keys' spans index `files`.
+    pub packages: Vec<Package>,
+    /// The files to register, in order: the graph's manifests (the root's
+    /// first), then the root's `aye.lock` if it exists.
+    pub files: Vec<SourceFile>,
+    /// Every error, with spans indexing `files`.
+    pub errors: Vec<Error>,
+}
+
+/// Read the root's `aye.lock` (only when its manifest `root` parses: O4),
+/// [`resolve`] the graph with it and `cache`, and write `aye.lock` from the
+/// graph when the whole graph was had (point 8), announcing each new line
+/// on stderr. A lock that cannot be read is reported at the top of
+/// `aye.toml`, and no URL is fetched then.
+pub fn resolve_root(root: ManifestFile, cache: Option<&Path>) -> Rooted {
+    let dir = root.dir.clone();
+    // `old` is `None` when the lock cannot be read.
+    let mut old: Option<Vec<LockEntry>> = Some(Vec::new());
+    let mut lock = None;
+    let mut lock_errors = Vec::new();
+    if manifest::parse(&root.file.text).is_ok() {
+        match manifest::read_lock(&dir) {
+            Err(msg) => {
+                old = None;
+                lock_errors.push(Error::new(E0119, Span::new(1, 1), msg));
+            }
+            Ok(None) => {}
+            Ok(Some(file)) => {
+                match manifest::parse_lock(&file.text) {
+                    Ok(entries) => old = Some(entries.into_iter().map(|(e, _)| e).collect()),
+                    Err(errs) => {
+                        old = None;
+                        lock_errors = errs;
+                    }
+                }
+                lock = Some(file);
+            }
+        }
+    }
+    let Graph {
+        packages,
+        files,
+        mut errors,
+        lock: entries,
+    } = resolve(root, cache, old.as_deref());
+    let complete = errors.is_empty();
+    let mut files: Vec<SourceFile> = files.into_iter().map(|f| f.file).collect();
+    let exists = lock.is_some();
+    let lock_id = lock.map_or(0, |f| {
+        files.push(f);
+        files.len() - 1
+    });
+    for mut e in lock_errors {
+        e.span.file = lock_id as u16;
+        errors.push(e);
+    }
+    if let (Some(old), true) = (old, complete) {
+        let span = packages[0].keys.first().map_or(Span::new(1, 1), |k| k.span);
+        if let Err(msg) = write_lock(&dir, old, entries, exists) {
+            errors.push(Error::new(E0121, span, msg));
+        }
+    }
+    Rooted {
+        packages,
+        files,
+        errors,
+    }
+}
+
+/// Write `aye.lock` in `dir` with exactly `new` (one line per URL package
+/// reached) if that differs from `old`, and announce each new line on
+/// stderr. No file is made for a graph without URL packages.
+fn write_lock(
+    dir: &Path,
+    mut old: Vec<LockEntry>,
+    mut new: Vec<LockEntry>,
+    exists: bool,
+) -> Result<(), String> {
+    old.sort_by(|a, b| a.key.cmp(&b.key));
+    new.sort_by(|a, b| a.key.cmp(&b.key));
+    if new == old || new.is_empty() && !exists {
+        return Ok(());
+    }
+    manifest::write_lock(dir, &new)?;
+    for e in new.iter().filter(|e| !old.contains(e)) {
+        eprintln!("aye.lock: {} sha256 {}", e.key, e.sha256);
+    }
+    Ok(())
 }
 
 /// `path` with `.` and `a/..` removed lexically; follows no symbolic link
