@@ -2825,6 +2825,71 @@ pub fn main() {
 }
 "#,
 }
+E0129 = 129 {
+    "path dependency outside its archive",
+    "A package that came from a URL archive names a `path` dependency outside that archive, or an absolute one. The archive's SHA-256 pins only the bytes inside it, so such a path would build with files that no hash pins. Vendor the dependency into the archive, or name it by a URL of its own.",
+    "",
+    "",
+}
+E0130 = 130 {
+    "packages form a cycle",
+    "Packages depend on each other in a circle (or a dependency names the app's own directory), so none of them can be built first. The error is at the `[deps]` line that closes the circle, and the message shows it from the app. Move what the packages share into a package that both depend on, or merge them.",
+    r#"// file: aye.toml
+name = "app"
+
+[deps]
+a = { path = "vendor/a" }
+// file: vendor/a/aye.toml
+name = "a"
+
+[deps]
+b = { path = "../b" }
+// file: vendor/a/a.aye
+pub fn one() i64 {
+    return 1
+}
+// file: vendor/b/aye.toml
+name = "b"
+
+[deps]
+a = { path = "../a" }
+// file: vendor/b/b.aye
+pub fn two() i64 {
+    return 2
+}
+// file: main.aye
+pub fn main() {
+    @println("hello")
+}
+"#,
+    r#"// file: aye.toml
+name = "app"
+
+[deps]
+a = { path = "vendor/a" }
+// file: vendor/a/aye.toml
+name = "a"
+
+[deps]
+b = { path = "../b" }
+// file: vendor/a/a.aye
+pub fn one() i64 {
+    return 1
+}
+// file: vendor/b/aye.toml
+name = "b"
+
+[deps]
+// file: vendor/b/b.aye
+pub fn two() i64 {
+    return 2
+}
+// file: main.aye
+pub fn main() {
+    @println("hello")
+}
+"#,
+}
 }
 
 #[cfg(test)]
@@ -2838,6 +2903,24 @@ mod tests {
             assert_eq!(info.code.0 as usize, i + 1);
             assert_eq!(info.code.to_string(), NAMES[i]);
         }
+    }
+
+    /// Write the files of an example with `// file: path` lines to a new
+    /// directory, and give it.
+    fn write_example(name: &str, text: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "aye-codes-graph-{}-{name}-{}",
+            std::process::id(),
+            text.len()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        for part in text.split("// file: ").skip(1) {
+            let (path, body) = part.split_once('\n').unwrap();
+            let p = dir.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+        }
+        dir
     }
 
     /// Check an example. One with `// file: path` lines is several files:
@@ -2897,6 +2980,25 @@ mod tests {
     fn examples_are_accurate() {
         let libclang = crate::cimport::libclang_available();
         for info in ALL {
+            // An entry with no wrong example is retired, or not reported
+            // yet (E0129, until URL packages are in the package graph).
+            if info.wrong.is_empty() {
+                continue;
+            }
+            // E0130 is reported by the package graph, which the loader
+            // does not use yet: its examples are checked by `pkg::resolve`.
+            if info.code == E0130 {
+                let codes = |name: &str, text: &str| {
+                    let dir = write_example(name, text);
+                    let mf = crate::manifest::ManifestFile::read(&dir).unwrap().unwrap();
+                    let g = crate::pkg::resolve(mf, None);
+                    let _ = std::fs::remove_dir_all(&dir);
+                    g.errors.iter().map(|e| e.code).collect::<Vec<_>>()
+                };
+                assert_eq!(codes("wrong", info.wrong), [E0130]);
+                assert_eq!(codes("fix", info.fix), []);
+                continue;
+            }
             // `@cimport` needs libclang; E0114's wrong example reports it
             // only where libclang is missing.
             if info.code == E0114 && libclang || !libclang && info.fix.contains("@cimport") {

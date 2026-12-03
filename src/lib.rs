@@ -17,5 +17,6 @@ pub mod manifest;
 pub mod module;
 pub mod oir;
 pub mod parser;
+pub mod pkg;
 pub mod sema;
 pub mod sha256;
