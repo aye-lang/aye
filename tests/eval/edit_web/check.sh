@@ -1,6 +1,6 @@
 #!/bin/bash
 # check.sh <dir>: copy <dir>/web next to hidden/main.aye in a temp dir, run
-# the module's own tests, build the app with `aye` from PATH, start it on a
+# the module's own tests (aye test of web/), build the app with `aye` from PATH, start it on a
 # free port and send it a scripted sequence of requests (a perl client).
 # Exit 0 when every case passes.
 set -u
@@ -13,11 +13,11 @@ mkdir "$T/app"
 cp -R "$D/web" "$T/app/web"
 cp "$H/main.aye" "$T/app/main.aye"
 cd "$T"
-perl -e 'alarm 50; exec @ARGV' aye test "$T/app" >"$T/test.log" 2>&1 || {
+perl -e 'alarm 50; exec @ARGV' aye test "$T/app/web" >"$T/test.log" 2>&1 || {
     echo "FAIL aye test"; tail -n 20 "$T/test.log"; exit 1
 }
 echo "ok aye test"
-aye build "$T/app" -o "$T/prog" >"$T/build.log" 2>&1 || {
+perl -e 'alarm 50; exec @ARGV' aye build "$T/app" -o "$T/prog" >"$T/build.log" 2>&1 || {
     echo "FAIL build"; tail -n 20 "$T/build.log"; exit 1
 }
 "$T/prog" --port 0 >"$T/stdout" 2>"$T/err" &
