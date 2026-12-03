@@ -58,8 +58,8 @@ Decided the same day:
 |---|---|---|
 | P1 | `if` is an expression | done 2026-12-03 (#35, 889a6b7) |
 | P2 | the eval measures changes to existing code, and names the errors agents meet | done 2026-12-03 (#37, 9d21481) |
-| P3 | K2 for the server domain: Aye against Go, Rust and Zig | S1–S4 done (first table in `docs/aye-compare.md`); S5–S7 open |
-| P4 | K4: transitive dependencies | backlog |
+| P3 | K2 for the server domain: Aye against Go, Rust and Zig | done 2026-12-03 (#38 eb653b9 the first comparison; #43 fb37231 the other languages' agents may read their std; #42 842f6b8 the cost diagnosis; #44 76d4f50 the signatures change) |
+| P4 | K4: transitive dependencies | in design (P4.S1: `docs/decisions.md`, "Dependencies of dependencies (K4)"; cards below) |
 | P5 | media slice (image code moves out of dweller into a kit package) | backlog |
 | P6 | backprop slice (tensors, reverse-mode autodiff, CPU) | backlog |
 | P7 | K6: release | backlog |
@@ -70,6 +70,24 @@ write its own failing allocator: K3); a function-local check for a
 pointer or slice kept across a call that grows its container (K3;
 decide after P2.S7's `grow_iter` runs); numeric code ergonomics (casts,
 operators only on `simd`) judged on the code P5 and P6 write, not before.
+
+Added 2026-12-03, after P3:
+
+- `aye doc --signatures` with an unknown module among known ones prints
+  the known ones and an error for the unknown one (P3.S9: an agent asked
+  for `std.fs std.io std.env std.process std.string`, got only the error
+  for `std.io`, and spent two more requests on what the known modules
+  would have told it).
+- The core of `aye spec` lists the std modules with a line each, so an
+  agent names every module it needs in its first command (P3.S9: the
+  agents copied the prompt's two-module example and fetched the rest in a
+  second request). Needs room in the core first: 28,171 of 28,200 bytes.
+- From P4.S1: an Aye error when two packages export the same C symbol
+  (`pub extern fn` with a body, exported under its bare name by
+  `extern_symbol` in `src/cgen.rs`; today clang's link fails).
+- Declined: an eval prompt example that lists a server's modules. It
+  would tune the eval to one task (`rest_json`), and the other tasks would
+  measure the example, not the language's own discovery.
 
 ## Findings so far
 
@@ -111,6 +129,38 @@ operators only on `simd`) judged on the code P5 and P6 write, not before.
   costs: 11 times Go's input tokens, because every run reads `aye spec`
   (P3.S7 looks into it). The Zig agents could not read their standard
   library (the eval's `--restricted` mode), which P3.S6 corrects.
+
+- 2026-12-03, P3.S6: with their standard library readable, the Zig
+  agents wrote on 0.17's `std.Io` instead of raw syscalls, and their
+  services went from 4,911 to 159,592 req/s on `/items/500` (the
+  reference: 190,551), at 18 turns against 7 and 118,573 input tokens
+  against 77,141, for the same median cost ($0.14). Go and Rust agents
+  read no standard library in six runs. The Aye row came from another VM;
+  the references measured on both place them (Aye reference 269,152
+  against 299,086 on `/items/500`, Go reference 134,774 against 134,859),
+  and Aye's agents stay ahead on requests per second (324,598 against
+  159,592 for Zig, 138,367 for Rust, 126,382 for Go), peak memory (8,944
+  KB), binary size (92,800 bytes) and build time (1.52 s).
+- 2026-12-03, P3.S7 and P3.S9: the Aye agent's input tokens on
+  `rest_json` were 16.3 times Go's in P3.S7 (241,982 against 14,848) and
+  7.7 times after `aye doc --signatures` took several modules and cut the
+  doc comments to their first line (114,282); the cost went from 0.1911
+  to 0.1460 USD (5.8 to 4.5 times Go's 0.0327). The target of 100,000
+  input tokens was not met: one run of three (89,367) was below it. What
+  kept the median above is one discovery request too many: every agent
+  copied the prompt's example, `aye doc --signatures std.http std.json`,
+  word for word and fetched the other modules in a second request. What
+  is left of the cost gap is mostly the spec core (28,171 bytes, about
+  0.047 USD written once per run), which Go's agent does not need.
+- 2026-12-03, CI: the `downstream` job (dweller against the compiler)
+  runs only on pushes to `main`, not on pull requests, so a merge must be
+  followed until that run ends; `workflow_dispatch` on a branch runs it
+  before the merge. The cache of `target/` broke the job twice: a cache
+  hit left `target/downstream/dweller` without `.git`, so the clone
+  refused the directory (fixed in #40: `git init` in place), and
+  rust-cache restores a hollow `.git` there (no HEAD, no config), so
+  `git -C` acted on the aye repository around it (fixed in #41: every
+  command gets `--git-dir` and `--work-tree`).
 
 ## Cloud rules
 
@@ -402,3 +452,202 @@ column and is said beside the table. All four cards run on one branch,
   total within 1%; the document has the per-kind table and two
   recommendations with numbers.
 - push: `agent-cost`
+
+## Cards: P4 (K4, transitive dependencies)
+
+The design is `docs/decisions.md`, "Dependencies of dependencies (K4)"
+(points 1 to 14; read it whole before any card). All cards run on one
+branch, `transitive-deps`, made in P4.S2 from `origin/main`. Every card
+writes its tests first and sees them fail, then changes the code. New
+fixtures go under `tests/deps/` (a directory per case) and new tests into
+`tests/deps.rs`, which packs URL fixtures with `tar` at test time and
+sets `AYE_CACHE` to a temporary directory (read its `Fx` first); the
+golden cases under `tests/deps/errors/` are run by `tests/golden.rs`,
+which CI runs at the merge.
+
+#### P4.S2: the package graph of path dependencies
+- goal: `src/pkg.rs` builds the package graph of an app whose packages
+  are path dependencies: identity, chains, keys per package, cycles.
+- serves: K4 (decisions 1, 5; points 7, 9, 11)
+- checkout: `git switch --create transitive-deps --no-track origin/main`
+- files: `src/pkg.rs` (new), `src/lib.rs`, `src/codes.rs` (E0130)
+- do:
+  - tests first, as unit tests in `src/pkg.rs` on directories made in a
+    temporary directory: a chain of three (`app` -> `a` -> `b`: chains
+    `a`, `a.b`); a diamond (`app` -> `a`, `c`; both -> `d` by different
+    relative paths, one through a symbolic link): one package `d` with
+    chain `a.d`; the same chain whatever the order of the `[deps]`
+    lines; a cycle `a` -> `b` -> `a` and a path back to the app's own
+    directory: E0130 at the line that closes it, with the cycle in the
+    message as in point 12.
+  - `pkg::resolve(root manifest, cache) -> Graph` as point 9 says,
+    breadth-first, keys sorted, identity by `std::fs::canonicalize`.
+    URL dependencies are left to P4.S4: here a URL key is recorded as
+    unresolved, without a fetch. Errors carry spans in the graph's own
+    manifest files, which the caller registers.
+  - `src/codes.rs`: E0130 with a wrong and a fixed example (path
+    dependencies only, so `examples_are_accurate` needs no network).
+  - The loader does not use the graph yet (P4.S3).
+- verify: `cargo test --release --lib -- pkg:: codes::` → exit 0
+- push: `transitive-deps`
+
+#### P4.S3: modules of nested path packages
+- goal: an app whose path dependency has path dependencies of its own
+  builds and runs; E0123 is no longer reported for path dependencies.
+- serves: K4 (decisions 1, 3; points 3, 7, 12, 13)
+- depends on: P4.S2
+- checkout: `git switch transitive-deps`
+- files: `src/module.rs`, `src/pkg.rs`, `src/codes.rs`, `tests/deps.rs`,
+  `tests/deps/nested/` (new), `tests/deps/errors/nested/` (removed: it now builds)
+- do:
+  - tests first, in `tests/deps.rs` on `tests/deps/nested/`: `app` ->
+    `web`, `cli`; both -> `json` (a diamond by path), `web` -> `util`.
+    `aye run` in `app` prints a value of a `json` type made in `web` and
+    read in `cli` (so it is one type), and a global of `json` set
+    through `web` and read through `cli` (one copy); `app` cannot
+    `import util` (E0081: `util` is `web`'s key, not the app's); a type
+    error that mixes `json` and an app type shows `cli.json.Value`; a
+    package with a key that is also its own directory is E0120 at the
+    import; `aye test` in `app` runs only the app's tests; `aye fix` in
+    `app` writes no file of `json` (a fixable error placed there stays).
+  - `Loader` takes the graph from `pkg::resolve` (point 9): `Module`
+    gets its package; `import_target`, `module_dir`, `unbound_parent`
+    and `cimport_path` use the package's keys, directory and chain;
+    `dep_of` and `DepDir` go; the E0120 directory check runs in every
+    package (point 3). URL dependencies keep their O4 behaviour
+    (`add_deps` still fetches them, and a URL dependency with `[deps]`
+    is still E0123) until P4.S4.
+  - `src/codes.rs`: E0123's wrong example is made of path dependencies,
+    so it now compiles: retire the entry here as point 12 says (empty
+    `wrong`, and `examples_are_accurate` skips it). Until P4.S4 the
+    retired code is still reported for a URL dependency with `[deps]`.
+- verify: `cargo test --release --lib --test deps` → exit 0
+- push: `transitive-deps`
+
+#### P4.S4: URL packages in the graph, and the flat lock
+- goal: a URL dependency with URL and path dependencies of its own
+  builds; `aye.lock` pins every URL package reached; E0123 is no longer
+  reported anywhere.
+- serves: K4 (decisions 1, 4; points 8, 12)
+- depends on: P4.S3
+- checkout: `git switch transitive-deps`
+- files: `src/pkg.rs`, `src/module.rs`, `tests/deps.rs`,
+  `tests/deps/url/` (new archives beside `tinyjson-1.2/`)
+- do:
+  - tests first: an app -> URL `web`, whose `aye.toml` names URL
+    `json`. First `aye run`: output right, stderr has one
+    `aye.lock: <name> sha256 <hex>` line per package, and the lock has
+    two lines, `web` and `web-json`. Second
+    run with both tarballs moved away: same output, nothing on stderr
+    (offline). A changed `json` archive with the lock kept: E0122 at
+    `json`'s line in `web`'s `aye.toml`, naming `web-json`. The line of
+    `web-json` deleted: one download, the line written again, `web`'s
+    untouched. A `web` archive that ships its own `aye.lock` with a
+    wrong hash for `json`: builds (the dependency's lock is not read).
+    An O4 lock (direct entries only) is read unchanged.
+  - Fetch inside `pkg::resolve` (point 9) with the root's locked hash
+    looked up by URL alone (point 8); write the lock from the graph, only
+    when the whole graph was had; messages name chains. The last report
+    of E0123 goes.
+- verify: `cargo test --release --lib --test deps` → exit 0
+- push: `transitive-deps`
+
+#### P4.S5: paths inside an archive
+- goal: a URL package may vendor a path dependency inside its archive;
+  a path out of it is E0129.
+- serves: K4 (points 10, 12)
+- depends on: P4.S4
+- checkout: `git switch transitive-deps`
+- files: `src/pkg.rs`, `src/codes.rs` (E0129), `tests/deps.rs`, `tests/deps/url/`
+- do:
+  - tests first: an archive whose `aye.toml` names `vendor/inner`
+    (inside): builds, and the lock has no line for `inner`; `../x`, an
+    absolute path, and a symbolic link in the archive that points out:
+    each E0129 at its line, nothing written to the lock.
+  - The check of point 10 on the canonical directory.
+  - `src/codes.rs`: E0129 with a wrong and a fixed example (the
+    `file:///tmp/lib.tar.gz` mechanism of `examples_are_accurate` makes
+    the archive; extend it if the example needs an `aye.toml` inside).
+- verify: `cargo test --release --lib --test deps` → exit 0
+- push: `transitive-deps`
+
+#### P4.S6: `aye doc --signatures` of a dependency
+- goal: `aye doc --signatures tinyjson`, `tinyjson.parse` and a chain
+  such as `web.json` print a dependency's pub declarations.
+- serves: K4 (decision 6), K1 (an agent learns a kit package's API)
+- depends on: P4.S4
+- checkout: `git switch transitive-deps`
+- files: `src/doc.rs`, `src/main.rs` (usage line), `tests/deps.rs`
+- do:
+  - tests first (names start with `doc_`), in the app of P4.S4's
+    fixture: the key alone (top
+    module and the modules under it, headers `// module web`, `// module
+    web.<dir>`), `<key>.<module>`, a chain, several arguments mixing std
+    and a key, an unknown key (the message names the keys of
+    `./aye.toml`), and a directory argument that is not a key (unchanged).
+  - `doc::load` resolves the first segment against `./aye.toml` through
+    `pkg::resolve`, as decision 6 says; nothing else of `aye doc` changes.
+- verify: `cargo test --release --test deps doc_` → exit 0
+- push: `transitive-deps`
+
+#### P4.S7: two copies of a library
+- goal: two archives of "the same" library in one app are two packages
+  that build together, and an error that mixes them says which is which.
+- serves: K4 (decision 2)
+- depends on: P4.S4
+- checkout: `git switch transitive-deps`
+- files: `tests/deps.rs`, `tests/deps/url/`; `src/module.rs` or
+  `src/cgen.rs` only if a test fails
+- do:
+  - tests first (names start with `two_copies`): `app` -> `web`,
+    `cli`, each -> its own archive of
+    `json` (two tarballs that differ in one function's body). `aye run`
+    calls both and prints both results (both compiled, no C name
+    clash); a value of `web.json.Value` passed where `cli.json.Value` is
+    expected is a type error whose message has both names. Then the open
+    question of the decision: both copies `@cimport` one small header
+    with a struct (skip the test where libclang is missing, as other
+    `@cimport` tests do). If clang rejects the C, stop: write what fails
+    into the commit body as a proposed decision, and leave that test out.
+- verify: `cargo test --release --test deps two_copies` → exit 0
+- push: `transitive-deps`
+
+#### P4.S8: `aye test` of a tree of packages
+- goal: `aye test` on a directory that holds an app and the packages it
+  depends on runs each package's tests once, with its own dependencies.
+- serves: K4 (point 13)
+- depends on: P4.S3
+- checkout: `git switch transitive-deps`
+- files: `tests/deps.rs`, `tests/deps/nested/` (expected outputs);
+  `src/driver.rs` only if a test fails
+- do:
+  - tests first (names start with `aye_test`), on `tests/deps/nested/`
+    (P4.S3): `aye test` in its top
+    directory lists each package's tests once, by its path from that
+    directory (`web: ...`, `json: ...`), and `json`'s tests do not run a
+    second time through `web` or `cli`; `aye test` in `web` runs `web`'s
+    tests with `json` and `util` resolved from `web`'s own `aye.toml`.
+- verify: `cargo test --release --test deps aye_test` → exit 0
+- push: `transitive-deps`
+
+#### P4.S9: the documents say what landed
+- goal: the spec, the decision log and the changelog describe the
+  compiler of `transitive-deps`.
+- serves: K4, K1 (`aye spec deps` is what an agent reads)
+- depends on: P4.S5, P4.S6, P4.S7, P4.S8
+- checkout: `git switch transitive-deps`, then `git merge origin/main`
+- files: `docs/spec.md`, `docs/decisions.md`, `CHANGELOG.md`
+- do: `docs/spec.md` "### Dependencies": the draft text of the K4
+  decision, adjusted to what the cards built (the section is split, `aye
+  spec deps`, so it does not count against the core); the decision gets
+  a "What landed (P4.S2 to P4.S8)" paragraph with what differs from the
+  design and the answer to its open questions; one `CHANGELOG.md` entry
+  in the file's style.
+- verify: `cargo test --release --test spec` → exit 0
+- push: `transitive-deps`
+
+#### P4.S10: merge `transitive-deps`
+- where: the main session (PR, CI green on all jobs, squash merge),
+  after P4.S9. The `downstream` job runs only on pushes to `main`: run
+  it on the branch with `workflow_dispatch` before the merge, and follow
+  the run on `main` after it until it ends.
