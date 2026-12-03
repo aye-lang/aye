@@ -63,9 +63,10 @@ pub enum Value {
     Null
     Bool { value: bool }
     Number { value: f64 }
-    /// A number written as an integer literal that fits `i64`: `int` is its
-    /// exact value, `value` the same number as an `f64`. Only `parse` makes
-    /// one; `asNumber`, `equals` and `write` treat it like a `Number`.
+    /// An integer literal that fits `i64`: a `match` needs this arm as well as `Number` (or use `asNumber`).
+    /// `int` is its exact value, `value` the same number as an `f64`. Only
+    /// `parse` makes one; `asNumber`, `equals` and `write` treat it like a
+    /// `Number`.
     Integer { value: f64, int: i64 }
     String { value: []u8 }
     Array { items: []Value }
@@ -127,8 +128,8 @@ pub enum Value {
         return null
     }
 
-    /// The exact integer of a number written as an integer literal (no
-    /// fraction, no exponent) that fits `i64`, also above 2^53 where
+    /// The exact `i64` of an integer literal; null for `1.0`, `1e2`, one outside `i64`, or no number.
+    /// An integer literal has no fraction and no exponent; this is exact also above 2^53 where
     /// `asNumber` rounds; null for any other value, for `1.0`, `1e2`, and
     /// for a literal outside `i64`.
     pub fn asInt(self: *Self) ?i64 {
@@ -677,8 +678,9 @@ pub fn write(b: *mut Builder, v: *Value) AllocError!void {
     }
 }
 
-/// Like `write`, with a newline and 2 more spaces of indent for each level
-/// of array and object, and `": "` after a member name. An empty array or
+/// Like `write`, indented by 2 spaces a level; `indent`: the spaces `v` already sits at (0 for a document).
+/// A newline and 2 more spaces of indent for each level of array and
+/// object, and `": "` after a member name. An empty array or
 /// object stays `[]` or `{}`. `indent` is the number of spaces the value's
 /// own level is already indented by (0 for a whole document): the lines
 /// inside the value start 2 further in, and the closing bracket is
@@ -722,8 +724,7 @@ pub fn writePretty(b: *mut Builder, v: *Value, indent: usize) AllocError!void {
     }
 }
 
-/// `v` as compact JSON (see `write`) in new memory from `alloc`; free it
-/// with `alloc.free`.
+/// `v` as compact JSON (see `write`) in new memory from `alloc`; free it with `alloc.free`.
 pub fn stringify(alloc: Allocator, v: *Value) AllocError![]mut u8 {
     var b = Builder.init(alloc)
     defer b.deinit()

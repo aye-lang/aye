@@ -193,6 +193,28 @@ fn doc_command() {
     assert!(err.contains("unknown std module"), "{err}");
 }
 
+/// Several modules in one call print as one call each, in order; doc
+/// comments keep their first line unless `--full`.
+#[test]
+fn doc_signatures_of_several_modules() {
+    let one = |m: &str| aye(&["doc", "--signatures", m]).1;
+    let (code, out, err) = aye(&["doc", "--signatures", "std.json", "std.text"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, format!("{}\n{}", one("std.json"), one("std.text")));
+    let second = "order of the text (a repeated name is kept";
+    assert!(
+        out.contains("/// A JSON value.") && !out.contains(second),
+        "{out}"
+    );
+    let (code, full, _) = aye(&["doc", "--signatures", "--full", "std.json"]);
+    assert_eq!(code, 0);
+    assert!(full.contains(second), "{full}");
+    assert!(full.len() > one("std.json").len());
+    let (code, _, err) = aye(&["doc", "--signatures", "std.json", "std.nope"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("unknown std module `std.nope`"), "{err}");
+}
+
 #[test]
 fn help_prints_usage_and_exits_0() {
     for args in [

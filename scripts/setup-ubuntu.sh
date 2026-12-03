@@ -82,7 +82,7 @@ if ! command -v cargo >/dev/null 2>&1; then
     export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
     curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
     $SUDO env RUSTUP_HOME="$RUSTUP_HOME" CARGO_HOME="$CARGO_HOME" \
-        sh /tmp/rustup-init.sh -y --profile minimal --no-modify-path
+        sh /tmp/rustup-init.sh -y --profile minimal --component rust-src --no-modify-path
     rm -f /tmp/rustup-init.sh
     for t in cargo rustc rustup; do
         $SUDO ln -sf "$CARGO_HOME/bin/$t" "/usr/local/bin/$t"

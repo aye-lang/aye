@@ -198,3 +198,139 @@ spec sections 0.008 in run 3.
 Together, computed: about 0.191 → 0.137 USD and 241,982 → about 88,000 input tokens per run,
 still about 4 times Go's 0.033 USD: the spec core (about 11,700 tokens written once, 0.047 USD) is
 what an agent that does not know Aye has to read, and Go's agent reads nothing.
+
+## After P3.S8 (2026-12-03, P3.S9)
+
+P3.S8 (commit `6ae485c`) made `aye doc --signatures` take several modules in one call and keep
+only the first line of each doc comment unless `--full` is given; the eval's system prompt names
+that form (`aye doc --signatures std.http std.json`, "`--full` adds the long doc comments"). This
+part measures it with the eval itself, not by hand.
+
+- One cloud VM, `aye` built from `6ae485c` (`agent-cost-fix` with `main` fb37231 merged), Claude
+  Code 2.1.335, model `sonnet`. `python3 scripts/eval.py --runs 3 --jobs 3 --timeout 480 --keep
+  --tasks rest_json`, then `--runs 1 --jobs 3 --max-turns 50 --timeout 480 --keep` over the other
+  nine Aye tasks in three commands. Each command ran once; none was rerun. Transcripts:
+  `target/eval/20261203-190400/` (rest_json), `-190431/`, `-190505/`, `-190536/` (not in git).
+- Prices and the way requests are counted are those of Method above; every run's per-request
+  input tokens sum exactly to its reported total.
+- **Sample sizes: 3 runs of rest_json, 1 run of each other task.** Three runs show the direction;
+  one run says only that the task is still passable, and its token count moves by tens of percent
+  from run to run (the earlier rows of `json_total` spread from 165,639 to 279,988).
+
+### rest_json: 3 of 3 pass
+
+| Run | Requests | `num_turns` | Fresh | Cache write | Cache read | Input tokens | Output | Cost (USD) |
+|---|---|---|---|---|---|---|---|---|
+| after 1 | 5 | 9 | 10 | 25,898 | 88,374 | 114,282 | 3,240 | 0.1448 |
+| after 2 | 5 | 7 | 10 | 27,145 | 91,428 | 118,583 | 2,980 | 0.1475 |
+| after 3 | 4 | 6 | 8 | 26,838 | 62,521 | 89,367 | 3,237 | 0.1460 |
+| **median after** | 5 | 7 | 10 | 26,838 | 88,374 | **114,282** | 3,237 | **0.1460** |
+| median before (Aye runs 1–3 above) | 8 | 14 | 16 | 32,926 | 209,040 | 241,982 | 3,851 | 0.1911 |
+| change | −37.5 % | −50.0 % | −37.5 % | −18.5 % | −57.7 % | **−52.8 %** | −15.9 % | **−23.6 %** |
+
+Each column's median is taken on its own, so a median row is not one run. Against P3.S4's eval
+median (169,836 input tokens) the change is −32.7 %.
+
+**Target: the median input tokens, 114,282, are not below 100,000.** One run (after 3, 89,367)
+is. What kept the median above is one discovery request too many, not the size of the text:
+
+How each run fetched its reference (request: calls):
+
+| Run | Requests before the first Write | Reference calls | Reference bytes |
+|---|---|---|---|
+| after 1 | 3 | 1: `aye spec`, `aye doc --signatures std.http std.json`; 2: `aye spec std.text`, `aye spec std.sync`, `aye spec std.heap`; 3: `aye spec std.list` | 46,637 |
+| after 2 | 3 | 1: `aye spec`, `aye doc --signatures std.http std.json`; 2: `aye doc --signatures std.text std.sync std.heap std.list std.os`; 3: `aye spec std.json` | 50,859 |
+| after 3 | 2 | 1: `aye spec`, `aye doc --signatures std.http std.json`; 2: `aye doc --signatures std.text std.sync std.heap std.list std.os` | 49,495 |
+| before (runs 1–3) | 3, 5, 4 | one module or section per call, 5 to 8 calls over 3 to 5 requests | about 62,000 |
+
+- All three first requests are the system prompt's example, word for word: `aye doc --signatures
+  std.http std.json`. The agent learns from `std.http` that it needs more modules and fetches them
+  in a second request, so the reference still arrives in two requests, not one. Runs 1 and 2 then
+  spend a third (`aye spec std.list`, `aye spec std.json`) before writing. Each request after the
+  second carries about 24,000 to 28,000 tokens of context, so that third request is the difference
+  between run 3 (89,367) and runs 1 and 2 (114,282 and 118,583).
+- The request that writes the reference to the cache shrank from 21,697 tokens (spec core and
+  the signatures of std.http and std.json, 52,809 bytes) to 17,130 (40,721 bytes): the short doc
+  comments cut `std.http` + `std.json` from 24,713 to 12,550 bytes.
+- **No run asked for `--full`** (no call in the 12 transcripts; the string appears only in the
+  system prompt). Run 1 read the module sections of the spec (`aye spec std.text` and others)
+  instead of signatures for its second batch, which the spec allows.
+- P3.S7 computed about 88,000 input tokens and 0.137 USD for the two changes together; measured
+  114,282 and 0.146. The gap is the second and third discovery requests that P3.S7's batched runs
+  did not have because their prompt named all seven modules.
+
+### The other nine tasks: 9 of 9 pass
+
+Beside the last recorded run of the same task in `docs/aye-eval.md` (run 3 of 3, in the file at
+commit `fb37231`; cli_grep, file_lines, http_hello, json_total and word_freq from 2026-10-11 on an
+older binary, the seeded four from P2.S7, commit a8ecfc3). The table cost is rounded to cents
+there; here it is from `total_cost_usd`.
+
+| Task | Pass | Turns | Input tokens | Cost (USD) | Last recorded: pass, turns, input, cost | Input change | Error codes |
+|---|---|---|---|---|---|---|---|
+| cli_grep | yes | 11 | 162,217 | 0.1061 | yes, 11, 125,060, 0.11 | +29.7 % | |
+| file_lines | yes | 12 | 211,008 | 0.1236 | yes, 18, 215,905, 0.12 | −2.3 % | |
+| http_hello | yes | 7 | 100,300 | 0.1039 | yes, 8, 114,544, 0.10 | −12.4 % | |
+| json_total | yes | 13 | 226,638 | 0.1355 | yes, 10, 165,639, 0.12 | +36.8 % | |
+| word_freq | yes | 12 | 143,685 | 0.1135 | yes, 9, 84,997, 0.09 | +69.0 % | E0081 |
+| edit_web | yes | 15 | 221,615 | 0.1733 | yes, 12, 144,857, 0.14 | +53.0 % | |
+| edit_http | yes | 10 | 191,638 | 0.1953 | yes, 10, 191,536, 0.20 | +0.1 % | |
+| grow_iter | yes | 18 | 341,983 | 0.1861 | yes, 17, 196,613, 0.18 | +73.9 % | E0033 |
+| oom_paths | yes | 5 | 53,802 | 0.0812 | yes, 5, 53,655, 0.08 | +0.3 % | |
+
+No run failed, so no failure is to be explained. Five single runs took more input tokens than the
+last recorded one; from the transcripts, none of the increases comes from a doc comment line the
+default now drops:
+
+- **word_freq** (+69 %): it wrote `main.aye` after `aye spec` and three spec sections, without
+  reading `std.text`, and called `std.text.compare`: `error[E0081]: module std.text has no
+  compare`. It then read `aye doc --signatures std.text` and wrote its own comparison: two more
+  requests. No line was dropped that would have helped: `std.text` has no ordering function, and
+  `aye doc --signatures --full std.text` has no line with "compare", "order" or "less" either.
+- **grow_iter** (+74 %, within the earlier runs' spread of 196,613 to 330,090): E0033, assigning
+  through a read-only `*Outline`, fixed as the message says (`*mut Outline`); the same error as
+  P2.S7's run 1. A language rule, not a library comment. Its only `aye doc` call was `std.text
+  std.list`.
+- **edit_web** (+53 %): no `aye doc` call at all; it spent two extra requests on Grep and Read of
+  the seeded files.
+- **cli_grep** (+30 %): three extra requests running its own program (`aye run`) on a test file
+  after `aye check` passed.
+- **json_total** (+37 %, within the earlier spread 165,639 to 279,988): reference in three
+  requests (`aye spec std.json`/`std.fs`, then `aye doc --signatures std.text std.os`, then
+  `std.json`), one Edit after the first check.
+
+One thing did cost requests: **file_lines** asked `aye doc --signatures std.fs std.io std.env
+std.process std.string`, and because `std.io` does not exist the whole call printed only the error
+(202 bytes, nothing for `std.fs` or `std.process`); the agent then read `aye spec std.fs`,
+`std.os` and `std.text` over two more requests. It still used fewer turns than before (12 against
+18).
+
+So, on this sample: no task became harder in the sense of a lost pass or a compile error that the
+dropped comments would have prevented; the input-token changes of the single runs are the agents'
+paths (testing, reading seeded files, a guessed function), not the shorter signatures.
+
+### The ratio to Go, again
+
+Go's run from this document: 14,848 input tokens, 0.0327 USD, 2 requests.
+
+| | Input tokens | Ratio to Go | Cost (USD) | Ratio to Go |
+|---|---|---|---|---|
+| Aye median before (P3.S7) | 241,982 | 16.3 | 0.1911 | 5.8 |
+| Aye median after (P3.S9) | 114,282 | 7.7 | 0.1460 | 4.5 |
+
+What is left of the cost gap, for the median-input run (after 1, 0.1448 against 0.0327: 0.112 USD):
+
+- **Cache writes, 0.086 (77 %)**: 25,898 tokens against Go's 4,426. The reference text written
+  once: the spec core (28,171 bytes, about 11,800 tokens, 0.047 USD) is the largest single item,
+  then the signatures and spec sections (about 18,500 bytes, about 7,800 tokens, 0.031). Go's agent
+  reads no reference at all: it already knows Go.
+- **Output, 0.019 (16 %)**: 3,240 tokens against 1,393; the Aye program is longer (explicit
+  allocators, `defer`, error unions), and each extra request adds a few lines of the agent's text.
+- **Cache reads, 0.008 (7 %)**: 5 requests against 2, each re-reading about 25,000 tokens.
+
+The token ratio is set mostly by the number of requests (cache reads are 77 % of the run's input
+tokens but 6 % of its cost); the cost ratio by the spec core, which an agent that has never seen
+Aye must read once. What would still cut: getting all modules in the first request (the system
+prompt's example is copied verbatim, so an example naming a server's full module list, or the
+spec core naming it, would likely save one to two requests, about 25,000 to 50,000 input tokens
+and 0.005 USD each); and a shorter spec core (about 0.009 USD per 5,000 bytes, computed in P3.S7).

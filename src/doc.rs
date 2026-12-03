@@ -80,8 +80,9 @@ fn module_text(files: &[(String, String)]) -> Result<String, String> {
 
 /// The documentation of the modules at `path`: `std` (every std module) or
 /// `std.<name>` (one, from the embedded std), a `.aye` file, or a directory
-/// (it and every directory under it with `.aye` files is a module).
-pub fn signatures(path: &str) -> Result<String, String> {
+/// (it and every directory under it with `.aye` files is a module). Unless
+/// `full`, each `///` comment is cut to its first line.
+pub fn signatures(path: &str, full: bool) -> Result<String, String> {
     let mut out = String::new();
     for (module, files) in &load(path)? {
         if !out.is_empty() {
@@ -90,7 +91,19 @@ pub fn signatures(path: &str) -> Result<String, String> {
         out.push_str(&format!("// module {module}\n"));
         out.push_str(&module_text(files)?);
     }
-    Ok(out)
+    if full {
+        return Ok(out);
+    }
+    let mut prev_doc = false;
+    Ok(out
+        .split_inclusive('\n')
+        .filter(|l| {
+            let doc = l.trim_start().starts_with("///");
+            let keep = !(doc && prev_doc);
+            prev_doc = doc;
+            keep
+        })
+        .collect())
 }
 
 /// The modules under the directory `dir`: `dir` itself if it has `.aye`
@@ -741,7 +754,7 @@ fn module_html(module: &str, page: &Page, modules: &[(&str, &str)]) -> String {
 mod tests {
     #[test]
     fn std_text_signatures() {
-        let out = super::signatures("std.text").unwrap();
+        let out = super::signatures("std.text", true).unwrap();
         assert!(
             out.starts_with("// module std.text\n// std.text: byte strings"),
             "{out}"
@@ -762,7 +775,7 @@ mod tests {
 
     #[test]
     fn type_function_members() {
-        let out = super::signatures("std.list").unwrap();
+        let out = super::signatures("std.list", true).unwrap();
         assert!(
             out.contains("pub fn List(comptime T: type) type {\n    return struct {\n"),
             "{out}"

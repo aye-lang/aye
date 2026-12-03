@@ -69,7 +69,7 @@ aye test <path> [--filter text] [--json] [--time-limit s] [-j n] [--mode m]   ru
 aye emit-c <path> [--mode m]                          print the generated C
 aye fmt [--check] <path>                              format in place (a directory: every .aye file under it); --check lists files that would change, exit 1
 aye lsp                                               language server on stdin/stdout: diagnostics and formatting
-aye doc --signatures <path>                           print every pub declaration with its /// comment, no bodies; <path> may be std or std.text
+aye doc --signatures [--full] <path>...               print every pub declaration with the first line of its /// comment (--full: all of it), no bodies; several paths in one call; <path> may be std or std.text
 aye doc --html <path> [-o <dir>]                      the same as HTML pages (index.html and one per module) into <dir>, default doc
 aye cimport <header> [-Idir] [-DNAME[=value]] [--link lib]   print the Aye declarations that @cimport makes of a C header
 aye explain <code>                                    explain an error code (E0001...) with a wrong and a fixed program
@@ -90,7 +90,8 @@ extra blank lines (at most one in a row), and is idempotent. It refuses a
 file that does not lex or whose brackets do not match. `aye doc
 --signatures` prints a module's API (pub functions, structs with fields
 and pub methods, enums, interfaces, error sets, constants) as compact
-context; `aye doc --signatures std` prints all of std.
+context; `aye doc --signatures std` prints all of std, and `aye doc
+--signatures std.http std.json` two modules in one command.
 
 ## 3. Lexical structure
 
@@ -1712,8 +1713,9 @@ std.mem.Allocator`).
 
 The modules. Those marked "below" are listed in full in this section,
 which `aye spec std.fs` (the module's name) prints for one; for the
-others, the command on their line prints every pub declaration with its
-documentation (from std's source, so it is always current):
+others, the command on their line prints every pub declaration with the
+first line of its doc comment (`--full`: all of it). It takes several
+modules: `aye doc --signatures std.http std.json` for a server.
 
 ```
 std.mem       Allocator, AllocError, byte slices: eql, copy, set, indexOf    below

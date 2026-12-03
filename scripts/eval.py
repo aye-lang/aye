@@ -62,8 +62,10 @@ EMPTY_PROGRAM = "pub fn main() {\n}\n"
 AYE_COMMANDS = (
     "`aye spec` prints the language reference, `aye check <file>` reports "
     "compile errors, `aye explain <code>` explains an error code, and "
-    "`aye doc --signatures <module>` (for example `std.text`) prints the "
-    "public signatures of a standard-library module. Do not "
+    "`aye doc --signatures <module>...` prints the public signatures of "
+    "standard-library modules, several in one call (for example "
+    "`aye doc --signatures std.http std.json`; `--full` adds the long "
+    "doc comments). Do not "
     "look for Aye sources, examples or docs anywhere else."
 )
 
