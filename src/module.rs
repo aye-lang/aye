@@ -450,6 +450,10 @@ struct Loader<'a> {
     by_path: HashMap<String, Option<usize>>,
     /// The modules made by `@cimport`, by request (`None` after an error).
     cimported: HashMap<String, Option<usize>>,
+    /// The modules made by `@cimport`, by what they bind: requests from
+    /// any package whose generated source, flags as written and
+    /// `pkg-config` flags are the same share one module (see `cimports`).
+    cimported_by_binding: HashMap<String, usize>,
     /// The modules each module uses, with the first import or use.
     edges: Vec<Vec<(usize, Span)>>,
     errors: Vec<Error>,
@@ -491,6 +495,7 @@ pub fn load(
         modules: Vec::new(),
         by_path: HashMap::new(),
         cimported: HashMap::new(),
+        cimported_by_binding: HashMap::new(),
         edges: Vec::new(),
         errors: Vec::new(),
         cur: 0,
@@ -951,8 +956,15 @@ impl Loader<'_> {
     }
 
     /// The `@cimport`s of module `m`: each name with the generated module
-    /// (made the first time a program imports a header with those flags
-    /// from that directory) and the declaration's position.
+    /// and the declaration's position.
+    ///
+    /// A cimported module is identified by what it binds, not by who asks:
+    /// two requests (from any files of any packages) share one module when
+    /// the generated Aye source is the same text and the flags as written
+    /// and the `pkg-config --cflags` of the module's libraries are the same.
+    /// So a C struct is one Aye type and a C function one declaration (else
+    /// E0096 and clang reject the two prototypes). Headers whose bindings
+    /// differ, also through a file they include, stay two modules.
     fn cimports(&mut self, m: usize) -> Vec<(String, Binding, Span)> {
         let decls = self.modules[m].cimports.clone();
         let links = self.modules[m].links.clone();
@@ -992,6 +1004,21 @@ impl Loader<'_> {
                 None => {
                     let q = match cimport::import(&req) {
                         Ok(imp) => {
+                            let binding = crate::sha256::hex(
+                                format!(
+                                    "{}\0{:?}\0{:?}",
+                                    imp.source,
+                                    req.flags,
+                                    cimport::link_cflags(&req.links)
+                                )
+                                .as_bytes(),
+                            );
+                            if let Some(&q) = self.cimported_by_binding.get(&binding) {
+                                self.cimported.insert(key, Some(q));
+                                self.edge(q, d.span);
+                                out.push((d.name, Binding::Module(q), d.span));
+                                continue;
+                            }
                             let path = self.cimport_path(&d.name);
                             let file = SourceFile {
                                 name: imp.path.to_string_lossy().into_owned(),
@@ -1002,6 +1029,7 @@ impl Loader<'_> {
                             let q = self.add_module(None, path.clone(), vec![file]);
                             // Not a module that `import` can find.
                             self.by_path.remove(&path);
+                            self.cimported_by_binding.insert(binding, q);
                             Some(q)
                         }
                         Err(cimport::Failure::NoLibclang(msg)) => {

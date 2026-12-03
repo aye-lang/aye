@@ -171,8 +171,15 @@ struct Nested {
 
 impl Nested {
     fn new(name: &str) -> Nested {
-        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/deps/nested");
-        let dir = std::env::temp_dir().join(format!("aye-nested-{name}-{}", std::process::id()));
+        Nested::of("nested", name)
+    }
+
+    /// A copy of the tree `tests/deps/<tree>/`.
+    fn of(tree: &str, name: &str) -> Nested {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/deps")
+            .join(tree);
+        let dir = std::env::temp_dir().join(format!("aye-{tree}-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         copy_tree(&from, &dir);
         Nested { dir }
@@ -197,6 +204,7 @@ impl Nested {
         let out = Command::new(env!("CARGO_BIN_EXE_aye"))
             .current_dir(self.path("app"))
             .env("AYE_CACHE", self.path("cache"))
+            .env("AYE_CACHE_DIR", self.path("cache"))
             .env_remove("XDG_CACHE_HOME")
             .args(args)
             .output()
@@ -415,10 +423,17 @@ impl Web {
     }
 
     fn aye(&self, args: &[&str]) -> (String, String, Option<i32>) {
+        self.aye_env(args, &[])
+    }
+
+    /// `aye ARGS` in the app, with more environment variables.
+    fn aye_env(&self, args: &[&str], env: &[(&str, &Path)]) -> (String, String, Option<i32>) {
         let out = Command::new(env!("CARGO_BIN_EXE_aye"))
             .current_dir(self.app())
             .env("AYE_CACHE", self.dir.join("cache"))
+            .env("AYE_CACHE_DIR", self.dir.join("cache"))
             .env_remove("XDG_CACHE_HOME")
+            .envs(env.iter().copied())
             .args(args)
             .output()
             .unwrap();
@@ -942,12 +957,18 @@ impl Web {
     /// Packs both copies of `json` (each with `json` files added), `web`
     /// and `cli` (each with `user` files added), and writes the app.
     fn two(name: &str, json: Files, user: Files) -> Web {
+        Web::two_json(name, json, json, user)
+    }
+
+    /// [`Web::two`], with other files added to `json-1.0` (`json10`) than
+    /// to `json-1.1` (`json11`).
+    fn two_json(name: &str, json10: Files, json11: Files, user: Files) -> Web {
         let dir = std::env::temp_dir().join(format!("aye-two-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let w = Web { dir };
-        w.pack("json-1.0", json);
-        w.pack("json-1.1", json);
+        w.pack("json-1.0", json10);
+        w.pack("json-1.1", json11);
         w.pack("two-web", user);
         w.pack("two-cli", user);
         w.copy_in(&url_dir().join("two-app"), &w.app());
@@ -992,4 +1013,135 @@ fn two_copies_type_error_names_both_copies() {
         ],
         "{err}"
     );
+}
+
+// ------------------------------------- one cimported module per header (P4.S7b)
+//
+// Packages that `@cimport` the same header with the same flags bind one
+// cimported module: one Aye type per C struct, one declaration per C
+// function. Headers whose bindings differ stay two modules (E0096 when they
+// declare one function twice). Skipped where libclang is missing.
+
+fn no_libclang(test: &str) -> bool {
+    let missing = !aye::cimport::libclang_available();
+    if missing {
+        eprintln!("{test}: skipped, libclang is missing");
+    }
+    missing
+}
+
+#[test]
+fn cimport_two_packages_one_system_header() {
+    if no_libclang("cimport_two_packages_one_system_header") {
+        return;
+    }
+    // `tests/deps/cimport/`: `app` -> path packages `a` and `b`, each
+    // `@cimport("time.h")` and calls `timegm`; `b.day_of` takes the
+    // `struct tm` that `a.make` returns.
+    let n = Nested::of("cimport", "system");
+    let want = n.read("app.out");
+    let (out, err, code) = n.aye(&["run"]);
+    assert_eq!((out.as_str(), code), (want.as_str(), Some(0)), "{err}");
+    assert!(!err.contains("error["), "{err}");
+}
+
+/// `pt.h`: a struct and a function that takes a pointer to it. `field` is
+/// one more field (empty for none).
+fn pt_h(field: &str) -> String {
+    format!(
+        "struct twopt {{\n    int x;\n    int y;\n{field}}};\nint twopt_sum(const struct twopt *p);\n"
+    )
+}
+
+/// `pt.aye` of each `json` archive: its own `@cimport` of its own `pt.h`.
+const PT_AYE: &str = "@link(\"twopt\")\n\nlet c = @cimport(\"pt.h\")\n\npub fn pt_sum(x: i32, y: i32) c_int {\n    var p = @zeroed(c.twopt)\n    p.x = x\n    p.y = y\n    return c.twopt_sum(&p)\n}\n";
+
+/// `sum.aye` of `web` and of `cli`: calls its own copy of `json`.
+const SUM_AYE: &str =
+    "import json\n\npub fn sum(x: i32, y: i32) c_int {\n    return json.pt_sum(x, y)\n}\n";
+
+/// The app calls `web.sum` (json 1.0) and `cli.sum` (json 1.1).
+const SUM_MAIN: &str = "import web\nimport cli\n\npub fn main() {\n    @println(web.sum(1, 2))\n    @println(cli.sum(5, 7))\n}\n";
+
+#[test]
+fn cimport_two_copies_one_header_with_a_struct() {
+    if no_libclang("cimport_two_copies_one_header_with_a_struct") {
+        return;
+    }
+    let h = pt_h("");
+    let json: Files = &[("pt.h", &h), ("pt.aye", PT_AYE)];
+    let w = Web::two("cimport", json, &[("sum.aye", SUM_AYE)]);
+    w.write_app("main.aye", SUM_MAIN);
+    // `libtwopt.a`, found by clang through LIBRARY_PATH.
+    let lib = w.dir.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("pt.h"), &h).unwrap();
+    std::fs::write(
+        lib.join("twopt.c"),
+        "#include \"pt.h\"\nint twopt_sum(const struct twopt *p) { return p->x + p->y; }\n",
+    )
+    .unwrap();
+    let cc = |args: &[&str]| {
+        let ok = Command::new(args[0])
+            .current_dir(&lib)
+            .args(&args[1..])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{args:?} failed");
+    };
+    cc(&["clang", "-c", "twopt.c", "-o", "twopt.o"]);
+    cc(&["ar", "rcs", "libtwopt.a", "twopt.o"]);
+    let (out, err, code) = w.aye_env(&["run"], &[("LIBRARY_PATH", &lib)]);
+    assert_eq!((out.as_str(), code), ("3\n12\n", Some(0)), "{err}");
+    assert!(!err.contains("error["), "{err}");
+}
+
+#[test]
+fn cimport_two_headers_that_differ_stay_two_modules() {
+    if no_libclang("cimport_two_headers_that_differ_stay_two_modules") {
+        return;
+    }
+    // json 1.1's `struct twopt` has one more field: two C APIs under one
+    // function name, a true conflict.
+    let (h10, h11) = (pt_h(""), pt_h("    int z;\n"));
+    let w = Web::two_json(
+        "cimport-differ",
+        &[("pt.h", &h10), ("pt.aye", PT_AYE)],
+        &[("pt.h", &h11), ("pt.aye", PT_AYE)],
+        &[("sum.aye", SUM_AYE)],
+    );
+    w.write_app("main.aye", SUM_MAIN);
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    let errors: Vec<&str> = err.lines().filter(|l| l.contains("error[")).collect();
+    assert_eq!(errors.len(), 1, "{err}");
+    assert!(errors[0].contains("error[E0096]"), "{err}");
+    assert!(errors[0].contains("C function `twopt_sum`"), "{err}");
+}
+
+#[test]
+fn cimport_same_header_that_includes_different_files_stays_two_modules() {
+    if no_libclang("cimport_same_header_that_includes_different_files_stays_two_modules") {
+        return;
+    }
+    // Both copies ship the same `pt.h`, which includes `ptdef.h` from its
+    // own directory; the two `ptdef.h` differ. The headers' text is the
+    // same and their bindings are not: two modules.
+    let pt = "#include \"ptdef.h\"\nint twopt_sum(const struct twopt *p);\n";
+    let def = |field: &str| format!("struct twopt {{\n    int x;\n    int y;\n{field}}};\n");
+    let (d10, d11) = (def(""), def("    int z;\n"));
+    let w = Web::two_json(
+        "cimport-include",
+        &[("pt.h", pt), ("ptdef.h", &d10), ("pt.aye", PT_AYE)],
+        &[("pt.h", pt), ("ptdef.h", &d11), ("pt.aye", PT_AYE)],
+        &[("sum.aye", SUM_AYE)],
+    );
+    w.write_app("main.aye", SUM_MAIN);
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    let errors: Vec<&str> = err.lines().filter(|l| l.contains("error[")).collect();
+    assert_eq!(errors.len(), 1, "{err}");
+    assert!(errors[0].contains("error[E0096]"), "{err}");
+    assert!(errors[0].contains("C function `twopt_sum`"), "{err}");
 }

@@ -1,0 +1,9 @@
+import a
+import b
+
+pub fn main() {
+    @println(a.secs(1))
+    @println(b.feb())
+    // A `struct tm` made in `a`, passed to `b`.
+    @println(b.day_of(a.make(32)))
+}

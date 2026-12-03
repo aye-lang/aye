@@ -1,0 +1,6 @@
+# P4.S7b: two path packages that `@cimport` the same system header.
+name = "app"
+
+[deps]
+a = { path = "../a" }
+b = { path = "../b" }
