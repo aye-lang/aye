@@ -5,9 +5,9 @@
 #
 #     sh scripts/downstream.sh
 #
-# Fetches target/downstream/dweller (git init in place when it has no .git,
-# e.g. when CI restored only its cached target/) at the rev in
-# tests/downstream/DWELLER_REV, then runs inside it, with
+# Fetches target/downstream/dweller (git init in place when it has no valid
+# .git, e.g. when CI caches restored only parts of it) and force-checks out
+# the rev in tests/downstream/DWELLER_REV, then runs inside it, with
 # AYE=<this checkout>/target/release/aye (override with AYE):
 #
 #     $AYE check browser
@@ -34,12 +34,13 @@ mkdir -p "$root/target/downstream"
 : > "$log"
 
 fetch() {
-    if [ ! -d "$dir/.git" ]; then
-        git init --quiet "$dir"
-        git -C "$dir" remote add origin https://github.com/aye-lang/dweller
+    if ! git --git-dir="$dir/.git" rev-parse --git-dir > /dev/null 2>&1; then
+        rm -rf "$dir/.git"
+        git init --quiet "$dir" || return 1
+        git --git-dir="$dir/.git" remote add origin https://github.com/aye-lang/dweller || return 1
     fi
-    git -C "$dir" fetch --quiet origin
-    git -C "$dir" checkout --quiet --detach "$rev"
+    git --git-dir="$dir/.git" fetch --quiet origin || return 1
+    git --git-dir="$dir/.git" --work-tree="$dir" checkout --quiet --force --detach "$rev"
 }
 
 step() {
