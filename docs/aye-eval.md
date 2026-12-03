@@ -1,11 +1,11 @@
 # Aye AI-writability eval
 
-- Date: 2026-12-03; model: `sonnet` (`claude -p`); runs per task: 3. The `rest_json` rows (all four languages, P3.S4) ran at most 30 turns with `--timeout 480`; the other rows (P2.S7, commit `a8ecfc3`) at most 50 turns.
-- aye: `/home/user/aye/target/release/aye`, from commit `def1428` of its checkout, built 2026-12-03 15:17.
+- Date: 2026-12-03; model: `sonnet` (`claude -p`); runs per task: 3. The `rest_json` rows (all four languages) ran at most 30 turns with `--timeout 480`: aye in P3.S4 (commit `def1428`), go, rust and zig in P3.S6 (commit `eb653b9` with the standard library readable); the other rows (P2.S7, commit `a8ecfc3`) at most 50 turns.
+- aye: `/home/user/aye/target/release/aye`, from commit `def1428` of its checkout (P3.S4), `eb653b9` (P3.S6).
 - Each run: a fresh agent in an empty short dir under `/tmp/aye-eval/`, tools Write, Edit, Read and `Bash(aye *)`; it learns Aye from `aye spec`, `aye check`, `aye explain`. The task's `tests/eval/<task>/check.sh` judges its `main.aye`. A task with `start/` asks for a change instead: the dir starts as a copy of `start/`, Grep and Glob are allowed too, `check.sh` judges the changed dir, the change is in `<task>-<run>.diff`.
-- Lang other than `aye` (`--lang go|rust|zig`, tasks with `prompt.any.md`): the agent gets the language-neutral prompt and `Bash(go *)`, `Bash(cargo *)` or `Bash(zig *)` instead of `aye`; `check.sh <dir> <lang>` builds it with `tests/eval/build.sh`; the check calls column counts `go build`/`vet`, `cargo build`/`check`/`clippy`, or `zig build-exe`/`ast-check`/`build`/`test`.
+- Lang other than `aye` (`--lang go|rust|zig`, tasks with `prompt.any.md`): the agent gets the language-neutral prompt and `Bash(go *)`, `Bash(cargo *)` or `Bash(zig *)` instead of `aye`; `check.sh <dir> <lang>` builds it with `tests/eval/build.sh`; the check calls column counts `go build`/`vet`, `cargo build`/`check`/`clippy`, or `zig build-exe`/`ast-check`/`build`/`test`. Its toolchain's standard library source (`go env GOROOT`, `rustc --print sysroot` with rust-src, `zig env`'s `std_dir`) is added with `--add-dir`, readable by Read, Grep and Glob and denied to Edit and Write; `results.json` has each run's `std_reads`.
 - Error codes: the compiler error codes in the results of the agent's failed `aye` calls, with counts.
-- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, `--aye <binary>`); `--self-test` checks the tasks. Transcripts of the `rest_json` rows: `target/eval/20261203-151757/` (aye), `-151839/` (go), `-151913/` (rust), `-151947/` (zig); of the other rows `target/eval/20261203-141429/` (not in git). The `rest_json` rows are compared in `docs/aye-compare.md`.
+- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, `--aye <binary>`); `--self-test` checks the tasks. Transcripts of the `rest_json` rows: `target/eval/20261203-151757/` (aye, P3.S4), `-180632/` (go), `-180647/` (rust), `-180723/` (zig, P3.S6); of the other rows `target/eval/20261203-141429/` (not in git). The `rest_json` rows are compared in `docs/aye-compare.md`.
 
 | Task | Lang | Run | Pass | Check calls | Turns | Input tokens | Output tokens | Cost (USD) | Wall (s) | Refused calls | std modules | Error codes | End |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -39,15 +39,15 @@
 | rest_json | aye | 1 | yes | 2 | 16 | 245,574 | 4,582 | 0.20 | 39 | 1 | std.heap std.http std.json std.list std.mem std.os std.sync std.text | E0006×4 | success |
 | rest_json | aye | 2 | yes | 1 | 10 | 135,456 | 3,246 | 0.17 | 29 | 0 | std.heap std.http std.json std.list std.mem std.os std.sync std.text |  | success |
 | rest_json | aye | 3 | yes | 1 | 11 | 169,836 | 3,210 | 0.17 | 31 | 0 | std.heap std.http std.json std.list std.log std.mem std.os std.sync std.text |  | success |
-| rest_json | go | 1 | yes | 1 | 4 | 22,841 | 1,450 | 0.03 | 31 | 0 | – |  | success |
-| rest_json | go | 2 | yes | 1 | 4 | 14,785 | 1,357 | 0.03 | 31 | 0 | – |  | success |
-| rest_json | go | 3 | yes | 1 | 4 | 14,803 | 1,353 | 0.03 | 29 | 0 | – |  | success |
-| rest_json | rust | 1 | yes | 1 | 5 | 23,239 | 1,658 | 0.04 | 23 | 0 | – |  | success |
-| rest_json | rust | 2 | yes | 1 | 5 | 24,100 | 3,163 | 0.06 | 26 | 0 | – |  | success |
-| rest_json | rust | 3 | yes | 1 | 5 | 24,016 | 3,089 | 0.06 | 24 | 0 | – |  | success |
-| rest_json | zig | 1 | yes | 3 | 10 | 77,438 | 6,261 | 0.14 | 67 | 1 | – |  | success |
-| rest_json | zig | 2 | yes | 1 | 7 | 77,141 | 6,448 | 0.14 | 62 | 1 | – |  | success |
-| rest_json | zig | 3 | yes | 2 | 7 | 46,779 | 6,156 | 0.11 | 62 | 1 | – |  | success |
+| rest_json | go | 1 | yes | 1 | 4 | 27,617 | 1,343 | 0.03 | 11 | 0 | – |  | success |
+| rest_json | go | 2 | yes | 1 | 4 | 27,822 | 1,573 | 0.04 | 12 | 0 | – |  | success |
+| rest_json | go | 3 | yes | 1 | 4 | 18,163 | 1,515 | 0.03 | 12 | 0 | – |  | success |
+| rest_json | rust | 1 | yes | 1 | 5 | 28,994 | 2,903 | 0.06 | 29 | 0 | – |  | success |
+| rest_json | rust | 2 | yes | 1 | 5 | 28,830 | 2,788 | 0.06 | 23 | 0 | – |  | success |
+| rest_json | rust | 3 | yes | 1 | 5 | 40,373 | 2,939 | 0.06 | 25 | 0 | – |  | success |
+| rest_json | zig | 1 | yes | 1 | 13 | 87,468 | 4,658 | 0.11 | 62 | 0 | – |  | success |
+| rest_json | zig | 2 | yes | 1 | 18 | 118,573 | 5,955 | 0.14 | 68 | 0 | – |  | success |
+| rest_json | zig | 3 | yes | 1 | 22 | 188,154 | 7,662 | 0.17 | 85 | 0 | – |  | success |
 
 Passed 39 of 39 runs.
 
