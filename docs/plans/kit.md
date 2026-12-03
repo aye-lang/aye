@@ -59,8 +59,8 @@ Decided the same day:
 | P1 | `if` is an expression | done 2026-12-03 (#35, 889a6b7) |
 | P2 | the eval measures changes to existing code, and names the errors agents meet | done 2026-12-03 (#37, 9d21481) |
 | P3 | K2 for the server domain: Aye against Go, Rust and Zig | done 2026-12-03 (#38 eb653b9 the first comparison; #43 fb37231 the other languages' agents may read their std; #42 842f6b8 the cost diagnosis; #44 76d4f50 the signatures change) |
-| P4 | K4: transitive dependencies | done on branch `transitive-deps`, pending its merge (P4.S10): P4.S1 the design (`docs/decisions.md`, "Dependencies of dependencies (K4)"), P4.S2 1e2eb46, P4.S3 94dc8f8, P4.S4 70c590b, P4.S5 a4576d5, P4.S6 984244a, P4.S7 e50fc4f, P4.S7b c131f00, P4.S8 1683a15, P4.S9 the documents |
-| P5 | media slice (image code moves out of dweller into a kit package) | backlog |
+| P4 | K4: transitive dependencies | done 2026-12-04 (#46, 4ef6213): P4.S1 the design (`docs/decisions.md`, "Dependencies of dependencies (K4)"), then on branch `transitive-deps` P4.S2 1e2eb46, P4.S3 94dc8f8, P4.S4 70c590b, P4.S5 a4576d5, P4.S6 984244a, P4.S7 e50fc4f, P4.S7b c131f00, P4.S8 1683a15, P4.S9 the documents |
+| P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | in design: P5.S1 (`docs/decisions.md`, "The image package (P5)"); cards below, branch `kit-image` |
 | P6 | backprop slice (tensors, reverse-mode autodiff, CPU) | backlog |
 | P7 | K6: release | backlog |
 
@@ -117,6 +117,19 @@ Added 2026-12-04, from P4 (the reasons are in the commits of P4.S4 to P4.S8):
 - Declined: an eval prompt example that lists a server's modules. It
   would tune the eval to one task (`rest_json`), and the other tasks would
   measure the example, not the language's own discovery.
+
+Added 2026-12-04, from P5.S1:
+
+- dweller adopts `kit/image` after the release (P7), as a URL dependency
+  on the package's own archive (`decisions.md`, "The image package (P5)",
+  points 1 and 3), and drops its copy of the decoders. Not before: a path
+  dependency from dweller into a checkout of aye would tie the browser's
+  build to a second working tree at an unpinned commit. Needs P7 to
+  publish one archive per kit package (`aye-kit-image-<version>.tar.gz`
+  with `image/` on top), since a URL dependency is an archive's top
+  folder and `aye.toml` has no field for a subdirectory.
+- WebP (2,957 lines in dweller's `browser/image/`) and ICO into
+  `kit/image` once its API has held through P5's K2 runs.
 
 ## Findings so far
 
@@ -709,3 +722,289 @@ which CI runs at the merge.
   after P4.S9. The `downstream` job runs only on pushes to `main`: run
   it on the branch with `workflow_dispatch` before the merge, and follow
   the run on `main` after it until it ends.
+
+## Cards: P5 (K5 and K2, media domain)
+
+The design is `docs/decisions.md`, "The image package (P5)" (points 1 to
+12; read it whole before any card). All cards run on one branch,
+`kit-image`, made in P5.S2 from `origin/main`. Every card writes its
+tests first and sees them fail, then changes the code. The package is
+`kit/image/` (`aye.toml`: `name = "image"`, no `[deps]`); its tests are
+`test` blocks in `kit/image/`, run by `aye test kit/image` from the
+repository root and by `tests/kit.rs` (P5.S2) in CI. Code copied from
+aye-lang/dweller is taken at `b3f80e4` and every change to it is listed
+in `kit/image/FROM.md`. dweller is read, never changed.
+
+#### P5.S2: the package with dweller's decoders and their tests
+- goal: `kit/image/` decodes PNG, JPEG and GIF with dweller's Aye code,
+  and dweller's tests of those formats pass there and in CI.
+- serves: K5 (decisions 1, 2, 4, 11)
+- checkout: `git switch --create kit-image --no-track origin/main`
+- files: `kit/image/` (new: `aye.toml`, `FROM.md`, the `.aye` files,
+  `testdata/`), `tests/kit.rs` (new)
+- do:
+  - tests first: copy dweller's `browser/image/tests.aye`,
+    `decode-cap_test.aye`, `header-size_test.aye` without the WebP and
+    ICO tests, and the PNG, JPEG, GIF and `cap` fixtures of
+    `browser/tests/image/` with their `.rgba` files and `manifest.txt`
+    lines (and `make_fixtures.py`) into `kit/image/testdata/`;
+    `FIXTURE_DIR` becomes `kit/image/testdata/`. `tests/kit.rs` runs
+    `aye test kit/image` from the repository root and wants `; 0 failed;`
+    (as `dev_units` in `tests/framework.rs`). See it fail.
+  - copy `image.aye`, `png*.aye`, `inflate.aye`, `jpeg*.aye`, `gif*.aye`,
+    `check-*.aye`, `checked-size.aye`, `header-size.aye`; `decode` and
+    `sniff` drop WebP and ICO (`Unsupported`); `Bitmap` loses its browser
+    fields (`version`, `look`, `looked_at`, `natural_*`, `shown`). No
+    other change yet. `FROM.md` lists the files, the commit and the cuts.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-image`
+
+#### P5.S3: the API of decision 5
+- goal: `aye doc --signatures image` prints the draft API of decision 5
+  (`Layout`, `channels`, `Size`, `Image`, `ImageError`, `Format`,
+  `sniff`, `decode`, `decodeScaled`, `fit`), each first doc line saying
+  what the caller must know.
+- serves: K5, K1 (an agent learns the package from its signatures)
+- depends on: P5.S2
+- checkout: `git switch kit-image`
+- files: `kit/image/*.aye`, `kit/image/FROM.md`, `tests/kit.rs`
+- do:
+  - tests first: `decodeScaled` of the largest JPEG fixture with
+    `max_side`s chosen to hit each scale: the scale is the smallest that
+    keeps the longer side at least `max_side` (1, 1/2, 1/4, 1/8), and
+    its pixels are within the
+    fixtures' JPEG tolerance of a box-shrunk full decode; PNG and GIF
+    ignore `max_side`. `fit` on 4000x3000, 3000x4000, 1001x777 (to 199
+    rows at 256), 120x90 up to 256, 1x1000. `Image.layout` is `Rgba` after
+    `decode`. A `tests/kit.rs` test runs `aye doc --signatures image` in a
+    scratch app with `image` as a path dependency and finds each name.
+  - `Bitmap` becomes `Image` with `layout`; `jpegScale` takes the
+    caller's `max_side` and keeps the `MAX_DECODED_BYTES` rule as a
+    floor; doc comments as in decision 5.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-image`
+
+#### P5.S4: `resize` and `convert`
+- goal: `resize` enlarges and shrinks Gray, Rgb and Rgba images with a
+  triangle filter whose support grows with the reduction (an area
+  average when shrinking, bilinear when enlarging), Rgba premultiplied;
+  `convert` changes the layout.
+- serves: K5 (decisions 4, 5, 6, 11)
+- depends on: P5.S3
+- checkout: `git switch kit-image`
+- files: `kit/image/resize.aye`, `kit/image/convert.aye` (new),
+  `kit/image/testdata/resize/` (new golden `.rgba` files)
+- do:
+  - tests first: the properties and golden pictures of decision 11
+    (constant stays constant at every size from 1x1 to 3x the source;
+    the mean kept within 1; transparent red beside opaque blue keeps
+    the blue blue; a 2x shrink of a 2x2 checker is its average; same
+    size gives the same pixels; a side of 0 is `Invalid`; a `pixels.len`
+    that does not match is `Invalid`); `convert` both ways for each
+    pair of layouts.
+  - separable, horizontal pass into `size.width * src.height`, then
+    vertical; weights computed once per output column and row, in
+    fixed point or `f32` (the commit body says which and why; `resize`
+    is new code, so it is not in `FROM.md`).
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-image`
+
+#### P5.S5: `encodePng` from dweller's encoder
+- goal: `encodePng` writes Gray, Rgb and Rgba PNGs that `decode` reads
+  back exactly.
+- serves: K5 (decisions 2, 10, 11)
+- depends on: P5.S4
+- checkout: `git switch kit-image`
+- files: `kit/image/png-encode.aye` (new, from dweller's
+  `browser/paint/png.aye`), `kit/image/FROM.md`
+- do:
+  - tests first: the round trips of decision 11 (each layout; 1x1, 1xN,
+    Nx1, 17x13, a 300x200 photo-like fixture); `crc32` and `adler32` as
+    in dweller; a wrong `pixels.len` is `Invalid`.
+  - copy `encodePng`, `zlib`, `crc32`, `adler32`; take `*Image`; add
+    color types 0 (gray) and 2 (RGB) beside 6. Report in the commit body
+    the bytes against `vips copy x.png out.png` for the 300x200 fixture.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-image`
+
+#### P5.S6: `encodeJpeg` through TurboJPEG
+- goal: `encodeJpeg` writes a JPEG through libjpeg-turbo's TurboJPEG API
+  where it is installed, and returns `Unsupported` where it is not.
+- serves: K5 (decisions 2, 4, 5)
+- depends on: P5.S5
+- checkout: `git switch kit-image`
+- files: `kit/image/jpeg-encode.aye` (new), `scripts/setup-ubuntu.sh`
+  (`libturbojpeg0-dev`, `libvips-tools`), `.github/workflows/ci.yml`
+  (macOS: `brew install jpeg-turbo vips`), `tests/kit.rs`
+- do:
+  - tests first: the round trip of decision 11 at quality 90 for Gray,
+    Rgb and opaque Rgba; Rgba with one alpha below 255 is `Unsupported`;
+    quality 0 and 101 are `Invalid`; in `tests/kit.rs`,
+    `aye test --no-link libturbojpeg kit/image` passes with the
+    TurboJPEG tests skipped and an `Unsupported` test run.
+  - `@linkOptional("libturbojpeg")`, `@cimport("turbojpeg.h")`, the
+    output from the caller's allocator (`tjBufSize`,
+    `TJFLAG_NOREALLOC`), the handle destroyed on every path, the
+    TurboJPEG message dropped (errors are values). Settle the macOS open
+    question of the decision on the macOS job (`workflow_dispatch` on the
+    branch) and write the answer in the commit body.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-image`
+
+#### P5.S7: every allocation fails once, and bad inputs
+- goal: every function of the package returns `OutOfMemory` without a
+  leak when any one of its allocations fails, and the bad-input corpus
+  gives its expected errors.
+- serves: K5, K3 (decision 11)
+- depends on: P5.S6
+- checkout: `git switch kit-image`
+- files: `kit/image/oom_test.aye`, `kit/image/bad_test.aye` (new),
+  `kit/image/testdata/bad/` (new); package code only if a test fails
+- do:
+  - tests first: the failing-allocator loop of decision 11 over
+    `decode` (one fixture per format), `decodeScaled`, `resize`,
+    `convert`, `encodePng`, and `encodeJpeg` for its own allocation;
+    the files of `testdata/bad/` with the error each must give.
+  - fix what fails; each fix named in `FROM.md` when it is in copied
+    code (an `errdefer` missing in dweller's decoder is a finding for
+    dweller too: say so in the commit body).
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-image`
+
+#### P5.S8: the `thumb` task and its check
+- goal: `tests/eval/thumb/check.sh` judges a `thumb` program in any
+  language with the inputs, references and tolerance of decision 8, and
+  the Aye reference written with the kit passes it (K5's program).
+- serves: K5, K2 (decisions 7, 8)
+- depends on: P5.S7
+- checkout: `git switch kit-image`
+- files: `tests/eval/thumb/` (new: `prompt.md`, `prompt.any.md`,
+  `make-inputs.sh`, `compare.sh`, `check.sh`, `aye.toml.in`,
+  `solution.aye/` with `main.aye` and an `aye.toml` naming
+  `../../../../kit/image`), `scripts/setup-ubuntu.sh` if `libvips-tools`
+  is not there yet
+- do:
+  - tests first: `check.sh` run on three broken programs kept in the
+    commit body, not the tree (one that flips, one that swaps R and B,
+    one that crashes on `cut.jpg`) fails each with a line that names the
+    input and the measure; then on `solution.aye/` it passes.
+  - `solution.aye/main.aye`: `readFile`, `decodeScaled`, `fit`,
+    `resize`, `encodeJpeg` or `encodePng`, write, in the style an agent
+    would write it. `check.sh` also runs `vipsthumbnail` through the
+    same checks (`check.sh vips -`), so the tolerance is shown to accept
+    the incumbent.
+- verify: `sh tests/eval/thumb/check.sh tests/eval/thumb/solution.aye aye && sh tests/eval/thumb/check.sh - vips` → exit 0
+- push: `kit-image`
+
+#### P5.S9: the other languages and the eval
+- goal: `scripts/eval.py --self-test` proves `thumb` in Aye, Go, Rust and
+  Zig, and `--lang` runs give each agent what decision 10 says.
+- serves: K2 (decision 10)
+- depends on: P5.S8
+- checkout: `git switch kit-image`
+- files: `scripts/eval.py`, `tests/eval/build.sh`,
+  `tests/eval/thumb/solution.go/`, `solution.rust/`, `solution.zig/`,
+  `tests/eval/thumb/footer.<lang>.md` (new), `scripts/setup-ubuntu.sh`
+  (`libpng-dev`, `zlib1g-dev` if the Zig reference needs them)
+- do:
+  - tests first: the self-test lists `thumb` in four languages and fails
+    for the three missing references.
+  - `scripts/eval.py`: a task's `footer.<lang>.md` replaces the
+    language's footer in `OTHER_LANGS`; a task's `aye.toml.in` is
+    written into an Aye work directory with `{kit}` replaced by the
+    absolute path of `kit/`. `tests/eval/build.sh`: extra Zig flags from
+    the task (`zig.flags`). References written the way each language's
+    users write them (Go: `image/*` and `golang.org/x/image/draw`; Rust:
+    the `image` crate; Zig: `@cImport` of `turbojpeg.h` and `png.h`).
+  - one real Aye run, `python3 scripts/eval.py --runs 1 --tasks thumb --timeout 480 --keep --aye $PWD/target/release/aye`,
+    ends with a result row; then `git checkout -- docs/aye-eval.md`.
+- verify: `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye` → exit 0 with lines for `thumb` in `aye`, `go`, `rust` and `zig`
+- push: `kit-image`
+
+#### P5.S10: one script measures a `thumb` program
+- goal: `scripts/bench/compare.sh thumb <lang> <dir>` prints decision 9's
+  JSON line for a program in any of the four languages and for
+  `vipsthumbnail`.
+- serves: K2, K5 (measured) (decision 9)
+- depends on: P5.S9
+- checkout: `git switch kit-image`
+- files: `scripts/bench/compare.sh`, `docs/aye-compare.md` (method of the
+  media section only)
+- do: the task argument (`rest_json` stays the default, so the old
+  command lines work unchanged); inputs from `make-inputs.sh` once per
+  run; five timed passes over the eight good inputs; peak RSS per input
+  and the JPEG and PNG maxima; stripped size and `ldd` libraries; build
+  seconds; packages; `vips` as a language that needs no build.
+- verify: the script on the four reference solutions and on `vips`
+  prints a JSON line each with every field set; the five lines go into
+  the commit body.
+- push: `kit-image`
+
+#### P5.S11: four languages and libvips, three runs each, measured
+- goal: `docs/aye-compare.md` has the K2 table of the media domain, and
+  K5's image pipeline is measured.
+- serves: K2, K5
+- depends on: P5.S10
+- checkout: `git switch kit-image`
+- files: `docs/aye-compare.md`, `docs/aye-eval.md`
+- do: one command per language, each inside 10 minutes,
+  `python3 scripts/eval.py --lang <lang> --runs 3 --jobs 3 --timeout 480 --keep --tasks thumb --aye $PWD/target/release/aye`
+  for `aye`, `go`, `rust`, `zig` (12 runs, no reruns), then
+  `scripts/bench/compare.sh thumb` on every passing work directory and
+  on `vips`. The table as in P3.S4 plus the libvips row and the columns
+  of decision 9 (JPEG and PNG peak apart; output bytes per format), and
+  under it what the numbers show and what they do not, each claim with
+  its number, where Aye is behind included. Write beside it the expected
+  peak of decision 6 against the measured one.
+- verify: the table has a row per language and for libvips with every
+  cell filled, `n/a (0 passes)` or `n/a (a tool)`;
+  `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye` → exit 0.
+- push: `kit-image`
+
+#### P5.S12: what the code says about the language
+- goal: decision 12's measurements are in `docs/decisions.md`, "The
+  image package (P5)", "What landed", with each gap candidate's numbers.
+- serves: K5, and the kit's method (gaps on evidence)
+- depends on: P5.S11
+- checkout: `git switch kit-image`, then `git merge origin/main`
+- files: `docs/decisions.md`, `docs/plans/kit.md` (Findings),
+  `CHANGELOG.md`
+- do: count the `as` per 100 lines and the hand-written `y * stride`
+  expressions in `resize.aye` and `convert.aye`; time `resize` of a
+  500x375 Rgba to 256x192 in fast and safe mode, scalar and with
+  `simd[4]f32` in its horizontal pass (in a scratch copy, not
+  committed unless it wins); time `clampOf` against a hand clamp; take
+  the compile errors of the Aye K2 runs from `docs/aye-eval.md`; split
+  the Aye `thumb` time on `photo.jpg` into decode, resize, encode (a
+  timed scratch build). Write "What landed (P5.S2 to P5.S11)" with what
+  differs from the design, the numbers, and per candidate a sentence:
+  file it in dweller's `browser/COMPILER_GAPS.md` (the main session
+  does) or drop it. One `CHANGELOG.md` entry.
+- verify: `cargo test --release --test kit` → exit 0, and the section
+  has a number for each candidate of decision 12.
+- push: `kit-image`
+
+#### P5.S12b: JPEG scaled IDCT (only if P5.S12 says decode is most of the time)
+- goal: a JPEG decoded at 1/8 uses only the DC coefficient, at 1/4 and
+  1/2 a reduced IDCT, and `thumb` on `photo.jpg` gets faster by the
+  measured share.
+- serves: K2, K5 (decision 2: rewritten in Aye when a measurement says
+  it pays)
+- depends on: P5.S12, and its split of the time
+- checkout: `git switch kit-image`
+- files: `kit/image/jpeg*.aye`, `kit/image/FROM.md`
+- do: tests first: the scaled decodes of P5.S3 keep their tolerance
+  against the full decode box-shrunk; then the reduced transforms in
+  `jpegStoreScaled`. Rerun `compare.sh thumb aye` on the reference and
+  replace the Aye row's time in `docs/aye-compare.md` with a dated line
+  for the old one.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-image`
+
+#### P5.S13: merge `kit-image`
+- where: the main session (PR, CI green on all jobs, squash merge),
+  after P5.S12 (and P5.S12b when it ran). The `downstream` job runs only
+  on pushes to `main`: run it on the branch with `workflow_dispatch`
+  (`gh api -X POST repos/aye-lang/aye/actions/workflows/ci.yml/dispatches -f ref=kit-image`)
+  before the merge, and follow the run on `main` after it until it ends.
+  Then file the gap entries P5.S12 chose in dweller's list.
