@@ -1,0 +1,1 @@
+if_expr_no_else.aye:3:18: error[E0126]: an `if` used as a value needs an `else`: `if c { a } else { b }`

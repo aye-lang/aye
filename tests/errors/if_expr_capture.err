@@ -1,0 +1,2 @@
+if_expr_capture.aye:12:18: error[E0128]: an `if` used as a value cannot capture: use `orelse` for an optional or `catch` for an error union, or write the `if` as a statement
+if_expr_capture.aye:13:24: error[E0128]: an `if` used as a value cannot capture: use `orelse` for an optional or `catch` for an error union, or write the `if` as a statement

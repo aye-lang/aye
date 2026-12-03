@@ -1,0 +1,26 @@
+fn binding(c: bool) i64 {
+    return if c {
+        let y = 1
+        y
+    } else { 2 }
+}
+
+fn assign(c: bool) i64 {
+    var y: i64 = 0
+    return if c { y = 1 } else { 2 }
+}
+
+fn two(c: bool) i64 {
+    return if c { 1 } else {
+        @println("two")
+        2
+    }
+}
+
+fn empty(c: bool) i64 {
+    return if c { 1 } else {}
+}
+
+pub fn main() {
+    @println(binding(true) + assign(true) + two(true) + empty(true))
+}

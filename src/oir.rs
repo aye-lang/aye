@@ -570,6 +570,7 @@ fn has_call(e: &TExpr) -> bool {
         | TExprKind::Print { .. }
         | TExprKind::Log { .. }
         | TExprKind::Match { .. }
+        | TExprKind::If { .. }
         | TExprKind::Try(_)
         | TExprKind::Catch { .. }
         | TExprKind::OrElse { .. }
@@ -1211,7 +1212,8 @@ impl<'a> Lower<'a> {
                             | TExprKind::DynCall { .. }
                             | TExprKind::Create { .. }
                             | TExprKind::AllocSlice { .. }
-                            | TExprKind::Match { .. },
+                            | TExprKind::Match { .. }
+                            | TExprKind::If { .. },
                         ty: Type::ErrorUnion(..),
                         ..
                     }) => {
@@ -1512,23 +1514,7 @@ impl<'a> Lower<'a> {
                     );
                 }
             }
-            match (&arm.body, result) {
-                (TArmBody::Expr(x), Some(r)) => {
-                    let rv = self.rvalue(x, &mut b);
-                    self.push(
-                        &mut b,
-                        StmtKind::Assign(
-                            Place {
-                                local: r,
-                                proj: vec![],
-                            },
-                            rv,
-                        ),
-                    );
-                }
-                (TArmBody::Expr(x), None) => self.eval(x, &mut b),
-                (TArmBody::Block(stmts), _) => self.block(stmts, false, &mut b),
-            }
+            self.arm_body(&arm.body, result, &mut b);
             self.span = span;
             bodies.push(b);
         }
@@ -1584,6 +1570,58 @@ impl<'a> Lower<'a> {
             });
         }
         out.extend(chain.unwrap_or_default());
+    }
+
+    /// The body of a `match` arm or an `if` branch: the value of an
+    /// expression goes to `result`.
+    fn arm_body(&mut self, body: &'a TArmBody, result: Option<LocalId>, out: &mut Block) {
+        match (body, result) {
+            (TArmBody::Expr(x), Some(r)) => {
+                let rv = self.rvalue(x, out);
+                self.push(
+                    out,
+                    StmtKind::Assign(
+                        Place {
+                            local: r,
+                            proj: vec![],
+                        },
+                        rv,
+                    ),
+                );
+            }
+            (TArmBody::Expr(x), None) => self.eval(x, out),
+            (TArmBody::Block(stmts), _) => self.block(stmts, false, out),
+        }
+    }
+
+    /// An `if` used as a value: test the conditions in order and run the
+    /// branch of the first that holds, or else the last branch; the value
+    /// goes to `result`.
+    fn lower_if(&mut self, e: &'a TExpr, result: LocalId, out: &mut Block) {
+        let TExprKind::If { branches, els } = &e.kind else {
+            unreachable!()
+        };
+        let span = self.span;
+        let mut chain = Vec::new();
+        self.arm_body(els, Some(result), &mut chain);
+        for (cond, body) in branches.iter().rev() {
+            self.span = span;
+            let mut b = Vec::new();
+            let c = self.operand(cond, &mut b);
+            let mut then = Vec::new();
+            self.arm_body(body, Some(result), &mut then);
+            self.span = span;
+            self.push(
+                &mut b,
+                StmtKind::If {
+                    cond: c,
+                    then,
+                    els: chain,
+                },
+            );
+            chain = b;
+        }
+        out.extend(chain);
     }
 
     /// The place of the operand `op` of type `ty`: a constant goes to a
@@ -1904,6 +1942,11 @@ impl<'a> Lower<'a> {
             TExprKind::Match { .. } => {
                 let t = self.temp(e.ty.clone());
                 self.lower_match(e, Some(t), out);
+                Rvalue::Use(Operand::Local(t))
+            }
+            TExprKind::If { .. } => {
+                let t = self.temp(e.ty.clone());
+                self.lower_if(e, t, out);
                 Rvalue::Use(Operand::Local(t))
             }
             TExprKind::Var(id) => Rvalue::Use(Operand::Local(*id)),

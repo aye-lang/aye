@@ -1,0 +1,15 @@
+error Bad { Odd }
+
+fn half(n: i64) Bad!i64 {
+    if n % 2 == 1 {
+        return Bad.Odd
+    }
+    return n / 2
+}
+
+pub fn main() {
+    let o: ?i64 = 4
+    let a = if o |v| { v } else { 0 }
+    let b = if half(3) |v| { v } else |e| { 0 }
+    @println(a + b)
+}
