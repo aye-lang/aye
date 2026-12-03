@@ -9,6 +9,11 @@ may still change between minor versions.
 
 ### Added
 
+- `if` is an expression: `let x = if c { a } else if d { b } else { e }`.
+  The final `else` is required (E0126), and each branch is one expression
+  or `return`, `break` or `continue` (E0127), as the arms of a `match` used
+  as a value; a capture is not allowed there (E0128: use `orelse` or
+  `catch`). An `if` that starts a statement is unchanged.
 - `aye build|run|test --coverage` adds clang's edge counters to the Aye
   code, and the new `std.coverage` reads them (`counters`, `setCount`,
   `reset`), for fuzzers that keep the inputs which reach new code. Without
