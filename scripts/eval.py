@@ -16,7 +16,10 @@ A task with prompt.any.md (language-neutral) also runs in another
 language: --lang go|rust|zig gives the agent that text and a Bash tool
 limited to the language's toolchain command; check.sh <dir> <lang> builds
 the work dir with tests/eval/build.sh. A solution.<lang>/ dir is that
-language's reference.
+language's reference. The toolchain's standard library source (the dir that
+`go env GOROOT`, `rustc --print sysroot` or `zig env` names) is added with
+--add-dir and is readable, not writable: Read, Grep and Glob may reach it,
+Edit and Write may not. The calls that did are counted per run (std reads).
 
   python3 scripts/eval.py --self-test     every solution.aye passes its
                                           check.sh; every check.sh rejects
@@ -130,6 +133,52 @@ built with `zig build-exe -O ReleaseSafe main.zig`. Stop when it builds
 and you believe the program meets every requirement.
 """),
 }
+
+def std_dir(lang):
+    """The toolchain's standard library source dir for a language other
+    than aye: GOROOT, the Rust sysroot (with the rust-src component), or
+    zig env's std_dir. Exits when it cannot be found."""
+    try:
+        if lang == "go":
+            d = subprocess.run(["go", "env", "GOROOT"], capture_output=True,
+                               text=True, check=True).stdout.strip()
+            probe = os.path.join(d, "src", "net", "http")
+        elif lang == "rust":
+            d = subprocess.run(["rustc", "--print", "sysroot"], capture_output=True,
+                               text=True, check=True).stdout.strip()
+            probe = os.path.join(d, "lib", "rustlib", "src", "rust", "library", "std")
+            if not os.path.isdir(probe):
+                sys.exit(f"--lang rust: no std source under {d} "
+                         "(rustup component add rust-src)")
+        else:
+            out = subprocess.run(["zig", "env"], capture_output=True,
+                                 text=True, check=True).stdout
+            m = re.search(r'std_dir"?\s*[:=]\s*"([^"]+)"', out)
+            if not m:
+                sys.exit("--lang zig: no std_dir in `zig env`")
+            d = m.group(1)
+            probe = os.path.join(d, "std.zig")
+    except (OSError, subprocess.CalledProcessError) as e:
+        sys.exit(f"--lang {lang}: cannot find the standard library: {e}")
+    if not os.path.exists(probe):
+        sys.exit(f"--lang {lang}: no standard library source at {probe}")
+    return os.path.realpath(d)
+
+
+def std_calls(e, dirs):
+    """Read, Grep and Glob calls of an assistant event whose path (or Glob
+    pattern) is inside one of dirs: their tool_use ids."""
+    ids = []
+    for c in e.get("message", {}).get("content", []):
+        if c.get("type") != "tool_use" or c.get("name") not in ("Read", "Grep", "Glob"):
+            continue
+        inp = c.get("input", {})
+        paths = [inp.get(k) for k in ("file_path", "path", "pattern")]
+        if any(isinstance(p, str) and any(p == d or p.startswith(d.rstrip("/") + "/")
+                                          for d in dirs) for p in paths):
+            ids.append(c.get("id"))
+    return ids
+
 
 # The main source file of each language: saved beside the transcript and
 # scanned for std modules (aye only).
@@ -255,18 +304,20 @@ def tool_cmd(tool):
 AYE_CMD = tool_cmd("aye")
 
 
-def parse_stream(path, cmd_re=AYE_CMD, check_subs=("check",)):
+def parse_stream(path, cmd_re=AYE_CMD, check_subs=("check",), std_dirs=()):
     """Summarizes a stream-json transcript. Bash calls that were refused
     (permission_denials) do not count as `aye` commands (or as the
     toolchain commands that cmd_re matches; check_subs are counted as
     check calls). Error codes come
     from the results of failed Bash calls only, so the spec's own examples
-    (`aye spec` succeeds) do not count."""
+    (`aye spec` succeeds) do not count. std_reads counts the Read, Grep
+    and Glob calls inside std_dirs that were not refused."""
     s = {"checks": 0, "cmds": {}, "turns": None, "in_tok": None,
-         "out_tok": None, "cost": None, "end": "no result", "denied": 0}
+         "out_tok": None, "cost": None, "end": "no result", "denied": 0, "std_reads": 0}
     bash = {}
     failed = {}
     denied = set()
+    std_ids = []
     with open(path) as f:
         for line in f:
             try:
@@ -274,6 +325,7 @@ def parse_stream(path, cmd_re=AYE_CMD, check_subs=("check",)):
             except json.JSONDecodeError:
                 continue
             if e.get("type") == "assistant":
+                std_ids += std_calls(e, std_dirs)
                 for c in e.get("message", {}).get("content", []):
                     if c.get("type") == "tool_use" and c.get("name") == "Bash":
                         bash[c.get("id")] = c.get("input", {}).get("command", "")
@@ -295,6 +347,7 @@ def parse_stream(path, cmd_re=AYE_CMD, check_subs=("check",)):
                 s["cost"] = e.get("total_cost_usd")
                 s["end"] = e.get("subtype", "?")
                 s["denied"] = len(denied)
+    s["std_reads"] = sum(1 for i in std_ids if i not in denied)
     codes = {}
     for id, command in bash.items():
         if id in denied:
@@ -364,27 +417,35 @@ def run_agent(task, run, args, env, outdir, stamp):
                   + (SEED_FOOTER if seeded else PROMPT_FOOTER))
         system = SEED_SYSTEM_PROMPT if seeded else SYSTEM_PROMPT
         tool, check_subs = "aye", ("check",)
+        std = None
     else:
         name, tool, check_subs, footer = OTHER_LANGS[lang]
         prompt = (open(os.path.join(TASKS_DIR, task, "prompt.any.md")).read()
                   + footer)
+        std = args.std_dir
         system = (f"You are writing a program in {name}. Work only in the "
                   f"current directory; in Bash you can run only `{tool}` "
-                  "commands.")
+                  f"commands. The source of {name}'s standard library is in "
+                  f"`{std}`: you can read it with Read, Grep and Glob, not "
+                  "change it.")
     tag = task if lang == "aye" else f"{task}-{lang}"
     workdir = os.path.join(WORK_ROOT, stamp, f"{tag}-{run}")
     os.makedirs(workdir, mode=0o700)
     if seeded:
         shutil.copytree(start_dir, workdir, dirs_exist_ok=True)
     base = os.path.join(outdir, f"{tag}-{run}")
+    search = seeded or std is not None
     cmd = [
         args.claude, "-p", prompt,
         "--model", args.model,
         "--output-format", "stream-json", "--verbose",
         "--max-turns", str(args.max_turns),
-        "--tools", "Bash,Edit,Glob,Grep,Read,Write" if seeded else "Bash,Edit,Read,Write",
+        "--tools", "Bash,Edit,Glob,Grep,Read,Write" if search else "Bash,Edit,Read,Write",
         "--allowedTools", "Write", "Edit", "Read", f"Bash({tool} *)",
-        *(["Grep", "Glob"] if seeded else []),
+        *(["Grep", "Glob"] if search else []),
+        # The std source is readable only: a deny rule wins over the allows.
+        *(["--add-dir", std, "--disallowedTools",
+           f"Edit(/{std}/**)", f"Write(/{std}/**)"] if std else []),
         "--permission-mode", "dontAsk",
         "--safe-mode", "--strict-mcp-config", "--restricted",
         "--no-session-persistence",
@@ -398,7 +459,8 @@ def run_agent(task, run, args, env, outdir, stamp):
         except subprocess.TimeoutExpired:
             err.write(f"eval.py: killed after {args.timeout} s\n")
     wall = time.time() - start
-    s = parse_stream(base + ".jsonl", tool_cmd(tool), check_subs)
+    s = parse_stream(base + ".jsonl", tool_cmd(tool), check_subs,
+                     [std] if std else ())
     main = os.path.join(workdir, MAIN_FILE[lang])
     s["std"] = ""
     if seeded:
@@ -422,7 +484,8 @@ def run_agent(task, run, args, env, outdir, stamp):
     s.update(task=task, lang=lang, run=run, passed=passed, wall=wall)
     print(f"{tag} run {run}: {'pass' if passed else 'FAIL'}, "
           f"{s['checks']} checks, {s['turns']} turns, {wall:.0f} s, "
-          f"end {s['end']}", flush=True)
+          f"end {s['end']}"
+          + ("" if std is None else f", {s['std_reads']} std reads"), flush=True)
     return s
 
 
@@ -514,7 +577,11 @@ def write_doc(results, args, outdir):
         "`Bash(go *)`, `Bash(cargo *)` or `Bash(zig *)` instead of `aye`; "
         "`check.sh <dir> <lang>` builds it with `tests/eval/build.sh`; the "
         "check calls column counts `go build`/`vet`, `cargo build`/`check`/"
-        "`clippy`, or `zig build-exe`/`ast-check`/`build`/`test`.",
+        "`clippy`, or `zig build-exe`/`ast-check`/`build`/`test`. Its "
+        "toolchain's standard library source (`go env GOROOT`, `rustc "
+        "--print sysroot` with rust-src, `zig env`'s `std_dir`) is added "
+        "with `--add-dir`, readable by Read, Grep and Glob and denied to "
+        "Edit and Write; `results.json` has each run's `std_reads`.",
         "- Error codes: the compiler error codes in the results of the agent's "
         "failed `aye` calls, with counts.",
         "- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, "
@@ -572,6 +639,7 @@ def main():
     if args.self_test:
         return self_test(tasks([t for t in args.tasks.split(",") if t]), env)
     names = tasks([t for t in args.tasks.split(",") if t], args.lang)
+    args.std_dir = None if args.lang == "aye" else std_dir(args.lang)
     if not names:
         sys.exit(f"no task to run in {args.lang}")
 
