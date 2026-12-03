@@ -34,11 +34,19 @@ mkdir -p "$root/target/downstream"
 : > "$log"
 
 fetch() {
+    echo "DIAG ls dir"; ls -la "$dir"
+    echo "DIAG ls .git"; ls -la "$dir/.git" | head
+    echo "DIAG rev-parse"; git -C "$dir" rev-parse --show-toplevel --git-dir
     if [ ! -d "$dir/.git" ]; then
         git init --quiet "$dir"
         git -C "$dir" remote add origin https://github.com/aye-lang/dweller
     fi
+    echo "DIAG after init rev-parse"; git -C "$dir" rev-parse --show-toplevel --git-dir
+    echo "DIAG remote"; git -C "$dir" remote -v
     git -C "$dir" fetch --quiet origin
+    echo "DIAG fetch status $?"
+    echo "DIAG branch -r"; git -C "$dir" branch -r | head
+    echo "DIAG cat-file"; git -C "$dir" cat-file -t "$rev"
     git -C "$dir" checkout --quiet --detach "$rev"
 }
 
