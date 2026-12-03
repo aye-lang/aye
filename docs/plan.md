@@ -8,6 +8,16 @@ is the language's biggest integration test, run as the downstream check. The fra
 as the acceptance test of `std.http`. Finished steps are in
 [`plans/done.md`](plans/done.md).
 
+## Direction (user, 2026-12-03)
+
+Aye is for coding agents, and the product is a development kit that is
+ours, very fast and light on memory: server handlers, websites, media
+manipulation and backpropagation. The goal behind it is an ecosystem.
+The lane that carries this is [`plans/kit.md`](plans/kit.md): its done
+criteria K1–K6 say what "good enough" means, and its cards are the
+current work (cloud sessions, one card each; prompts point at the card).
+The handoff below is older and is kept for its cloud and CI rules.
+
 ## Resume here (handoff 2026-10-14, written 13:10 +08)
 
 A new session starts in `~/Documents/ayelang/aye`. Cloud is the
@@ -68,6 +78,7 @@ performance mode (new cards from downstream needs or measurements).
 
 | Lane | Priority | Current phase | Next step | Runs where |
 |---|---|---|---|---|
+| Kit ([`plans/kit.md`](plans/kit.md)) | 1, since 2026-12-03 | P1 (`if` expression) and P2 (eval of changes to existing code) | P1.S2, P1.S3, P2.S6 | cloud sessions; merges by PR from the main session |
 | Aye language ([`plans/aye.md`](plans/aye.md)) | 1, most slots | O1–O13 hold (2026-10-14); backlog empty | maintenance; cards from downstream needs | cloud routines; local Mac for macOS-only PRs |
 | Browser ([`plans/dweller.md`](plans/dweller.md)) | 2, maintenance | P8 split done (P8.1 to P8.3): `aye-lang/dweller` repo; downstream check | CI job `downstream` runs `scripts/downstream.sh` on every src/ or std/ change; resumes in the dweller repo | local (archives in `target/sites/`, screenshots) |
 | Framework ([`plans/framework.md`](plans/framework.md)) | 3, one slice | resumed 2026-10-11 (O6–O9 hold) | F3 (dev server) done 2026-10-11; F4 islands next (F4.1 spike first) | local or cloud |
