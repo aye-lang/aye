@@ -4,6 +4,10 @@
 //     checklist total    the minutes and the number of items
 //     checklist leaves   one line per item without sub-items, with its path
 //
+// A top-level item `template NAME` defines a template: it and its items are
+// not part of the checklist. An item `use NAME` is replaced by copies of the
+// items under `template NAME`.
+//
 // Input: one item per line; two spaces of indent per level, a line at most
 // one level deeper than the line before it. An item may end with `~N`, its
 // own estimate in minutes; an item's minutes are its own plus those of all
@@ -106,6 +110,14 @@ fn run(alloc: Allocator) i32 {
     o.parse(alloc, input) catch |e| {
         if e == OutlineError.BadIndent {
             std.log.err("line {}: bad indent", o.badLine)
+        } else {
+            std.log.err("out of memory")
+        }
+        return 1
+    }
+    o.expand(alloc) catch |e| {
+        if e == OutlineError.UnknownTemplate {
+            std.log.line("unknown template {}", o.badName)
         } else {
             std.log.err("out of memory")
         }
