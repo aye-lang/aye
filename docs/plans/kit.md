@@ -1,0 +1,220 @@
+# Plan: the kit lane
+
+Lane of [`docs/plan.md`](../plan.md), opened 2026-12-03. Step ids here
+are `P<phase>.S<step>` (the `.S` keeps them apart from the older `P2.4`
+style ids of the other lanes); commit subjects start with the id.
+
+## Direction (user, 2026-12-03)
+
+Aye is for **coding agents**. The product is a development kit that is
+ours, very fast and light on memory, and covers four domains: **server
+handlers, websites, media manipulation, backpropagation** (training on
+the CPU first). The goal behind it is an ecosystem; the language only
+has to be good enough for that, and "good enough" is measured, not
+argued (criteria below).
+
+Decided the same day:
+
+- The kit's APIs and toolchain are ours. Underneath, a domain starts on a
+  proven C library through `@cimport`, and a part is rewritten in Aye
+  when a measurement says it pays (speed, memory, binary size, or a
+  dependency that hurts).
+- C++ libraries are used through their C API or a thin `extern "C"`
+  shim. The language gets no C++ interop (`decisions.md`, "C++ goes
+  through C").
+- Method: the kit drives the language the way the browser did. What a
+  domain needs and Aye lacks goes into the gap list
+  (`browser/COMPILER_GAPS.md` in aye-lang/dweller, **Hit by:** kit), and
+  is fixed or declined in `decisions.md`.
+
+## Done criteria
+
+- **K1 stranger test.** A fresh agent that knows only the `aye` command
+  passes every task of `tests/eval/` in at least 2 of 3 runs, the tasks
+  that change existing code included (`scripts/eval.py`, results in
+  `docs/aye-eval.md` with the error codes each run met).
+- **K2 comparison.** For each of the four domains, one task done by a
+  fresh agent in Aye and in the incumbents (Go, Rust, Zig; plus the
+  domain's own: libvips, PyTorch on CPU), with pass rate, turns, cost,
+  run time, peak memory and binary size in one table, method and caveats
+  beside it. Where Aye does not win on a measure users care about, the
+  document says so.
+- **K3 trust.** What an agent gets wrong about memory is caught before a
+  program ships: a stale pointer into a grown `List` and a leak on an
+  out-of-memory path each fail `aye test` or a debug run, with a message
+  that names the cause.
+- **K4 packages on packages.** A dependency with `[deps]` of its own
+  builds (E0123 is gone); `aye.lock` pins the transitive hashes.
+- **K5 four slices.** One working, measured program per domain, written
+  with the kit: a JSON API with a database behind it (`std.http`), a
+  website (`framework/`), an image pipeline (decode, resize, encode), a
+  small network trained with reverse-mode autodiff.
+- **K6 release.** A tagged release with the kit, and a written promise
+  of what does not change in the core language.
+
+## Phases
+
+| Phase | Outcome | State |
+|---|---|---|
+| P1 | `if` is an expression | S1 done; S2–S4 open |
+| P2 | the eval measures changes to existing code, and names the errors agents meet | S1–S5 done; S6–S8 open |
+| P3 | K2 for the server domain: Aye against Go, Rust and Zig | cards when P2 is merged |
+| P4 | K4: transitive dependencies | backlog |
+| P5 | media slice (image code moves out of dweller into a kit package) | backlog |
+| P6 | backprop slice (tensors, reverse-mode autodiff, CPU) | backlog |
+| P7 | K6: release | backlog |
+
+Backlog entries that already have a reason: `std.testing.FailingAllocator`
+and an `aye test` mode that fails each allocation in turn (P2.S5 had to
+write its own failing allocator: K3); a function-local check for a
+pointer or slice kept across a call that grows its container (K3;
+decide after P2.S7's `grow_iter` runs); numeric code ergonomics (casts,
+operators only on `simd`) judged on the code P5 and P6 write, not before.
+
+## Findings so far
+
+- 2026-12-03, P2.S4: the natural stale-slice bug (`items()` kept across
+  `append`) is caught in a **debug** build without a sanitizer: the
+  stale slice keeps its old length, so the next new index fails the
+  bounds check, and the quarantine's poison bytes turn a stale read into
+  an out-of-range index. The silent case is `safe` and `fast` mode.
+  `check.sh` of `grow_iter` stays a debug build: it must be deterministic.
+- 2026-12-03, P2.S5: writing a failing allocator in Aye took one struct
+  with `alloc` and `free`; std has none ready, and no container usable
+  inside an allocator.
+- 2026-12-03, P2.S1: `claude -p` runs in the cloud VM, so `scripts/eval.py`
+  runs there.
+- 2026-12-03, P1.S1: in the cloud VM `tests/cases/net_connect_timeout`
+  fails (the sandbox refuses 10.255.255.1 at once). It is not a
+  regression; CI is the gate for it.
+
+## Cloud rules
+
+For every card below that runs in a cloud session (a fresh clone of
+aye-lang/aye on Ubuntu 24.04).
+
+- The session ends when your turn ends: run every long command in the
+  foreground with a timeout of at most 10 minutes, and split longer work
+  into several commands. Never leave a background job or a server running.
+- Setup: `git fetch origin`, then the card's checkout. A new branch is
+  made with `git switch --create <name> --no-track origin/<base>` and
+  first pushed with `git push -u origin <name>`, so its upstream is its
+  own name. Run `sudo sh scripts/setup-ubuntu.sh` once when `cargo`,
+  `clang` or `libclang-rt-18-dev` (the AddressSanitizer runtime) is
+  missing; it takes several minutes, rerun it if a timeout cuts it. Then
+  `. /etc/profile.d/aye-wasi.sh` if that file exists.
+- Build: `cargo build --release > /tmp/build.log 2>&1; echo exit=$?; tail -n 5 /tmp/build.log`.
+  Output of builds and tests goes to a log file; read it with
+  `tail -n 30` or `grep`.
+- Never `git stash`, never force-push, never push `main`. Edit only the
+  files the card names.
+- One step, then stop. The same verify fails twice in a row: stop. Past
+  about 150 turns: commit what works and stop.
+- Finish: commit with a subject that starts with `<id>: ` (or
+  `<id> STOPPED: ` when you had to stop unfinished). The commit body is
+  the report: each verify command with its exit code and result line,
+  what you decided and why, and anything out of scope as a proposed step
+  (goal and verify). Push the card's branch and confirm with
+  `git ls-remote --heads origin <branch>`. The push is the deliverable.
+
+## Cards: P1 and P2
+
+#### P1.S2: the `if` expression in the spec and the decision log
+- goal: the documents say what the compiler on branch `if-expr` does.
+- serves: K1 (an agent learns the form from `aye spec`)
+- checkout: `git switch if-expr`, then `git merge origin/main` (docs only on main)
+- files: `docs/spec.md`, `docs/grammar.ebnf`, `docs/decisions.md`, `CHANGELOG.md`
+- do:
+  - `docs/spec.md`: in section 7 (Expressions), next to `match`, the
+    rule in at most 12 lines with one compiled example: `if c { a } else
+    if d { b } else { e }` as a value; a final `else` is required
+    (E0126); each branch is one expression, or `return [value]`, `break`
+    or `continue` (E0127; E0124 when every branch leaves); branch types
+    as for a value-`match`; no capture form as a value (E0128: use
+    `orelse` or `catch`); an `if` that starts a statement is a statement
+    as before. In section 18 replace the pitfall "`if` is a statement,
+    not an expression ..." with one line that says the value form exists
+    and its branches hold one expression (no statements, unlike Rust).
+    Check the other places that say `if` gives no value (grep `E0067`,
+    "statement, not an expression", "Only these two"). The spec has a
+    size limit that `tests/spec.rs` checks: stay inside it.
+  - `docs/grammar.ebnf`: the expression form.
+  - `docs/decisions.md`: a new entry under "Syntax": what was decided
+    (the ten rules of commit 9c4cece's message), why (about 557 places in
+    dweller declare `var x = 0` and assign in the next `if` or `match`,
+    which forces `var` where `let` would do; Rust and Zig both have the
+    form, so it is what an agent writes first: `let x = if ...` was the
+    spec's own pitfall example), and why branches are one expression (one
+    rule shared with `match`; blocks that give values stay limited to
+    `catch` and `orelse`). Amend the M9.9 entry "A `catch` or `orelse`
+    block ends with its value", which says `if` arms stay statements.
+  - `CHANGELOG.md`: one entry in the file's style.
+- verify: `cargo test --release --test spec` → exit 0;
+  `cargo test --release --test fmt` → exit 0; `target/release/aye spec | grep -c 'else if'` ≥ 1
+- push: `if-expr`
+
+#### P1.S3: downstream check of the `if` expression
+- goal: dweller builds and passes against the compiler of `if-expr`.
+- serves: K5 (the browser stays the largest integration test)
+- checkout: `git switch --create if-expr-s3 --no-track origin/if-expr` (commit 9c4cece or later)
+- files: none
+- do: read `scripts/downstream.sh` first and run its stages as separate
+  commands so that none passes 10 minutes (it clones the public
+  aye-lang/dweller and never writes to it). A failure that also happens
+  with the compiler of `origin/main` is not this step's: say so, with
+  the evidence.
+- verify: every stage of `scripts/downstream.sh` exits 0.
+- push: an empty commit (`git commit --allow-empty`) on `if-expr-s3`
+  that carries the report; subject `P1.S3: downstream ok` or
+  `P1.S3 STOPPED: ...`.
+
+#### P1.S4: merge `if-expr`
+- where: the main session (`gh pr create`, CI green on all jobs,
+  `gh pr merge --squash`), after P1.S2 and P1.S3.
+
+#### P2.S6: one branch with the harness and the four tasks
+- goal: `scripts/eval.py --self-test` passes with the six old tasks and
+  the four seeded ones.
+- serves: K1
+- checkout: `git switch --create eval-edit-tasks --no-track origin/eval-harness`,
+  then merge `origin/eval-edit-web`, `origin/eval-edit-http`,
+  `origin/eval-grow-iter`, `origin/eval-oom-paths` (each adds one
+  directory under `tests/eval/`; no conflict is expected), then
+  `git merge origin/main`.
+- files: `scripts/eval.py` and `tests/eval/<task>/check.sh` only where a
+  task and the harness disagree (for example how `hidden/` is found, or
+  the directory `check.sh` is given); list every such change and its
+  reason. Do not change what a task asks or tests.
+- verify: `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye`
+  → exit 0, with `start fails` and `start + solution passes` for
+  `edit_web`, `edit_http`, `grow_iter`, `oom_paths`, and
+  `start + trap fails` for `grow_iter` and `oom_paths`. `grow_iter` must
+  report AddressSanitizer mode (install the runtime, see Cloud rules).
+- push: `eval-edit-tasks`
+
+#### P2.S7: run the four seeded tasks and write what they show
+- goal: `docs/aye-eval.md` has the results of 3 runs of each seeded
+  task and the findings, with the error codes each run met.
+- serves: K1, K3
+- depends on: P1.S4 (so `main` has the `if` expression) and P2.S6
+- checkout: `git switch eval-edit-tasks`, then `git merge origin/main`
+- files: `docs/aye-eval.md`
+- do: one command per task, each inside 10 minutes:
+  `python3 scripts/eval.py --runs 3 --jobs 3 --max-turns 50 --timeout 480 --keep --tasks <task> --aye $PWD/target/release/aye`
+  for `edit_web`, `edit_http`, `grow_iter`, `oom_paths` (12 `claude -p`
+  Sonnet runs in all; do not rerun a task to get a better result). Then
+  add a dated "Findings" part in the document's style: per task the
+  pass count, median turns, tokens and cost, and the error codes; the
+  cost beside the six small tasks; for each `grow_iter` run, from its
+  `.diff`, whether the change keeps a pointer or slice across an
+  `append` (the trap shape) and what caught it; for each `oom_paths`
+  run, which `out_of_memory_at_N` cases failed and whether the change
+  has an `errdefer`; for `edit_web` and `edit_http`, how many turns went
+  to reading before the first edit. State that 3 runs per task is a
+  small sample. Conclusions only from the data in the table.
+- verify: the table has 12 new rows with 15 fields each;
+  `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye` → exit 0.
+- push: `eval-edit-tasks`
+
+#### P2.S8: merge `eval-edit-tasks`
+- where: the main session (PR, CI, squash merge), after P2.S7.
