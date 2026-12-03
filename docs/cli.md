@@ -48,7 +48,7 @@ aye check <path> [--json]                             # front end only: report e
 aye fix <path>                                        # apply the fix-its of `aye check` in place
 aye test <path> [--filter <text>] [--module <m>] [--json] [--time-limit <s>] [-j <n>] [--mode debug|safe|fast]   # run the `test` blocks of every module
 aye fmt [--check] <path>                              # format in place (a directory: every .aye file under it)
-aye doc --signatures <path>                           # every pub declaration with its /// comment (also `std`, `std.text`)
+aye doc --signatures [--full] <path>...               # every pub declaration with the first line of its /// comment (also `std`, `std.text`; several paths in one call)
 aye doc --html <path> [-o <dir>]                      # the same as HTML pages: index.html and one page per module into <dir> (default `doc`)
 aye cimport <header> [-Idir] [-DNAME[=value]] [--link lib]   # print the Aye declarations `@cimport` makes of a C header
 aye explain <code>                                    # explain an error code, with a wrong and a fixed example
@@ -79,9 +79,11 @@ blank line went away). `--check` writes nothing, lists the files that would
 change and exits 1 if there is one. A file that does not lex or whose brackets
 do not match is reported and left alone. `aye doc --signatures` prints the pub
 API of a file, a directory module and its submodules, or the embedded std:
-signatures without bodies, fields and variants, pub methods, and each
-declaration's `///` doc comment, grouped by module. It is meant as context for
-an AI agent next to `aye spec`. `aye doc --html <path> [-o <dir>]` writes the same
+signatures without bodies, fields and variants, pub methods, and the first
+line of each declaration's `///` doc comment, grouped by module; `--full`
+prints the whole comments. It takes several paths and prints each in the
+order given, as one call each would (`aye doc --signatures std.http std.json`).
+It is meant as context for an AI agent next to `aye spec`. `aye doc --html <path> [-o <dir>]` writes the same
 documentation as static HTML (an `index.html` that links every module and one page per
 module; one embedded stylesheet, no scripts) into `<dir>`, `doc` by default.
 

@@ -18,7 +18,7 @@ const USAGE: &str = "usage (<path> is a .aye file, or a directory: a module of a
   (AYE_SYSROOT=<dir>: a Linux sysroot, to link a Linux --target on macOS, with lld)
   (--target: aarch64-macos, x86_64-macos, aarch64-linux, x86_64-linux, wasm32-wasip1, wasm32-freestanding; default: this machine)
   aye fmt [--check] <path>      (<path>: a .aye file, or a directory searched recursively)
-  aye doc --signatures <path>   (<path> may also be `std` or `std.<module>`)
+  aye doc --signatures [--full] <path>...   (<path> may also be `std` or `std.<module>`; --full: whole doc comments, not their first lines)
   aye doc --html <path> [-o <dir>]   (HTML pages of the same documentation into <dir>, default `doc`)
   aye cimport <header> [-Idir] [-DNAME[=value]] [--link <lib>]   (print the Aye declarations `@cimport` makes of a C header)
   aye lsp                       (a language server on stdin and stdout: diagnostics and formatting)
@@ -516,13 +516,35 @@ fn aye_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// `aye doc --signatures <path>`: the pub declarations of the modules at
-/// `path` (see `doc::signatures`). `aye doc --html <path> [-o <dir>]`: the
-/// same as HTML pages in `dir` (see `doc::html`).
+/// `aye doc --signatures [--full] <path>...`: the pub declarations of the
+/// modules at each `path`, in order (see `doc::signatures`). `aye doc --html
+/// <path> [-o <dir>]`: the same as HTML pages in `dir` (see `doc::html`).
 fn doc_cmd(args: Vec<String>) -> ExitCode {
+    let paths: Vec<&String> = args.iter().skip(1).filter(|a| *a != "--full").collect();
+    if args.first().is_some_and(|a| a == "--signatures") && !paths.is_empty() {
+        let full = paths.len() < args.len() - 1;
+        let mut text = String::new();
+        for path in paths {
+            let is_std = path == "std" || path.starts_with("std.");
+            let sigs = match missing_path("doc --signatures", path).filter(|_| !is_std) {
+                Some(e) => Err(e),
+                None => doc::signatures(path, full),
+            };
+            match sigs {
+                Ok(t) if text.is_empty() => text = t,
+                Ok(t) => text.push_str(&format!("\n{t}")),
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        print!("{text}");
+        return ExitCode::SUCCESS;
+    }
     let html = args.first().is_some_and(|a| a == "--html");
     let (path, out_dir) = match &args[..] {
-        [flag, path] if flag == "--signatures" || flag == "--html" => (path, None),
+        [flag, path] if flag == "--html" => (path, None),
         [flag, path, o, dir] | [flag, o, dir, path]
             if flag == "--html" && o == "-o" && path != "-o" =>
         {
@@ -537,36 +559,19 @@ fn doc_cmd(args: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
         _ => {
-            eprintln!("aye: `doc` needs `--signatures` or `--html` and one path\n{USAGE}");
+            eprintln!("aye: `doc` needs `--signatures` or `--html` and a path\n{USAGE}");
             return ExitCode::from(2);
         }
     };
     let is_std = path == "std" || path.starts_with("std.");
-    let doc_cmd_text = if html {
-        "doc --html"
-    } else {
-        "doc --signatures"
-    };
-    if let Some(e) = missing_path(doc_cmd_text, path).filter(|_| !is_std) {
+    if let Some(e) = missing_path("doc --html", path).filter(|_| !is_std) {
         eprintln!("{e}");
         return ExitCode::FAILURE;
     }
-    if html {
-        let dir = std::path::Path::new(out_dir.map_or("doc", |d| d.as_str()));
-        return match doc::html(path, dir) {
-            Ok(n) => {
-                println!("wrote {} ({n} modules)", dir.display());
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    match doc::signatures(path) {
-        Ok(text) => {
-            print!("{text}");
+    let dir = std::path::Path::new(out_dir.map_or("doc", |d| d.as_str()));
+    match doc::html(path, dir) {
+        Ok(n) => {
+            println!("wrote {} ({n} modules)", dir.display());
             ExitCode::SUCCESS
         }
         Err(e) => {

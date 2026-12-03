@@ -34,8 +34,8 @@ import std.thread
 import std.thread.Thread
 import std.time
 
-/// Why `parse` gave no request. `Incomplete` is not a fault: the buffer
-/// holds only the start of a request, so read more bytes and parse again.
+/// Why `parse` gave no request; on `Incomplete` read more bytes and parse again, else answer `errorStatus`.
+/// `Incomplete` is not a fault: the buffer holds only the start of a request.
 /// The size tags are `RequestLineTooLong` (414), `HeadersTooLarge` (431)
 /// and `BodyTooLarge` (413); `BadRequest` (400) and `UnsupportedVersion`
 /// (505) are malformed input.
@@ -71,8 +71,8 @@ pub struct Header {
     value: []u8
 }
 
-/// A parsed request. `method`, `target` and the headers point into the
-/// buffer given to `parse`, which must outlive the request; a chunked body
+/// A parsed request: it points into the buffer given to `parse`, which must outlive it; call `deinit`.
+/// `method`, `target` and the headers point into that buffer; a chunked body
 /// is a copy owned by the request. Call `deinit` when done.
 pub struct Request {
     method: []u8
@@ -261,9 +261,9 @@ pub fn cookieValue(header: []u8, name: []u8) ?[]u8 {
     return null
 }
 
-/// A response: the one a server handler fills for `writeResponse` (do not
-/// put Content-Length or Transfer-Encoding in `headers`: the writer sets
-/// the length itself), and the one a client call returns.
+/// A response, filled by a handler or returned by a client; no Content-Length or Transfer-Encoding in `headers`.
+/// The one a server handler fills for `writeResponse` (the writer sets the
+/// length itself), and the one a client call returns.
 pub struct Response {
     status: u16
     headers: []Header
@@ -317,7 +317,8 @@ pub fn errorStatus(e: ParseError) u16 {
     }
 }
 
-/// Parses one HTTP/1.1 request from the start of `buf`: the request line,
+/// Parses one request from the start of `buf`: it and the bytes used, or `Incomplete` for a part of one.
+/// It reads the request line,
 /// the headers, then the body by Content-Length or `Transfer-Encoding:
 /// chunked`. Returns the request and the bytes used; `Incomplete` when
 /// `buf` holds only part of a request. A limit is checked as soon as it is
@@ -611,7 +612,8 @@ pub fn reason(status: u16) []u8 {
     }
 }
 
-/// A `Date` header for `at`, as IMF-fixdate (`Date: Sat, 10 Oct 2026
+/// A `Date` header for `at` (Unix milliseconds, as `time.now()`), in new memory from `alloc`.
+/// As IMF-fixdate (`Date: Sat, 10 Oct 2026
 /// 07:20:00 GMT`), its value in new memory from `alloc` (free it with
 /// `alloc.free`). `dateHeader(alloc, time.now())` stamps a response; the
 /// server does not add one itself.
@@ -650,8 +652,8 @@ fn withConnection(alloc: Allocator, res: Response, value: []u8) AllocError!Respo
     return Response { status: res.status, headers: hs, body: res.body }
 }
 
-/// Listens on `host:port` (port 0 lets the system pick one) for a
-/// context of type `T`; `ctx` must stay valid until `run` has returned.
+/// Listens on `host:port` (port 0 lets the system pick one); `ctx` must stay valid until `run` has returned.
+/// `T` is the type of the context `ctx` that every call of `handler` gets.
 pub fn listen(comptime T: type, host: []u8, port: u16, ctx: *mut T, handler: fn(*mut T, *Request, *mut Response, Allocator)) ListenError!Server {
     let l = try net.listenShared(host, port)
     var lo: []u8 = "127.0.0.1"
@@ -688,6 +690,7 @@ fn defaultWorkers() u32 {
     return n
 }
 
+/// An HTTP/1.1 server: `listen`, `run` on a thread, `stop`; handlers run at once, allocate from an arena, never free.
 /// Serves HTTP/1.1 on a TCP port with a fixed number of threads (`workers`),
 /// each accepting connections and serving the ones it holds, with keep-alive
 /// and pipelining. Every handler gets the context pointer given to `listen`
@@ -743,8 +746,8 @@ pub struct Server {
     handler: fn([*]u8, *Request, *mut Response, Allocator)
     /// The size limits for parsing requests; `defaultLimits()` to begin with.
     limits: Limits
-    /// How long an open connection may wait for its next request, in
-    /// milliseconds (5000 to begin with); `stop` takes at most this long to
+    /// Milliseconds an open connection may wait for its next request (5000 to begin with).
+    /// `stop` takes at most this long to
     /// finish the connections that are open.
     idleMs: u32
     /// How many threads `run` serves on (at most 64): the number of CPUs,
@@ -1452,8 +1455,9 @@ var lastErrLock = Mutex.init()
 var lastErrBuf = [320]u8{0, ..}
 var lastErrLen: usize = 0
 
-/// What libcurl said about the most recent `https://` connect of this
-/// program that failed (any thread): "https connect to <host:port> failed
+/// The libcurl text of the last failed `https://` connect, a copy in `alloc` ("" if none); for logs.
+/// That is the most recent one of this program
+/// (any thread): "https connect to <host:port> failed
 /// (libcurl <code>): <text>", a copy in `alloc`; "" when none failed. The
 /// error tag (`TlsFailed`, `ConnectFailed`, ...) is what to act on; this
 /// text is for a log line or a bug report.
@@ -1655,6 +1659,7 @@ pub fn parseUrl(url: []u8) ClientError!Url {
     return Url { https: https, host: host, port: port, authority: authority, target: target }
 }
 
+/// Sends a request and returns the response in `alloc` (use an `Arena`); a 3xx or 4xx is a response, not an error.
 /// `requestWith` with the default `ClientOptions`: sends `method` to `url`
 /// with the extra `headers` and the `body`, and returns the response. The
 /// response (its headers and body) is allocated from `alloc`, which should

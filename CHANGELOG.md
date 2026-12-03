@@ -18,6 +18,12 @@ may still change between minor versions.
   code, and the new `std.coverage` reads them (`counters`, `setCount`,
   `reset`), for fuzzers that keep the inputs which reach new code. Without
   the flag nothing changes and `std.coverage` sees no counters.
+- `aye doc --signatures` takes several paths in one call (`aye doc
+  --signatures std.http std.json`) and prints each in the order given. It
+  now prints the first line of each `///` comment; `--full` prints the
+  whole comments as before. The first lines of the `std.http` and
+  `std.json` items whose later lines said who frees, what an error means
+  or an argument's unit now say it.
 
 ### Standard library
 
