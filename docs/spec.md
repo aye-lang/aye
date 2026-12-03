@@ -1046,6 +1046,27 @@ pub fn main() {
 }
 ```
 
+`if c { a } else if d { b } else { e }` is a value too, with the rules
+of a value-`match`: each branch is one expression, or `return [value]`,
+`break` or `continue`, and the branches have one type (the expected type,
+else that of the first typed branch). A final `else` is required (E0126).
+Statements, a `let` or an assignment in a branch are E0127: write the `if`
+as a statement and assign in it. Every branch leaving is E0124. The value
+form has no capture (E0128): use `orelse` or `catch`. Only the chosen
+branch runs. An `if` that starts a statement is a statement, as before.
+
+```aye
+fn grade(n: i64) []u8 {
+    return if n >= 90 { "a" } else if n >= 70 { "b" } else { "c" }
+}
+
+pub fn main() {
+    let n: i64 = 75
+    let step = if n > 50 { 10 } else { 1 }
+    @println(grade(n + step))
+}
+```
+
 `Name {` in an `if`, `while`, `for` or `match` header starts the body (as
 in Go): put a struct literal there in parentheses.
 
@@ -2536,8 +2557,8 @@ end. The edits of one diagnostic are applied together.
   `switch`, no matching on strings, no `..` (exclusive) range patterns.
 - `&`, `|` and `^` bind tighter than `==` (unlike C) and cannot be mixed
   without parentheses; a shift amount has the type of the shifted value.
-- `if` is a statement, not an expression: `let x = if c { 1 } else { 2 }`
-  is an error. Declare `var x = 2` and assign in the `if`.
+- `let x = if c { 1 } else { 2 }` works (`else` required), but a branch
+  holds one expression: no statements before it, unlike Rust.
 - A function with a return type needs a `return` at the end of every path;
   a `while true { }` loop does not count, so add a final `return` after it.
 - Enum values are always qualified: `Color.Red`, never `.Red` (patterns use

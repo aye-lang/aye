@@ -56,9 +56,9 @@ Decided the same day:
 
 | Phase | Outcome | State |
 |---|---|---|
-| P1 | `if` is an expression | S1 done; S2–S4 open |
-| P2 | the eval measures changes to existing code, and names the errors agents meet | S1–S5 done; S6–S8 open |
-| P3 | K2 for the server domain: Aye against Go, Rust and Zig | cards when P2 is merged |
+| P1 | `if` is an expression | done 2026-12-03 (#35, 889a6b7) |
+| P2 | the eval measures changes to existing code, and names the errors agents meet | S1–S6 done; S7, S8 open |
+| P3 | K2 for the server domain: Aye against Go, Rust and Zig | cards below; starts when P2 is merged |
 | P4 | K4: transitive dependencies | backlog |
 | P5 | media slice (image code moves out of dweller into a kit package) | backlog |
 | P6 | backprop slice (tensors, reverse-mode autodiff, CPU) | backlog |
@@ -87,6 +87,12 @@ operators only on `simd`) judged on the code P5 and P6 write, not before.
 - 2026-12-03, P1.S1: in the cloud VM `tests/cases/net_connect_timeout`
   fails (the sandbox refuses 10.255.255.1 at once). It is not a
   regression; CI is the gate for it.
+
+- 2026-12-03, P1.S2: the core that `aye spec` prints is at 28,097 of
+  28,200 bytes. The rule of the `if` expression went into the `match`
+  split section; the core only got the pitfall line. A new core rule
+  needs room first (backlog: move a long paragraph of section 6 or 7 to
+  a split section).
 
 ## Cloud rules
 
@@ -218,3 +224,108 @@ aye-lang/aye on Ubuntu 24.04).
 
 #### P2.S8: merge `eval-edit-tasks`
 - where: the main session (PR, CI, squash merge), after P2.S7.
+
+## Cards: P3 (K2, server domain)
+
+The task is `tests/eval/rest_json` (a JSON REST service kept in memory):
+its `check.sh` drives the server with `curl`, so only the build line
+depends on the language. The same model writes all four (`--model`
+default). Go and Rust may use packages, because that is how they are
+written; the table counts them. The Aye agent reads `aye spec`, the
+others know their language from training: that cost shows in the tokens
+column and is said beside the table. All four cards run on one branch,
+`compare-server`, made in P3.S1 from `origin/main` once P2.S8 is merged.
+
+#### P3.S1: the eval runs a task in another language (Go first)
+- goal: `scripts/eval.py --lang go --tasks rest_json` runs a fresh agent
+  that writes the service in Go, and judges it with the same cases.
+- serves: K2
+- checkout: `git switch --create compare-server --no-track origin/main`
+- files: `scripts/eval.py`, `tests/eval/rest_json/` (`check.sh`, a
+  language-neutral `prompt.any.md`, `solution.go/`), `tests/eval/build.sh` (new)
+- do:
+  - `tests/eval/build.sh <lang> <dir> <out>` builds a work directory into
+    one executable: `aye` (`aye build main.aye`), `go` (`go build`),
+    `rust` (`cargo build --release`), `zig` (`zig build-exe`, ReleaseSafe).
+    `rest_json/check.sh <dir> [lang]` uses it (default `aye`, so today's
+    calls keep working) and is otherwise unchanged.
+  - `prompt.any.md`: the text of `prompt.md` without what is Aye-only
+    (the file name, `std.http`, `aye doc`); the footer of the language
+    names the file or project layout and the commands.
+  - `--lang` (default `aye`; any other value only for tasks that have
+    `prompt.any.md`): the system prompt says to write the program in that
+    language; Bash is limited to that toolchain's command (`go`, `cargo`,
+    `zig`), one command per call as today; the results table gets a
+    `Lang` column (old rows: `aye`).
+  - `tests/eval/rest_json/solution.go/`: a reference in idiomatic Go
+    (`net/http`, `encoding/json`), so the self-test proves the Go path.
+  - `--self-test` checks every `solution.<lang>/` that exists.
+- verify: `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye`
+  → exit 0 with a line for `rest_json` in `go`; one real run,
+  `python3 scripts/eval.py --lang go --runs 1 --tasks rest_json --timeout 480 --keep --aye $PWD/target/release/aye`,
+  ends with a result row (pass or a real failure, not a harness error);
+  then `git checkout -- docs/aye-eval.md`.
+- push: `compare-server`
+
+#### P3.S2: Rust and Zig references, and their toolchains
+- goal: the self-test proves the Rust and Zig paths.
+- serves: K2
+- depends on: P3.S1
+- checkout: `git switch compare-server`
+- files: `tests/eval/rest_json/solution.rust/`, `tests/eval/rest_json/solution.zig/`,
+  `scripts/setup-ubuntu.sh` (Zig: the latest stable release from
+  ziglang.org, pinned by version and checksum, as the wasi-sdk is),
+  `tests/eval/build.sh` if a build line needs a fix
+- do: a reference service in each language, written the way its users
+  write one (Rust: the crates a Rust programmer would pick, pinned in
+  `Cargo.lock`; Zig: the standard library only). Record the versions
+  (`rustc --version`, `zig version`) in the commit body.
+- verify: `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye`
+  → exit 0 with lines for `rest_json` in `go`, `rust` and `zig`.
+- push: `compare-server`
+
+#### P3.S3: one script measures a built service
+- goal: one command gives requests per second, peak memory, binary size
+  and build time for a `rest_json` service in any of the four languages.
+- serves: K2
+- depends on: P3.S2
+- checkout: `git switch compare-server`
+- files: `scripts/bench/compare.sh` (new), `docs/aye-compare.md` (new: method only)
+- do: `scripts/bench/compare.sh <lang> <dir>` builds with
+  `tests/eval/build.sh` (optimized: `aye build --mode fast`, Go default,
+  `cargo --release`, Zig ReleaseFast; say which in the output), times a
+  clean build, starts the server, loads 1,000 items with POST, then runs
+  `wrk` for 15 s on `GET /items/500` and 15 s on `GET /items` (read
+  `scripts/bench/` and `docs/aye-bench.md` for the wrk settings used
+  before), three times, and prints one line of JSON: median requests per
+  second of both, peak RSS of the server (from `/proc/<pid>/status`
+  `VmHWM`), stripped binary size, build seconds, and the number of
+  third-party packages. `docs/aye-compare.md` gets the method and its
+  caveats (one VM, client on the same cores, an in-memory service).
+- verify: the script run on each of the four reference solutions prints
+  its JSON line with every field set; the four lines go into the commit body.
+- push: `compare-server`
+
+#### P3.S4: four languages, three runs each, measured
+- goal: `docs/aye-compare.md` has the table of K2 for the server domain.
+- serves: K2
+- depends on: P3.S3
+- checkout: `git switch compare-server`
+- files: `docs/aye-compare.md`, `docs/aye-eval.md`
+- do: one command per language, each inside 10 minutes:
+  `python3 scripts/eval.py --lang <lang> --runs 3 --jobs 3 --timeout 480 --keep --tasks rest_json --aye $PWD/target/release/aye`
+  for `aye`, `go`, `rust`, `zig` (12 runs; no reruns for a better
+  result). Run `scripts/bench/compare.sh` on every work directory that
+  passed. Write the table (per language: passes of 3, median turns,
+  tokens, cost and wall time of the agent; then median requests per
+  second, peak RSS, binary size, build seconds, third-party packages of
+  the passing solutions) and, under it, what the data shows and what it
+  does not: where Aye is ahead, where it is behind, each with the
+  number. No claim without a number from the table; 3 runs is a small
+  sample and the text says so.
+- verify: the table has a row per language with every cell filled or
+  `n/a (0 passes)`; `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye` → exit 0.
+- push: `compare-server`
+
+#### P3.S5: merge `compare-server`
+- where: the main session (PR, CI, squash merge), after P3.S4.

@@ -1933,6 +1933,30 @@ impl Parser {
                 self.leave_nested(saved);
                 ExprKind::Match { scrutinee, arms }
             }
+            Tok::Kw(Kw::If) => {
+                self.bump();
+                let mut branches = Vec::new();
+                loop {
+                    let cond = self.cond_header()?;
+                    self.no_value_capture()?;
+                    branches.push((cond, self.branch()?));
+                    if !self.eat(&Tok::Kw(Kw::Else)) {
+                        return Err(Error::new(
+                            E0126,
+                            span,
+                            "an `if` used as a value needs an `else`: `if c { a } else { b }`",
+                        ));
+                    }
+                    if !self.eat(&Tok::Kw(Kw::If)) {
+                        break;
+                    }
+                }
+                self.no_value_capture()?;
+                ExprKind::If {
+                    branches,
+                    els: Box::new(self.branch()?),
+                }
+            }
             Tok::Kw(Kw::Struct) => {
                 self.bump();
                 ExprKind::StructType(self.struct_body(String::new(), span, false, false)?)
@@ -1949,6 +1973,48 @@ impl Parser {
             span,
             end: self.prev_end(),
         })
+    }
+
+    /// A `|` after the condition or the `else` of an `if` used as a value.
+    fn no_value_capture(&self) -> Result<()> {
+        if !self.at(&Tok::Pipe) {
+            return Ok(());
+        }
+        Err(Error::new(
+            E0128,
+            self.span(),
+            "an `if` used as a value cannot capture: use `orelse` for an optional or `catch` for an error union, or write the `if` as a statement",
+        ))
+    }
+
+    /// A branch of an `if` used as a value: in braces, one expression, or
+    /// `return [value]`, `break` or `continue` (a block of that statement).
+    fn branch(&mut self) -> Result<ArmBody> {
+        self.expect(&Tok::LBrace)?;
+        let saved = self.enter_nested();
+        self.skip_semis();
+        let not_single = |p: &Self| {
+            Error::new(
+                E0127,
+                p.span(),
+                "a branch of an `if` used as a value is one expression, or `return [value]`, `break` or `continue`: to run statements, write the `if` as a statement and assign in it",
+            )
+        };
+        let body = match self.peek() {
+            Tok::RBrace
+            | Tok::Kw(Kw::Let | Kw::Var | Kw::While | Kw::For | Kw::Defer | Kw::Errdefer) => {
+                return Err(not_single(self));
+            }
+            Tok::Kw(Kw::Return | Kw::Break | Kw::Continue) => self.fallback()?,
+            _ => ArmBody::Expr(self.expr()?),
+        };
+        self.skip_semis();
+        if !self.at(&Tok::RBrace) {
+            return Err(not_single(self));
+        }
+        self.bump();
+        self.leave_nested(saved);
+        Ok(body)
     }
 
     /// `{a, b, c}` of an array literal, or `{value, ..}` of a repeat

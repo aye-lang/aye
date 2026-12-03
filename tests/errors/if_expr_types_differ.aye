@@ -1,0 +1,6 @@
+pub fn main() {
+    let c = true
+    let n: i64 = 5
+    let x = if c { n } else { true }
+    @println(x)
+}

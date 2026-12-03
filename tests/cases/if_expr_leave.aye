@@ -1,0 +1,28 @@
+// A branch may be `return [value]`, `break` or `continue`: it leaves, has
+// no value, and takes the type of the other branch.
+
+error Bad { Negative }
+
+fn check(v: i64) Bad!i64 {
+    let n = if v >= 0 { v } else { return Bad.Negative }
+    return n * 10
+}
+
+fn sumOdd(limit: i64) i64 {
+    var total: i64 = 0
+    for i in 0..limit {
+        let n = if i % 2 == 1 { i } else { continue }
+        if n > 7 {
+            let stop = if n > 100 { n } else { break }
+            total += stop
+        }
+        total += n
+    }
+    return total
+}
+
+pub fn main() {
+    @println(check(4) catch -1)
+    @println(check(-4) catch -1)
+    @println(sumOdd(20))
+}
