@@ -1,0 +1,147 @@
+// conf: settings read from INI-style text.
+//
+//     # a comment
+//     name = demo
+//     [server]
+//     host = example.org
+//     motd = "hello\tworld"
+//
+// Section and key names are case-insensitive and kept in lowercase. A key
+// before the first `[section]` line is in the section "". A key given
+// twice in one section keeps its last value, at the place of its first.
+
+import std
+import std.list.List
+import std.mem.AllocError
+import std.mem.Allocator
+
+pub error SyntaxError { BadLine, BadQuote }
+pub error ParseError = SyntaxError || AllocError
+
+/// One setting. The three slices belong to the `Config` that holds it.
+pub struct Entry {
+    section: []u8
+    key: []u8
+    value: []u8
+}
+
+/// Settings in the order they were first set. Each entry owns copies of
+/// its section, key and value, allocated with `alloc`.
+pub struct Config {
+    alloc: Allocator
+    entries: List(Entry)
+
+    /// An empty config whose memory will come from `alloc`.
+    pub fn init(alloc: Allocator) Config {
+        return Config { alloc: alloc, entries: List(Entry).init(alloc) }
+    }
+
+    /// Free every entry and the list.
+    pub fn deinit(self: *mut Self) {
+        for e in self.entries.items() {
+            self.alloc.free(e.section)
+            self.alloc.free(e.key)
+            self.alloc.free(e.value)
+        }
+        self.entries.deinit()
+    }
+
+    /// The number of entries.
+    pub fn len(self: *Self) usize {
+        return self.entries.len()
+    }
+
+    /// The entries, in order; valid until the next `set`.
+    pub fn items(self: *Self) []Entry {
+        return self.entries.items()
+    }
+
+    /// The value of `key` in `section`, or null.
+    pub fn get(self: *Self, section: []u8, key: []u8) ?[]u8 {
+        let i = self.find(section, key) orelse return null
+        return self.entries.items()[i].value
+    }
+
+    /// Set `key` in `section` to a copy of `value`: in place when the key
+    /// is there, else as a new last entry. On error the config is as it
+    /// was.
+    pub fn set(self: *mut Self, section: []u8, key: []u8, value: []u8) AllocError!void {
+        let v = try copy(self.alloc, value)
+        errdefer self.alloc.free(v)
+        if self.find(section, key) |i| {
+            let e = &mut self.entries.items()[i]
+            self.alloc.free(e.value)
+            e.value = v
+            return
+        }
+        let s = try lowerCopy(self.alloc, section)
+        errdefer self.alloc.free(s)
+        let k = try lowerCopy(self.alloc, key)
+        errdefer self.alloc.free(k)
+        try self.entries.append(Entry { section: s, key: k, value: v })
+    }
+
+    /// A new config, with memory from `alloc`, holding copies of every
+    /// entry of `self` and then of `over`: where both have a key, the
+    /// value from `over` wins, at the place of the entry in `self`. On
+    /// error everything it allocated is freed.
+    pub fn overlay(self: *Self, alloc: Allocator, over: *Config) AllocError!Config {
+        var out = Config.init(alloc)
+        for e in self.entries.items() {
+            try out.set(e.section, e.key, e.value)
+        }
+        for e in over.entries.items() {
+            try out.set(e.section, e.key, e.value)
+        }
+        return out
+    }
+
+    fn find(self: *Self, section: []u8, key: []u8) ?usize {
+        for i, e in self.entries.items() {
+            if std.text.eqlIgnoreCase(e.section, section) && std.text.eqlIgnoreCase(e.key, key) {
+                return i
+            }
+        }
+        return null
+    }
+}
+
+/// Parse `text`. On a `SyntaxError`, `line` is the number (from 1) of the
+/// line that is wrong.
+pub fn parse(alloc: Allocator, text: []u8, line: *mut usize) ParseError!Config {
+    var cfg = Config.init(alloc)
+    errdefer cfg.deinit()
+    var section: []u8 = ""
+    var it = std.text.split(text, "\n")
+    line.* = 0
+    while it.next() |raw| {
+        line.* += 1
+        match classify(raw) {
+            .Blank => {}
+            .Section { name } => {
+                section = name
+            }
+            .Pair { key, value } => {
+                let v = try unquote(alloc, value)
+                defer alloc.free(v)
+                try cfg.set(section, key, v)
+            }
+            .Bad => {
+                return SyntaxError.BadLine
+            }
+        }
+    }
+    return cfg
+}
+
+fn copy(alloc: Allocator, s: []u8) AllocError![]mut u8 {
+    let out = try alloc.alloc(0 as u8, s.len)
+    std.mem.copy(out, s)
+    return out
+}
+
+fn lowerCopy(alloc: Allocator, s: []u8) AllocError![]mut u8 {
+    let out = try copy(alloc, s)
+    std.text.toLower(out)
+    return out
+}

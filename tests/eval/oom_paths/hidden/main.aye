@@ -9,7 +9,7 @@ import std.text.Builder
 import conf
 import conf.Config
 
-let MAX_LIVE = 4096
+let MAX_LIVE: usize = 4096
 let NEVER: usize = 1000000000
 
 /// An allocator over `backing` that fails allocation number `fail_at`
