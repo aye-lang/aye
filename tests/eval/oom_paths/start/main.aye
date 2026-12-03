@@ -1,0 +1,87 @@
+// confget: print the settings of a config file.
+//
+//     confget <file>                   every setting, one `section.key = value` per line
+//     confget <file> <section>.<key>   the value of one setting
+//
+// Exit status: 0, 1 when the setting is not there, 2 on a bad file.
+
+import std
+import std.mem.Allocator
+import conf
+import conf.Config
+
+fn run(alloc: Allocator) i32 {
+    let args = std.os.args(alloc) catch |e| {
+        std.log.err("out of memory")
+        return 2
+    }
+    defer alloc.free(args)
+    if args.len != 2 && args.len != 3 {
+        std.log.line("usage: confget <file> [<section>.<key>]")
+        return 2
+    }
+    let path = args[1]
+    let text = std.fs.readFile(alloc, path) catch |e| {
+        std.log.err("{}: {}", path, e)
+        return 2
+    }
+    defer alloc.free(text)
+    var line: usize = 0
+    var cfg = conf.parse(alloc, text, &mut line) catch |e| {
+        if e == conf.SyntaxError.BadLine || e == conf.SyntaxError.BadQuote {
+            std.log.err("{}:{}: {}", path, line, e)
+        } else {
+            std.log.err("{}: {}", path, e)
+        }
+        return 2
+    }
+    defer cfg.deinit()
+    if args.len == 3 {
+        return printOne(&cfg, args[2])
+    }
+    for e in cfg.items() {
+        printEntry(e.section, e.key, e.value)
+    }
+    return 0
+}
+
+/// Print the value of `name`, `<section>.<key>` (or just `<key>` for the
+/// section ""). Section names may contain dots, so the key is after the
+/// last one.
+fn printOne(cfg: *Config, name: []u8) i32 {
+    var dot: ?usize = null
+    for i, c in name {
+        if c == '.' {
+            dot = i
+        }
+    }
+    var section: []u8 = ""
+    var key = name
+    if dot |d| {
+        section = name[..d]
+        key = name[d + 1..]
+    }
+    if cfg.get(section, key) |v| {
+        @println(v)
+        return 0
+    }
+    std.log.err("{}: not set", name)
+    return 1
+}
+
+fn printEntry(section: []u8, key: []u8, value: []u8) {
+    if section.len > 0 {
+        @print(section)
+        @print(".")
+    }
+    @print(key)
+    @print(" = ")
+    @println(value)
+}
+
+pub fn main() {
+    var gpa = std.heap.General.init()
+    let status = run(gpa.allocator())
+    gpa.deinit()
+    std.os.exit(status)
+}

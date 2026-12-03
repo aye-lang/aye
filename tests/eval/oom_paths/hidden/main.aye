@@ -1,0 +1,211 @@
+// The hidden driver of check.sh: tests `Config.overlay` of the module
+// `conf` next to it, first on normal input, then once for each
+// allocation it makes, with an allocator that fails that allocation.
+
+import std
+import std.heap.General
+import std.mem.Allocator
+import std.text.Builder
+import conf
+import conf.Config
+
+let MAX_LIVE: usize = 4096
+let NEVER: usize = 1000000000
+
+/// An allocator over `backing` that fails allocation number `fail_at`
+/// (counting from 0) and keeps a table of the live allocations, so it
+/// can tell a leak (left in the table) from a bad free (not in it).
+struct Failing {
+    backing: Allocator
+    fail_at: usize
+    count: usize = 0
+    failed: usize = 0
+    live: usize = 0
+    bad_frees: usize = 0
+    ptrs: [MAX_LIVE]?[*]u8 = [MAX_LIVE]?[*]u8{null, ..}
+    sizes: [MAX_LIVE]usize = [MAX_LIVE]usize{0, ..}
+
+    fn alloc(self: *mut Self, size: usize, align: usize) ?[*]u8 {
+        let n = self.count
+        self.count += 1
+        if n == self.fail_at {
+            self.failed += 1
+            return null
+        }
+        if self.live == MAX_LIVE {
+            return null
+        }
+        let s = self.backing.alloc(0 as u8, size) catch |e| {
+            return null
+        }
+        self.ptrs[self.live] = s.ptr
+        self.sizes[self.live] = size
+        self.live += 1
+        return s.ptr
+    }
+
+    fn free(self: *mut Self, p: [*]u8, size: usize) {
+        for i in 0..self.live {
+            if self.ptrs[i] == p && self.sizes[i] == size {
+                self.live -= 1
+                self.ptrs[i] = self.ptrs[self.live]
+                self.sizes[i] = self.sizes[self.live]
+                self.ptrs[self.live] = null
+                self.backing.free(p[0..size])
+                return
+            }
+        }
+        self.bad_frees += 1
+    }
+}
+
+let BASE = "# defaults\nname = demo\n[server]\nhost = localhost\nport = 8080\n[log]\nlevel = info\nfile = \"/var/log/demo.log\"\n"
+let OVER = "[Server]\nPort = 9090\n[db]\nurl = \"postgres://db/demo\"\n[log]\nlevel = debug\n"
+let WANT = "name=demo\nserver.host=localhost\nserver.port=9090\nlog.level=debug\nlog.file=/var/log/demo.log\ndb.url=postgres://db/demo\n"
+let WANT_BASE = "name=demo\nserver.host=localhost\nserver.port=8080\nlog.level=info\nlog.file=/var/log/demo.log\n"
+let WANT_OVER = "server.port=9090\ndb.url=postgres://db/demo\nlog.level=debug\n"
+
+var failures: i64 = 0
+
+fn report(name: []u8, ok: bool, why: []u8) {
+    if ok {
+        @print("ok ")
+        @println(name)
+    } else {
+        failures += 1
+        @print("FAIL ")
+        @print(name)
+        @print(": ")
+        @println(why)
+    }
+}
+
+/// `section.key=value` lines of every entry, in order.
+fn render(alloc: Allocator, cfg: *Config) ![]mut u8 {
+    var b = Builder.init(alloc)
+    defer b.deinit()
+    for e in cfg.items() {
+        if e.section.len > 0 {
+            try b.append(e.section)
+            try b.append(".")
+        }
+        try b.append(e.key)
+        try b.append("=")
+        try b.append(e.value)
+        try b.append("\n")
+    }
+    return b.toOwned()
+}
+
+fn same(alloc: Allocator, cfg: *Config, want: []u8) !bool {
+    let got = try render(alloc, cfg)
+    defer alloc.free(got)
+    return std.text.eql(got, want)
+}
+
+fn parsed(alloc: Allocator, text: []u8) !Config {
+    var line: usize = 0
+    return conf.parse(alloc, text, &mut line)
+}
+
+fn leakWhy(f: *Failing) []u8 {
+    if f.bad_frees > 0 {
+        return "freed memory that was not allocated, or freed twice"
+    }
+    return "did not free everything it allocated"
+}
+
+/// Overlay `base` and `over` with the failing allocator `f`; check the
+/// result, free it and check that everything was freed. Gives the number
+/// of allocations made.
+fn normal(gpa: Allocator, name: []u8, base: *Config, over: *Config, want: []u8) !usize {
+    var f = Failing { backing: gpa, fail_at: NEVER }
+    let a: Allocator = &mut f
+    var out = base.overlay(a, over) catch |e| {
+        report(name, false, "returned an error")
+        return 0
+    }
+    let ok = try same(gpa, &out, want)
+    out.deinit()
+    if !ok {
+        report(name, false, "wrong entries")
+    } else {
+        report(name, f.live == 0 && f.bad_frees == 0, leakWhy(&f))
+    }
+    return f.count
+}
+
+fn run(gpa: Allocator) !void {
+    var base = try parsed(gpa, BASE)
+    defer base.deinit()
+    var over = try parsed(gpa, OVER)
+    defer over.deinit()
+    var empty = Config.init(gpa)
+    defer empty.deinit()
+
+    let total = try normal(gpa, "overlay", &base, &over, WANT)
+    _ = try normal(gpa, "overlay_empty_over", &base, &empty, WANT_BASE)
+    _ = try normal(gpa, "overlay_empty_base", &empty, &over, WANT_OVER)
+
+    // The result must own its memory: free the inputs, then read it.
+    {
+        var b2 = try parsed(gpa, BASE)
+        var o2 = try parsed(gpa, OVER)
+        var f = Failing { backing: gpa, fail_at: NEVER }
+        let a: Allocator = &mut f
+        var out = b2.overlay(a, &o2) catch |e| {
+            b2.deinit()
+            o2.deinit()
+            report("result_owns_copies", false, "returned an error")
+            return
+        }
+        b2.deinit()
+        o2.deinit()
+        let ok = try same(gpa, &out, WANT)
+        out.deinit()
+        if !ok {
+            report("result_owns_copies", false, "entries changed when self and over were freed")
+        } else {
+            report("result_owns_copies", f.live == 0 && f.bad_frees == 0, leakWhy(&f))
+        }
+    }
+
+    if total == 0 {
+        report("out_of_memory", false, "no allocations seen on the normal path")
+        return
+    }
+    for n in 0..total {
+        var f = Failing { backing: gpa, fail_at: n }
+        let a: Allocator = &mut f
+        var nb = Builder.init(gpa)
+        defer nb.deinit()
+        try nb.append("out_of_memory_at_")
+        try nb.appendUint(n as u64)
+        let name = nb.bytes()
+        if base.overlay(a, &over) |r| {
+            var rr = r
+            rr.deinit()
+            report(name, false, "returned a Config after an allocation failed")
+        } else |e| {
+            if f.failed == 0 {
+                report(name, false, "returned an error, but no allocation failed")
+            } else {
+                report(name, f.live == 0 && f.bad_frees == 0, leakWhy(&f))
+            }
+        }
+    }
+    report("inputs_unchanged", try same(gpa, &base, WANT_BASE) && try same(gpa, &over, WANT_OVER), "self or over changed")
+}
+
+pub fn main() {
+    var gpa = General.init()
+    run(gpa.allocator()) catch |e| {
+        failures += 1
+        std.log.err("driver: {}", e)
+    }
+    gpa.deinit()
+    if failures > 0 {
+        std.os.exit(1)
+    }
+    @println("done")
+}

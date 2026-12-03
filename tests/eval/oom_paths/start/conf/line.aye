@@ -1,0 +1,96 @@
+// line.aye: one line of a config file, and the text of a value.
+
+import std
+import std.mem.Allocator
+import std.text.Builder
+
+enum Line {
+    Blank
+    Section { name: []u8 }
+    Pair { key: []u8, value: []u8 }
+    Bad
+}
+
+/// What one line (without its newline) holds. Blank lines and lines whose
+/// first non-blank character is `#` or `;` are `Blank`. The slices point
+/// into `text`, trimmed.
+fn classify(text: []u8) Line {
+    let s = std.text.trim(text)
+    if s.len == 0 || s[0] == '#' || s[0] == ';' {
+        return Line.Blank
+    }
+    if s[0] == '[' {
+        if s[s.len - 1] != ']' {
+            return Line.Bad
+        }
+        let name = std.text.trim(s[1..s.len - 1])
+        if !isName(name) {
+            return Line.Bad
+        }
+        return Line.Section { name: name }
+    }
+    let eq = std.mem.indexOf(s, '=') orelse return Line.Bad
+    let key = std.text.trim(s[..eq])
+    if !isName(key) {
+        return Line.Bad
+    }
+    return Line.Pair { key: key, value: std.text.trim(s[eq + 1..]) }
+}
+
+/// Is `s` a section or key name: one or more ASCII letters, digits, `_`,
+/// `-` or `.`?
+fn isName(s: []u8) bool {
+    if s.len == 0 {
+        return false
+    }
+    for c in s {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+        if !ok {
+            return false
+        }
+    }
+    return true
+}
+
+/// The value written as `raw`, in a new slice from `alloc`. A value in
+/// double quotes loses them and has its escapes `\"`, `\\`, `\n` and `\t`
+/// decoded; any other value is copied as it is.
+fn unquote(alloc: Allocator, raw: []u8) ParseError![]mut u8 {
+    var b = Builder.init(alloc)
+    defer b.deinit()
+    if raw.len < 2 || raw[0] != '"' || raw[raw.len - 1] != '"' {
+        if raw.len > 0 && raw[0] == '"' {
+            return SyntaxError.BadQuote
+        }
+        try b.append(raw)
+        return b.toOwned()
+    }
+    var i: usize = 1
+    while i < raw.len - 1 {
+        let c = raw[i]
+        if c == '"' {
+            return SyntaxError.BadQuote
+        }
+        if c != '\\' {
+            try b.appendByte(c)
+            i += 1
+            continue
+        }
+        if i + 1 >= raw.len - 1 {
+            return SyntaxError.BadQuote
+        }
+        let e = raw[i + 1]
+        if e == '"' || e == '\\' {
+            try b.appendByte(e)
+        } else if e == 'n' {
+            try b.appendByte('\n')
+        } else if e == 't' {
+            try b.appendByte('\t')
+        } else {
+            return SyntaxError.BadQuote
+        }
+        i += 2
+    }
+    return b.toOwned()
+}
