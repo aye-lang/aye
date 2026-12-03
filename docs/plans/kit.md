@@ -59,7 +59,7 @@ Decided the same day:
 | P1 | `if` is an expression | done 2026-12-03 (#35, 889a6b7) |
 | P2 | the eval measures changes to existing code, and names the errors agents meet | done 2026-12-03 (#37, 9d21481) |
 | P3 | K2 for the server domain: Aye against Go, Rust and Zig | done 2026-12-03 (#38 eb653b9 the first comparison; #43 fb37231 the other languages' agents may read their std; #42 842f6b8 the cost diagnosis; #44 76d4f50 the signatures change) |
-| P4 | K4: transitive dependencies | in design (P4.S1: `docs/decisions.md`, "Dependencies of dependencies (K4)"; cards below) |
+| P4 | K4: transitive dependencies | done on branch `transitive-deps`, pending its merge (P4.S10): P4.S1 the design (`docs/decisions.md`, "Dependencies of dependencies (K4)"), P4.S2 1e2eb46, P4.S3 94dc8f8, P4.S4 70c590b, P4.S5 a4576d5, P4.S6 984244a, P4.S7 e50fc4f, P4.S7b c131f00, P4.S8 1683a15, P4.S9 the documents |
 | P5 | media slice (image code moves out of dweller into a kit package) | backlog |
 | P6 | backprop slice (tensors, reverse-mode autodiff, CPU) | backlog |
 | P7 | K6: release | backlog |
@@ -73,7 +73,9 @@ operators only on `simd`) judged on the code P5 and P6 write, not before.
 
 Added 2026-12-03, after P3:
 
-- `aye doc --signatures` with an unknown module among known ones prints
+- Done in P4.S6 (checked in P4.S9: `aye doc --signatures std.fs std.io
+  std.json` prints `std.fs` and `std.json` and an error for `std.io`,
+  exit 1): `aye doc --signatures` with an unknown module among known ones prints
   the known ones and an error for the unknown one (P3.S9: an agent asked
   for `std.fs std.io std.env std.process std.string`, got only the error
   for `std.io`, and spent two more requests on what the known modules
@@ -84,7 +86,34 @@ Added 2026-12-03, after P3:
   second request). Needs room in the core first: 28,171 of 28,200 bytes.
 - From P4.S1: an Aye error when two packages export the same C symbol
   (`pub extern fn` with a body, exported under its bare name by
-  `extern_symbol` in `src/cgen.rs`; today clang's link fails).
+  `extern_symbol` in `src/cgen.rs`). P4.S7 found it is already E0096
+  from sema; what is left is the next entry.
+Added 2026-12-04, from P4 (the reasons are in the commits of P4.S4 to P4.S8):
+
+- E0096 "defined twice" names the first definition and both packages
+  (`web.json`, `cli.json`): today it names only the second, at a file in
+  the archive cache, so an agent cannot tell which copy clashes.
+- The shown name of a cimported module: `c`, `c2` say neither the
+  package nor the header (`c2.twopt` in a message), and its E0096 is
+  reported at a file of the cimport cache (`pt-<hash>.aye:9:15`), not at
+  an `@cimport` line the agent can open in its own tree.
+- One environment variable for both caches: archives use `AYE_CACHE`,
+  cimport uses `AYE_CACHE_DIR`; a test (or a user) that sets one writes
+  the other to `~/.cache/aye`.
+- `aye doc --html <key>`: `--html` still takes paths only, so the HTML
+  docs of a dependency need its cache path.
+- `aye doc --signatures <key>` lists a vendored package's directory as a
+  module of the outer one (`vend.vendor.inner`), as a directory path
+  lists it, though it is a package of its own.
+- `aye test` at the top of a tree compiles a shared package once per
+  root that reaches it (its tests run once, the compile is repeated), and
+  walks a cache directory placed inside the tree (`module_roots` skips
+  only dot-directories), so cached archives would become roots.
+- Whether `aye test` shows a package by its `name` or by its path from
+  the top when they differ (`json-0.3` against `json`): today the path;
+  point 13 does not say.
+- Archives are downloaded one after another (one `curl` each); a deep
+  graph on a cold cache pays the sum. Not measured.
 - Declined: an eval prompt example that lists a server's modules. It
   would tune the eval to one task (`rest_json`), and the other tasks would
   measure the example, not the language's own discovery.
@@ -161,6 +190,19 @@ Added 2026-12-03, after P3:
   rust-cache restores a hollow `.git` there (no HEAD, no config), so
   `git -C` acted on the aye repository around it (fixed in #41: every
   command gets `--git-dir` and `--work-tree`).
+
+- 2026-12-04, P4.S7b: `@cimport` of one header from files in two
+  directories never built when a prototype named a struct (two modules,
+  `c` and `c2`, E0096 for each such function), on `main` too, without
+  dependencies (checked again in P4.S9: 20 E0096 for `time.h`). Fixed by
+  one cimported module per generated binding, flags and pkg-config flags.
+- 2026-12-04, P4.S7 and P4.S8 needed no compiler change: two archives of
+  one library built side by side, a mixed type error named both copies,
+  and `aye test` of a tree ran each package once, against the code as it
+  was. The design held there.
+- 2026-12-04, CI: the `downstream` job was run on the branch with
+  `workflow_dispatch` after P4.S3 (94dc8f8) and after P4.S7b (c131f00); both
+  succeeded.
 
 ## Cloud rules
 
@@ -615,6 +657,18 @@ which CI runs at the merge.
     into the commit body as a proposed decision, and leave that test out.
 - verify: `cargo test --release --test deps two_copies` → exit 0
 - push: `transitive-deps`
+
+#### P4.S7b: one cimported module for one header
+- goal: every file and package that `@cimport`s the same header with the
+  same flags binds one module (one Aye type per C struct); the test that
+  P4.S7 left out passes.
+- serves: K4 (decision 2, the open question of P4.S7)
+- depends on: P4.S7
+- checkout: `git switch transitive-deps`
+- files: `src/module.rs` (`Loader::cimports`), `src/cimport/mod.rs`,
+  `tests/deps.rs`, `tests/deps/cimport/` (new)
+- verify: `cargo test --release --test deps cimport_` → exit 0
+- done: c131f00
 
 #### P4.S8: `aye test` of a tree of packages
 - goal: `aye test` on a directory that holds an app and the packages it
