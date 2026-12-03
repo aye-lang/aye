@@ -1,23 +1,41 @@
 # Aye AI-writability eval
 
-- Date: 2026-12-03; model: `sonnet` (`claude -p`). The aye rows are P3.S9 (commit `6ae485c`, P3.S8's short `aye doc --signatures`): `rest_json` 3 runs at most 30 turns, the other nine tasks 1 run each at most 50 turns, all with `--timeout 480`. The go, rust and zig `rest_json` rows are P3.S6 (commit `eb653b9`, standard library readable), 3 runs at most 30 turns. The aye rows these replace (3 runs per task: P3.S4 `rest_json`, P2.S7 and earlier for the rest) are in this file at commit `fb37231`; the Findings sections below describe those older runs. `docs/aye-agent-cost.md` (After P3.S8) compares the two.
-- aye: `/home/user/aye/target/release/aye`, from commit `6ae485c` of its checkout (`agent-cost-fix` with `main` fb37231 merged), built 2026-12-03 19:02.
+- Date: 2026-12-03; model: `sonnet` (`claude -p`); runs per task: 3. The `rest_json` rows (all four languages) ran at most 30 turns with `--timeout 480`: aye in P3.S9 (commit `6ae485c`, P3.S8's short `aye doc --signatures`), go, rust and zig in P3.S6 (commit `eb653b9`, standard library readable). The seeded tasks edit_web, edit_http, grow_iter and oom_paths are P2.S7 (commit `a8ecfc3`), at most 50 turns; cli_grep, file_lines, http_hello, json_total and word_freq are from 2026-10-11 (commit `0a3cca7`), at most 30 turns. The aye `rest_json` rows replace P3.S4's (in this file at commit `fb37231`); the Findings sections below describe earlier runs, not the P3.S9 rows. P3.S9 also ran the nine other aye tasks once each; those single runs are not in this table, `docs/aye-agent-cost.md` (After P3.S8) has them and compares them with the rows here.
+- aye: `/home/user/aye/target/release/aye`, from commit `6ae485c` of its checkout for the `rest_json` rows (`agent-cost-fix` with `main` fb37231 merged, built 2026-12-03 19:02) and `a8ecfc3` for the seeded tasks (built 2026-12-03 14:12); the 2026-10-11 rows used a local build from `0a3cca7` (built 2026-10-11 16:55).
 - Each run: a fresh agent in an empty short dir under `/tmp/aye-eval/`, tools Write, Edit, Read and `Bash(aye *)`; it learns Aye from `aye spec`, `aye check`, `aye explain`. The task's `tests/eval/<task>/check.sh` judges its `main.aye`. A task with `start/` asks for a change instead: the dir starts as a copy of `start/`, Grep and Glob are allowed too, `check.sh` judges the changed dir, the change is in `<task>-<run>.diff`.
 - Lang other than `aye` (`--lang go|rust|zig`, tasks with `prompt.any.md`): the agent gets the language-neutral prompt and `Bash(go *)`, `Bash(cargo *)` or `Bash(zig *)` instead of `aye`; `check.sh <dir> <lang>` builds it with `tests/eval/build.sh`; the check calls column counts `go build`/`vet`, `cargo build`/`check`/`clippy`, or `zig build-exe`/`ast-check`/`build`/`test`. Its toolchain's standard library source (`go env GOROOT`, `rustc --print sysroot` with rust-src, `zig env`'s `std_dir`) is added with `--add-dir`, readable by Read, Grep and Glob and denied to Edit and Write; `results.json` has each run's `std_reads`.
 - Error codes: the compiler error codes in the results of the agent's failed `aye` calls, with counts.
-- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, `--aye <binary>`); `--self-test` checks the tasks. Transcripts of the aye rows: `target/eval/20261203-190400/` (`rest_json`), `-190431/` (cli_grep, file_lines, http_hello), `-190505/` (json_total, word_freq, edit_web), `-190536/` (edit_http, grow_iter, oom_paths); of the go, rust and zig rows `target/eval/20261203-180632/`, `-180647/`, `-180723/` (not in git).
+- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, `--aye <binary>`); `--self-test` checks the tasks. Transcripts: aye `rest_json` `target/eval/20261203-190400/` (P3.S9); go, rust and zig `-180632/`, `-180647/`, `-180723/` (P3.S6); the seeded tasks `-141429/` (P2.S7); the 2026-10-11 rows `target/eval/20261011-165518/` (not in git).
 
 | Task | Lang | Run | Pass | Check calls | Turns | Input tokens | Output tokens | Cost (USD) | Wall (s) | Refused calls | std modules | Error codes | End |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| cli_grep | aye | 1 | yes | 1 | 11 | 162,217 | 1,593 | 0.11 | 22 | 0 | std.fs std.heap std.log std.mem std.os std.text |  | success |
-| file_lines | aye | 1 | yes | 1 | 12 | 211,008 | 2,652 | 0.12 | 29 | 1 | std.fs std.heap std.log std.mem std.os std.text |  | success |
-| http_hello | aye | 1 | yes | 2 | 7 | 100,300 | 1,341 | 0.10 | 20 | 0 | std.heap std.http std.mem std.os std.text |  | success |
-| json_total | aye | 1 | yes | 1 | 13 | 226,638 | 2,595 | 0.14 | 31 | 0 | std.fs std.heap std.json std.mem std.os std.text |  | success |
-| word_freq | aye | 1 | yes | 2 | 12 | 143,685 | 1,973 | 0.11 | 22 | 0 | std.fs std.heap std.map std.sort | E0081 | success |
-| edit_web | aye | 1 | yes | 1 | 15 | 221,615 | 2,994 | 0.17 | 28 | 0 | std.fs std.heap std.http std.mem std.net std.os std.text std.thread |  | success |
-| edit_http | aye | 1 | yes | 1 | 10 | 191,638 | 1,883 | 0.20 | 22 | 0 | std.heap std.http std.list std.mem std.net std.os std.sync std.text std.thread std.time |  | success |
-| grow_iter | aye | 1 | yes | 3 | 18 | 341,983 | 5,108 | 0.19 | 49 | 0 | std.fs std.heap std.list std.log std.mem std.os std.text | E0033 | success |
-| oom_paths | aye | 1 | yes | 1 | 5 | 53,802 | 1,075 | 0.08 | 15 | 0 | std.list std.mem std.text |  | success |
+| cli_grep | aye | 1 | yes | 2 | 12 | 145,811 | 1,516 | 0.11 | 33 | 0 | std.fs std.heap std.mem std.os std.text |  | success |
+| cli_grep | aye | 2 | yes | 2 | 11 | 144,975 | 1,574 | 0.11 | 32 | 0 | std.fs std.heap std.mem std.os std.text |  | success |
+| cli_grep | aye | 3 | yes | 1 | 11 | 125,060 | 1,524 | 0.11 | 30 | 0 | std.fs std.heap std.log std.mem std.os std.text |  | success |
+| file_lines | aye | 1 | yes | 2 | 17 | 220,271 | 2,655 | 0.14 | 46 | 0 | std.fs std.heap std.log std.mem std.os std.text |  | success |
+| file_lines | aye | 2 | yes | 1 | 11 | 146,489 | 1,972 | 0.12 | 33 | 0 | std.fs std.heap std.log std.mem std.os std.text |  | success |
+| file_lines | aye | 3 | yes | 1 | 18 | 215,905 | 2,872 | 0.12 | 52 | 0 | std.fs std.heap std.log std.mem std.os std.text |  | success |
+| http_hello | aye | 1 | yes | 2 | 8 | 91,792 | 1,518 | 0.10 | 25 | 0 | std.heap std.http std.log std.mem std.os std.text |  | success |
+| http_hello | aye | 2 | yes | 2 | 8 | 114,469 | 1,470 | 0.10 | 26 | 0 | std.heap std.http std.log std.mem std.os std.text |  | success |
+| http_hello | aye | 3 | yes | 2 | 8 | 114,544 | 1,541 | 0.10 | 27 | 0 | std.heap std.http std.log std.mem std.os std.text |  | success |
+| json_total | aye | 1 | yes | 2 | 13 | 279,988 | 9,033 | 0.22 | 86 | 0 | std.fs std.heap std.list std.mem std.os std.text |  | success |
+| json_total | aye | 2 | yes | 1 | 13 | 197,425 | 9,979 | 0.23 | 96 | 0 | std.fs std.heap std.list std.mem std.os std.text |  | success |
+| json_total | aye | 3 | yes | 1 | 10 | 165,639 | 2,432 | 0.12 | 44 | 0 | std.fs std.heap std.json std.mem std.os std.text |  | success |
+| word_freq | aye | 1 | yes | 1 | 9 | 84,997 | 1,662 | 0.09 | 32 | 0 | std.fs std.heap std.map std.sort |  | success |
+| word_freq | aye | 2 | yes | 0 | 8 | 85,062 | 1,702 | 0.09 | 31 | 0 | std.fs std.heap std.map std.mem std.sort |  | success |
+| word_freq | aye | 3 | yes | 1 | 9 | 84,997 | 1,614 | 0.09 | 35 | 0 | std.fs std.heap std.map std.sort |  | success |
+| edit_web | aye | 1 | yes | 1 | 13 | 144,746 | 2,394 | 0.14 | 25 | 0 | std.fs std.heap std.http std.mem std.net std.os std.text std.thread |  | success |
+| edit_web | aye | 2 | yes | 1 | 13 | 144,950 | 2,516 | 0.14 | 25 | 0 | std.fs std.heap std.http std.mem std.net std.os std.text std.thread |  | success |
+| edit_web | aye | 3 | yes | 1 | 12 | 144,857 | 2,674 | 0.14 | 26 | 0 | std.fs std.heap std.http std.mem std.net std.os std.text std.thread |  | success |
+| edit_http | aye | 1 | yes | 1 | 10 | 193,107 | 1,869 | 0.20 | 18 | 0 | std.heap std.http std.list std.mem std.net std.os std.sync std.text std.thread std.time |  | success |
+| edit_http | aye | 2 | yes | 1 | 10 | 191,690 | 1,970 | 0.20 | 20 | 0 | std.heap std.http std.list std.mem std.net std.os std.sync std.text std.thread std.time |  | success |
+| edit_http | aye | 3 | yes | 1 | 10 | 191,536 | 1,855 | 0.20 | 19 | 0 | std.heap std.http std.list std.mem std.net std.os std.sync std.text std.thread std.time |  | success |
+| grow_iter | aye | 1 | yes | 2 | 22 | 330,090 | 5,504 | 0.20 | 54 | 0 | std.fs std.heap std.list std.log std.map std.mem std.os std.text | E0033 | success |
+| grow_iter | aye | 2 | yes | 1 | 14 | 214,649 | 4,528 | 0.16 | 42 | 0 | std.fs std.heap std.list std.log std.mem std.os std.text |  | success |
+| grow_iter | aye | 3 | yes | 1 | 17 | 196,613 | 4,893 | 0.18 | 44 | 0 | std.fs std.heap std.list std.log std.map std.mem std.os std.text |  | success |
+| oom_paths | aye | 1 | yes | 1 | 5 | 53,670 | 1,016 | 0.08 | 11 | 0 | std.list std.mem std.text |  | success |
+| oom_paths | aye | 2 | yes | 1 | 5 | 53,643 | 984 | 0.08 | 12 | 0 | std.list std.mem std.text |  | success |
+| oom_paths | aye | 3 | yes | 1 | 5 | 53,655 | 1,084 | 0.08 | 14 | 0 | std.list std.mem std.text |  | success |
 | rest_json | aye | 1 | yes | 1 | 9 | 114,282 | 3,240 | 0.14 | 26 | 0 | std.heap std.http std.json std.list std.mem std.os std.sync std.text |  | success |
 | rest_json | aye | 2 | yes | 1 | 7 | 118,583 | 2,980 | 0.15 | 24 | 0 | std.heap std.http std.json std.list std.log std.mem std.os std.sync std.text |  | success |
 | rest_json | aye | 3 | yes | 1 | 6 | 89,367 | 3,237 | 0.15 | 26 | 0 | std.heap std.http std.json std.list std.mem std.os std.sync std.text |  | success |
@@ -31,7 +49,7 @@
 | rest_json | zig | 2 | yes | 1 | 18 | 118,573 | 5,955 | 0.14 | 68 | 0 | – |  | success |
 | rest_json | zig | 3 | yes | 1 | 22 | 188,154 | 7,662 | 0.17 | 85 | 0 | – |  | success |
 
-Passed 21 of 21 runs.
+Passed 39 of 39 runs.
 
 ## Findings (2026-12-03, seeded tasks, 3 runs per task, `eval-edit-tasks` a8ecfc3)
 
