@@ -6,7 +6,6 @@
 // next 9 bits (one lookup for nearly every symbol); longer codes fall
 // back to canonical decoding by code-length counts. The browser runs in
 // debug mode, so per-bit loops on the hot path would cost a lot.
-
 import std
 import std.mem.Allocator
 
@@ -108,7 +107,7 @@ let INFLATE_MAX_OUT: usize = 1073741824
 
 /// Decompresses a zlib stream (2-byte header, deflate data, Adler-32 of
 /// the output, which is checked). Free the result with `alloc.free`.
-pub fn inflateZlib(alloc: Allocator, data: []u8) ImageError![]mut u8 {
+fn inflateZlib(alloc: Allocator, data: []u8) ImageError![]mut u8 {
     return zlibDecode(alloc, data, 0, INFLATE_MAX_OUT)
 }
 

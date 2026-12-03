@@ -13,7 +13,7 @@ test "the size in an image's header is the size it decodes to" {
         var fields = std.text.split(line, " ")
         let name = fields.next() orelse ""
 
-        if name.len == 0 || std.text.startsWith(name, "ico_") {
+        if name.len == 0 {
             continue
         }
 

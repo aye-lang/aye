@@ -1,34 +1,48 @@
-// image: decoders for PNG, GIF and JPEG into one RGBA bitmap type. The
-// input is untrusted bytes from the network, so every decoder checks
-// every index itself and reports a malformed or truncated file as
-// `ImageError.Invalid`: a panic here would take the whole browser down.
+// image: decode PNG, JPEG and GIF into an `Image` (a JPEG scaled down at
+// decode for a thumbnail), and the size of a thumbnail (`fit`). Every
+// function takes the allocator, returns errors as values and keeps no
+// global state; bad bytes are `ImageError.Invalid`, never a panic.
 
 import std
 import std.mem.Allocator
 
-/// A decoded image: RGBA, 8 bits per channel, straight (not
-/// premultiplied) alpha, rows top to bottom, `width * height * 4` bytes.
-pub struct Bitmap {
+/// Pixel layout of an `Image`, 8 bits per channel, alpha straight (not premultiplied).
+pub enum Layout {
+    Gray
+    Rgb
+    Rgba
+}
+
+/// Bytes per pixel of `layout`: Gray 1, Rgb 3, Rgba 4.
+pub fn channels(layout: Layout) usize {
+    return match layout {
+        .Gray => 1
+        .Rgb => 3
+        .Rgba => 4
+    }
+}
+
+/// Pixels row by row, top first, no padding: `pixels.len == width * height * channels(layout)`. Free with `img.deinit(alloc)`.
+pub struct Image {
     width: usize
     height: usize
+    layout: Layout
     pixels: []mut u8
 
-    /// Frees the pixels.
+    /// Frees the pixels with the allocator that made them.
     pub fn deinit(self: *Self, alloc: Allocator) {
         alloc.free(self.pixels)
     }
 }
 
-/// `Invalid`: the bytes are not a well-formed image (or are cut short).
-/// `Unsupported`: well-formed, but a feature or size this decoder does
-/// not handle (arithmetic-coded or 12-bit JPEG, a huge image).
+/// Invalid: malformed or truncated bytes, or a size of 0. Unsupported: well-formed but out of scope (see `decode`). OutOfMemory: the allocator failed; nothing leaks.
 pub error ImageError { OutOfMemory, Invalid, Unsupported }
 
-/// An image format, as recognized by its signature bytes.
+/// An image format `sniff` recognizes; Unknown for any other bytes.
 pub enum Format {
     Png
-    Gif
     Jpeg
+    Gif
     Unknown
 }
 
@@ -36,8 +50,7 @@ let MAX_SIDE: usize = 16384
 // chromium: content/child/blink_platform_impl.cc MaxDecodedImageBytes
 let MAX_DECODED_BYTES: usize = 268435456
 
-/// The format of `data`, from its first bytes (the Content-Type of a
-/// response is often wrong, so browsers sniff images).
+/// The format of `data` from its first bytes, whatever the file name says.
 pub fn sniff(data: []u8) Format {
     if data.len >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' &&
         data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A {
@@ -53,9 +66,25 @@ pub fn sniff(data: []u8) Format {
     return Format.Unknown
 }
 
-/// Decodes a PNG, GIF (its first frame) or JPEG, chosen by `sniff`;
-/// any other format is `Unsupported`. Free the result with `deinit`.
-pub fn decode(alloc: Allocator, data: []u8) ImageError!Bitmap {
+/// Decodes PNG, JPEG or GIF (first frame) into a new Rgba image; free it with `deinit`. Unsupported for other formats, 12-bit or arithmetic JPEG, sides over 16384.
+/// The JPEG EXIF orientation is applied (width and height are as shown).
+/// Color profiles are ignored: the samples are taken as sRGB, so a
+/// wide-gamut photo comes out with duller colors. 16-bit PNG samples keep
+/// their high byte. An image of more than 256 MiB decoded is
+/// Unsupported, except a JPEG, which is decoded at the largest of 1/2,
+/// 1/4 or 1/8 that fits.
+pub fn decode(alloc: Allocator, data: []u8) ImageError!Image {
+    // No scaled JPEG side is MAX_SIDE or more: full size.
+    return decodeScaled(alloc, data, MAX_SIDE)
+}
+
+/// As `decode`, but a JPEG may come out at 1/2, 1/4 or 1/8 of its size while its longer side stays at least `max_side`: far less memory for a thumbnail.
+/// The scale is the smallest whose longer side, rounded up, is still at
+/// least `max_side` (so `max_side` 0 gives 1/8); the 256 MiB rule of
+/// `decode` can make it smaller still. Each pixel is the mean of its 2x2,
+/// 4x4 or 8x8 box. PNG and GIF ignore `max_side` and come out at full
+/// size: follow with `fit` and `resize`.
+pub fn decodeScaled(alloc: Allocator, data: []u8, max_side: usize) ImageError!Image {
     let format = sniff(data)
     if format == Format.Png {
         return decodePng(alloc, data)
@@ -64,9 +93,37 @@ pub fn decode(alloc: Allocator, data: []u8) ImageError!Bitmap {
         return decodeGif(alloc, data)
     }
     if format == Format.Jpeg {
-        return decodeJpeg(alloc, data)
+        return decodeJpegScaled(alloc, data, max_side)
     }
     return ImageError.Unsupported
+}
+
+/// Width and height in pixels.
+pub struct Size {
+    width: usize
+    height: usize
+}
+
+/// The size whose longer side is `max_side`, aspect kept, the other side rounded half up and at least 1.
+/// A `size` with a side of 0, or a `max_side` of 0, gives 0x0. A square
+/// gives `max_side` x `max_side`.
+pub fn fit(size: Size, max_side: usize) Size {
+    if size.width == 0 || size.height == 0 || max_side == 0 {
+        return Size { width: 0, height: 0 }
+    }
+    if size.width >= size.height {
+        return Size { width: max_side, height: fitOther(size.height, size.width, max_side) }
+    }
+    return Size { width: fitOther(size.width, size.height, max_side), height: max_side }
+}
+
+// round(other * max_side / longer), half up, at least 1.
+fn fitOther(other: usize, longer: usize, max_side: usize) usize {
+    let n = (other * max_side * 2 + longer) / (longer * 2)
+    if n == 0 {
+        return 1
+    }
+    return n
 }
 
 // Zero sizes are malformed; huge ones are legal but refused.
@@ -75,9 +132,9 @@ fn checkSize(width: usize, height: usize) ImageError!void {
     try checkDecodeBytes(width * height * 4)
 }
 
-// A transparent black bitmap of a checked size.
-fn newBitmap(alloc: Allocator, width: usize, height: usize) ImageError!Bitmap {
+// A transparent black Rgba image of a checked size.
+fn newImage(alloc: Allocator, width: usize, height: usize) ImageError!Image {
     try checkSize(width, height)
     let pixels = try alloc.alloc(0 as u8, width * height * 4)
-    return Bitmap { width: width, height: height, pixels: pixels }
+    return Image { width: width, height: height, layout: Layout.Rgba, pixels: pixels }
 }

@@ -1,7 +1,7 @@
 // Tests of the image module: inflate on hand-made streams, and every
 // decoder against the fixtures in kit/image/testdata (made by
-// make_fixtures.py there, which also writes the expected pixels).
-
+// browser/tests/image/make_fixtures.py in aye-lang/dweller, which also
+// writes the expected pixels; see FROM.md).
 import std
 import std.mem.Allocator
 

@@ -1,4 +1,4 @@
-pub fn headerSize(data: []u8) ?[2]usize {
+fn headerSize(data: []u8) ?[2]usize {
     let format = sniff(data)
 
     if format == Format.Png {

@@ -4,7 +4,6 @@
 // zlib stream's Adler-32 still catches corrupt image data. 16-bit
 // samples keep their high byte; a palette index past the palette is
 // opaque black.
-
 import std
 import std.mem.Allocator
 
@@ -37,7 +36,7 @@ struct PngHeader {
 }
 
 /// Decodes a PNG file. Free the result with `deinit`.
-pub fn decodePng(alloc: Allocator, data: []u8) ImageError!Bitmap {
+fn decodePng(alloc: Allocator, data: []u8) ImageError!Image {
     if data.len < 8 || !std.mem.eql(data[..8], PNG_SIGNATURE) {
         return ImageError.Invalid
     }
@@ -146,7 +145,7 @@ pub fn decodePng(alloc: Allocator, data: []u8) ImageError!Bitmap {
         return ImageError.Invalid
     }
 
-    var bmp = try newBitmap(alloc, hd.width, hd.height)
+    var bmp = try newImage(alloc, hd.width, hd.height)
     errdefer bmp.deinit(alloc)
     // Bytes per complete pixel, at least 1: the distance the Sub, Average
     // and Paeth filters look back.

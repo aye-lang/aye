@@ -6,7 +6,6 @@
 // A file whose structure is cut short is invalid. LZW data that ends
 // early or holds a bad code just stops the frame (the rest stays
 // transparent), as browsers show partial GIFs.
-
 import std
 import std.mem.Allocator
 
@@ -17,7 +16,7 @@ let GIF_PASS_STEP = [4]usize{8, 8, 4, 2}
 
 /// Decodes the first frame of a GIF file onto a canvas of its logical
 /// screen size. Free the result with `deinit`.
-pub fn decodeGif(alloc: Allocator, data: []u8) ImageError!Bitmap {
+fn decodeGif(alloc: Allocator, data: []u8) ImageError!Image {
     if data.len < 13 || sniff(data) != Format.Gif {
         return ImageError.Invalid
     }
@@ -100,7 +99,7 @@ fn gifFrame(
     global: []u8,
     has_transparent: bool,
     transparent: usize,
-) ImageError!Bitmap {
+) ImageError!Image {
     if data.len - pos < 10 {
         return ImageError.Invalid
     }
@@ -147,7 +146,7 @@ fn gifFrame(
         p += n
     }
 
-    var bmp = try newBitmap(alloc, screen_w, screen_h)
+    var bmp = try newImage(alloc, screen_w, screen_h)
     errdefer bmp.deinit(alloc)
     var sink = GifSink {
         pixels: bmp.pixels,

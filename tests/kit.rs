@@ -8,6 +8,9 @@
 //!   `image = { path = "<repository>/kit/image" }` decodes one PNG fixture
 //!   and prints its width and height, and `aye doc --signatures image` from
 //!   the app's directory names `decode`.
+//! - `image_doc_signatures`: in such an app, `aye doc --signatures image`
+//!   prints the API of decision 5 (`docs/decisions.md`, "The image package
+//!   (P5)") and nothing else public, each declaration under a `///` line.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -104,4 +107,61 @@ fn image_path_dependency() {
     let (out, err, ok) = app.aye(&["doc", "--signatures", "image"]);
     assert!(ok, "aye doc failed:\n{out}{err}");
     assert!(out.contains("fn decode("), "no `decode` in:\n{out}");
+}
+
+/// The public names of the image package (decision 5's draft, as far as
+/// P5.S3 builds it): the start of each declaration as `aye doc
+/// --signatures` prints it.
+const IMAGE_API: &[&str] = &[
+    "pub enum Layout {",
+    "pub fn channels(layout: Layout) usize",
+    "pub struct Size {",
+    "pub struct Image {",
+    "pub fn deinit(self: *Self, alloc: Allocator)",
+    "pub error ImageError {",
+    "pub enum Format {",
+    "pub fn sniff(data: []u8) Format",
+    "pub fn decode(alloc: Allocator, data: []u8) ImageError!Image",
+    "pub fn decodeScaled(alloc: Allocator, data: []u8, max_side: usize) ImageError!Image",
+    "pub fn fit(size: Size, max_side: usize) Size",
+];
+
+#[test]
+fn image_doc_signatures() {
+    let app = TempApp::new("image-doc");
+    std::fs::write(
+        app.dir.join("aye.toml"),
+        format!(
+            "name = \"thumbs\"\n\n[deps]\nimage = {{ path = \"{}\" }}\n",
+            root().join("kit/image").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        app.dir.join("main.aye"),
+        "import image\n\npub fn main() {}\n",
+    )
+    .unwrap();
+    let (out, err, ok) = app.aye(&["doc", "--signatures", "image"]);
+    assert!(ok, "aye doc failed:\n{out}{err}");
+    let lines: Vec<&str> = out.lines().map(str::trim_start).collect();
+    for name in IMAGE_API {
+        assert!(
+            lines.iter().any(|l| l.starts_with(name)),
+            "no `{name}` in:\n{out}"
+        );
+    }
+    for (i, line) in lines.iter().enumerate() {
+        if !line.starts_with("pub ") {
+            continue;
+        }
+        assert!(
+            IMAGE_API.iter().any(|name| line.starts_with(name)),
+            "`{line}` is public but not in the API:\n{out}"
+        );
+        assert!(
+            i > 0 && lines[i - 1].starts_with("///"),
+            "`{line}` has no doc comment:\n{out}"
+        );
+    }
 }

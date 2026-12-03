@@ -1,11 +1,11 @@
-fn jpegBox(coef: []f32, x0: usize, y0: usize, scale: usize) f32 {
+fn jpegBox(coef: []f32, x0: usize, y0: usize, sx: usize, sy: usize) f32 {
     var sum: f32 = 0.0
 
-    for y in y0..y0 + scale {
-        for x in x0..x0 + scale {
+    for y in y0..y0 + sy {
+        for x in x0..x0 + sx {
             sum += coef[y * 8 + x]
         }
     }
 
-    return sum / (scale * scale) as f32
+    return sum / (sx * sy) as f32
 }

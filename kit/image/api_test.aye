@@ -1,0 +1,239 @@
+// Tests of the API of decision 5 (docs/decisions.md, "The image
+// package (P5)"): `Layout` and `channels`, the layout of a decoded
+// image, `decodeScaled` against a box-shrunk full decode, and `fit`.
+import std
+import std.mem.Allocator
+
+test "channels of each layout" {
+    @expectEqual(1, channels(Layout.Gray))
+    @expectEqual(3, channels(Layout.Rgb))
+    @expectEqual(4, channels(Layout.Rgba))
+}
+
+test "decode gives an Rgba image whose pixels match its size" {
+    let a = @testAllocator()
+    let names = [3][]u8{"png_pil_rgba.png", "gif_pil_plain.gif", "jpeg_prog_big.jpg"}
+    for i in 0..names.len {
+        let data = try readFixture(a, names[i])
+        defer a.free(data)
+        var img = try decode(a, data)
+        defer img.deinit(a)
+        @expect(img.layout == Layout.Rgba)
+        @expectEqual(img.width * img.height * channels(img.layout), img.pixels.len)
+    }
+}
+
+// A scaled JPEG decode against the full decode shrunk by the same
+// factor: a mean absolute difference of the color samples of at most
+// SCALED_MEAN_TOLERANCE / 100 and none above SCALED_MAX_TOLERANCE. Wider
+// than the fixtures' JPEG tolerance (`jpegClose`), because the two sides
+// differ by design: the full decode upsamples subsampled chroma with
+// libjpeg's triangle filter before the shrink, while the scaled decode
+// takes its chroma at the output size (`jpegCompScale`) or upsamples less,
+// and an image whose side is not a multiple of 8 x the scale has partial
+// boxes at its right and bottom edges, which the full decode clips and
+// the scaled one fills from the encoder's padding. Measured over every
+// JPEG fixture without EXIF rotation at 1/2, 1/4 and 1/8: means up to
+// 2.48 and maxima up to 37, and the 4:1:1 fixture at 1/2 a mean of 4.41
+// (its chroma is still upsampled 2x). Scaling chroma by the same factor
+// as luma and then upsampling (dweller's decoder before P5.S3) gives
+// means of 15 (4:2:0), 19 (4:4:0) and 26 (4:1:1) at 1/8.
+let SCALED_MEAN_TOLERANCE: u64 = 500
+let SCALED_MAX_TOLERANCE: u64 = 40
+
+// Is `scaled` the full decode `full` at 1/`scale` (each output pixel
+// near the mean of its `scale` x `scale` box, clipped at the right and
+// bottom edges)? Prints the size or the differences after `name`.
+fn closeToBoxShrunk(a: Allocator, name: []u8, full: *Image, scaled: *Image, scale: usize) !bool {
+    @print(name)
+    @print(" at 1/")
+    @print(scale)
+    @print(": ")
+    let w = (full.width + scale - 1) / scale
+    let h = (full.height + scale - 1) / scale
+    if scaled.width != w || scaled.height != h || scaled.layout != Layout.Rgba {
+        @print("size ")
+        @print(scaled.width)
+        @print("x")
+        @println(scaled.height)
+        return false
+    }
+    var sum: u64 = 0
+    var max: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0..3 {
+                var box: usize = 0
+                var n: usize = 0
+                for yy in y * scale..std.math.minOf(usize, y * scale + scale, full.height) {
+                    for xx in x * scale..std.math.minOf(usize, x * scale + scale, full.width) {
+                        box += full.pixels[(yy * full.width + xx) * 4 + c] as usize
+                        n += 1
+                    }
+                }
+                let want = ((box + n / 2) / n) as u64
+                let got = scaled.pixels[(y * w + x) * 4 + c] as u64
+                var d: u64 = 0
+                if want > got {
+                    d = want - got
+                } else {
+                    d = got - want
+                }
+                sum += d
+                if d > max {
+                    max = d
+                }
+            }
+        }
+    }
+    let samples = (w * h * 3) as u64
+    @print("mean x100 ")
+    @print(sum * 100 / samples)
+    @print(", max ")
+    @println(max)
+    return sum * 100 <= SCALED_MEAN_TOLERANCE * samples && max <= SCALED_MAX_TOLERANCE
+}
+
+// The largest JPEG fixtures are 96x64: the longer side is 96 at 1, 48
+// at 1/2, 24 at 1/4 and 12 at 1/8. Each `max_side` below is at an edge
+// of the range that gives its scale.
+test "decodeScaled picks the smallest JPEG scale whose longer side is at least max_side" {
+    let a = @testAllocator()
+    let sides = [10]usize{0, 1, 12, 13, 24, 25, 48, 49, 96, 1000}
+    let scales = [10]usize{8, 8, 8, 4, 4, 2, 2, 1, 1, 1}
+    let names = [4][]u8{"jpeg_prog_big.jpg", "jpeg_prog_refine.jpg", "jpeg_prog_restart.jpg", "jpeg_prog_spectral.jpg"}
+    var failed: usize = 0
+    for n in 0..names.len {
+        let data = try readFixture(a, names[n])
+        defer a.free(data)
+        var full = try decode(a, data)
+        defer full.deinit(a)
+        @expect(full.width == 96 && full.height == 64)
+        for i in 0..sides.len {
+            var img = try decodeScaled(a, data, sides[i])
+            defer img.deinit(a)
+            if !(try closeToBoxShrunk(a, names[n], &full, &img, scales[i])) {
+                failed += 1
+            }
+        }
+    }
+    @expectEqual(0, failed)
+}
+
+// Every JPEG fixture without EXIF rotation (whose boxes would be counted
+// from the other edge) at 1/2, 1/4 and 1/8.
+test "decodeScaled of every JPEG fixture is near its full decode shrunk" {
+    let a = @testAllocator()
+    let manifest = try readFixture(a, "manifest.txt")
+    defer a.free(manifest)
+    var lines = std.text.split(manifest, "\n")
+    var failed: usize = 0
+    var checked: usize = 0
+    while lines.next() |line| {
+        if !std.text.startsWith(line, "jpeg_") || std.text.indexOf(line, "_bad_") != null || std.text.startsWith(line, "jpeg_exif_") {
+            continue
+        }
+        var fields = std.text.split(line, " ")
+        let name = fields.next() orelse ""
+        let data = try readFixture(a, name)
+        defer a.free(data)
+        var full = try decode(a, data)
+        defer full.deinit(a)
+        var longer = full.width
+        if full.height > longer {
+            longer = full.height
+        }
+        var scale: usize = 2
+        while scale <= 8 {
+            var img = try decodeScaled(a, data, (longer + scale - 1) / scale)
+            defer img.deinit(a)
+            if !(try closeToBoxShrunk(a, name, &full, &img, scale)) {
+                failed += 1
+            }
+            checked += 1
+            scale *= 2
+        }
+    }
+    @expect(checked > 60)
+    @expectEqual(0, failed)
+}
+
+test "decodeScaled of a rotated JPEG keeps the rotated size" {
+    let a = @testAllocator()
+    // 6x11 after EXIF orientation 6: 1/8 is 1x2.
+    let data = try readFixture(a, "jpeg_exif_6.jpg")
+    defer a.free(data)
+    var img = try decodeScaled(a, data, 1)
+    defer img.deinit(a)
+    @expectEqual(1, img.width)
+    @expectEqual(2, img.height)
+}
+
+test "decodeScaled ignores max_side for PNG and GIF" {
+    let a = @testAllocator()
+    let names = [2][]u8{"png_pil_rgba.png", "gif_pil_plain.gif"}
+    for i in 0..names.len {
+        let data = try readFixture(a, names[i])
+        defer a.free(data)
+        var full = try decode(a, data)
+        defer full.deinit(a)
+        var img = try decodeScaled(a, data, 1)
+        defer img.deinit(a)
+        @expect(img.layout == Layout.Rgba)
+        @expectEqual(full.width, img.width)
+        @expectEqual(full.height, img.height)
+        @expect(std.mem.eql(full.pixels, img.pixels))
+    }
+}
+
+// 6324x6324: a full decode passes MAX_DECODED_BYTES, so `decode` gives
+// 1/2 ("a JPEG past the decode cap decodes at a scale that fits", in
+// decode-cap_test.aye); a smaller `max_side` still picks its own scale.
+test "decodeScaled below the decode cap picks the scale of max_side" {
+    let a = @testAllocator()
+    let data = try readFixture(a, "cap_large.jpg")
+    defer a.free(data)
+    var img = try decodeScaled(a, data, 100)
+    defer img.deinit(a)
+    @expectEqual(791, img.width)
+    @expectEqual(791, img.height)
+}
+
+fn fitsTo(w: usize, h: usize, max_side: usize, want_w: usize, want_h: usize) bool {
+    let got = fit(Size { width: w, height: h }, max_side)
+    if got.width == want_w && got.height == want_h {
+        return true
+    }
+    @print("fit ")
+    @print(w)
+    @print("x")
+    @print(h)
+    @print(" to ")
+    @print(max_side)
+    @print(": ")
+    @print(got.width)
+    @print("x")
+    @println(got.height)
+    return false
+}
+
+test "fit keeps the aspect, rounds half up and keeps each side at least 1" {
+    @expect(fitsTo(4000, 3000, 256, 256, 192))
+    @expect(fitsTo(3000, 4000, 256, 192, 256))
+    // 777 * 256 / 1001 = 198.7
+    @expect(fitsTo(1001, 777, 256, 256, 199))
+    @expect(fitsTo(777, 1001, 256, 199, 256))
+    // Up: 90 * 256 / 120 = 192.
+    @expect(fitsTo(120, 90, 256, 256, 192))
+    @expect(fitsTo(120, 90, 512, 512, 384))
+    // 1000 to 256 makes the 1 side 0.256: at least 1.
+    @expect(fitsTo(1, 1000, 256, 1, 256))
+    @expect(fitsTo(1000, 1, 256, 256, 1))
+    // Half up: 1 * 3 / 2 = 1.5.
+    @expect(fitsTo(2, 1, 3, 3, 2))
+    @expect(fitsTo(256, 256, 256, 256, 256))
+    @expect(fitsTo(300, 300, 64, 64, 64))
+    // Nothing to fit: 0x0.
+    @expect(fitsTo(0, 10, 256, 0, 0))
+    @expect(fitsTo(10, 10, 0, 0, 0))
+}
