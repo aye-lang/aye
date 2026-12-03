@@ -1,0 +1,8 @@
+// Two copies of `json` in one program: web.json (1.0) and cli.json (1.1).
+import web
+import cli
+
+pub fn main() {
+    @println(web.total("1,2,3"))
+    @println(cli.total("1,2,3"))
+}

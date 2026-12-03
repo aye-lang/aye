@@ -198,6 +198,32 @@ pub fn generate(req: &Request) -> Result<(String, Vec<String>), Failure> {
     generate::run(lib, &req.header, &include, &args).map_err(Failure::Header)
 }
 
+/// The `pkg-config --cflags` of `links` that `@cimport` passes to clang
+/// (include directories and definitions; frameworks have none).
+pub fn link_cflags(links: &[String]) -> Vec<String> {
+    let mut args = Vec::new();
+    for l in links {
+        if l.starts_with("framework:") {
+            continue;
+        }
+        if let Ok(o) = Command::new("pkg-config").args(["--cflags", l]).output()
+            && o.status.success()
+        {
+            let out = String::from_utf8_lossy(&o.stdout).into_owned();
+            args.extend(
+                out.split_whitespace()
+                    .filter(|f| {
+                        ["-I", "-D", "-U", "-F", "-isystem"]
+                            .iter()
+                            .any(|p| f.starts_with(p))
+                    })
+                    .map(String::from),
+            );
+        }
+    }
+    args
+}
+
 /// The clang flags for a request: the request's own (relative `-I` and
 /// `-F` paths from its directory), the `pkg-config --cflags` of its
 /// libraries, then the platform's: the macOS SDK (`xcrun --show-sdk-path`)
@@ -218,25 +244,7 @@ fn clang_args(req: &Request) -> Vec<String> {
             _ => args.push(f.trim().to_string()),
         }
     }
-    for l in &req.links {
-        if l.starts_with("framework:") {
-            continue;
-        }
-        if let Ok(o) = Command::new("pkg-config").args(["--cflags", l]).output()
-            && o.status.success()
-        {
-            let out = String::from_utf8_lossy(&o.stdout).into_owned();
-            args.extend(
-                out.split_whitespace()
-                    .filter(|f| {
-                        ["-I", "-D", "-U", "-F", "-isystem"]
-                            .iter()
-                            .any(|p| f.starts_with(p))
-                    })
-                    .map(String::from),
-            );
-        }
-    }
+    args.extend(link_cflags(&req.links));
     if cfg!(target_os = "macos") && !args.iter().any(|a| a.starts_with("-isysroot")) {
         let sdk = std::env::var("SDKROOT")
             .ok()

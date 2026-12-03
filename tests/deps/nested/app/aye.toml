@@ -1,0 +1,7 @@
+# The app of P4.S3: `web` and `cli` both depend on `json` (a diamond by
+# path), and `web` depends on `util`, which the app does not name.
+name = "app"
+
+[deps]
+web = { path = "../web" }
+cli = { path = "../cli" }

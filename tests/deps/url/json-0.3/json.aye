@@ -1,0 +1,10 @@
+// The top module of the archive `json`, a dependency of `web` only.
+pub fn count(text: []u8) i64 {
+    var n: i64 = 0
+    for i in 0..text.len {
+        if text[i] == ',' {
+            n += 1
+        }
+    }
+    return n + 1
+}

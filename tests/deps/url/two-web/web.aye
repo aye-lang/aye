@@ -1,0 +1,10 @@
+// `web`: uses its copy of `json` (1.0).
+import json
+
+pub fn make(text: []u8) json.Value {
+    return json.parse(text)
+}
+
+pub fn total(text: []u8) i64 {
+    return json.get(json.parse(text))
+}

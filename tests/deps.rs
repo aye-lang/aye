@@ -158,3 +158,1076 @@ fn http_is_e0119() {
     assert!(fx.lock().is_none());
     assert!(!fx.cache().exists());
 }
+
+// ------------------------------------------------- nested path packages (P4.S3)
+//
+// `tests/deps/nested/`: `app` -> `web`, `cli`; both -> `json` (a diamond
+// by path); `web` -> `util`. Each test copies the tree to a temporary
+// directory first, so a test may change files of its copy.
+
+struct Nested {
+    dir: PathBuf,
+}
+
+impl Nested {
+    fn new(name: &str) -> Nested {
+        Nested::of("nested", name)
+    }
+
+    /// A copy of the tree `tests/deps/<tree>/`.
+    fn of(tree: &str, name: &str) -> Nested {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/deps")
+            .join(tree);
+        let dir = std::env::temp_dir().join(format!("aye-{tree}-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        copy_tree(&from, &dir);
+        Nested { dir }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.join(rel)
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let p = self.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.path(rel)).unwrap()
+    }
+
+    /// `aye ARGS` in the app.
+    fn aye(&self, args: &[&str]) -> (String, String, Option<i32>) {
+        let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(self.path("app"))
+            .env("AYE_CACHE", self.path("cache"))
+            .env("AYE_CACHE_DIR", self.path("cache"))
+            .env_remove("XDG_CACHE_HOME")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+        )
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let p = e.path();
+        if p.is_dir() {
+            copy_tree(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+#[test]
+fn nested_run_shares_one_package_json() {
+    let n = Nested::new("run");
+    let want = n.read("app.out");
+    assert_eq!(n.aye(&["run"]), (want, String::new(), Some(0)));
+}
+
+#[test]
+fn nested_app_cannot_import_a_key_of_web() {
+    let n = Nested::new("util");
+    n.write(
+        "app/main.aye",
+        "import util\n\npub fn main() {\n    @println(util.inc(1))\n}\n",
+    );
+    let (out, err, code) = n.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("main.aye:1:8: error[E0081]"), "{err}");
+    assert!(err.contains("cannot find module `util`"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+}
+
+#[test]
+fn nested_type_error_names_the_shared_package_by_its_chain() {
+    let n = Nested::new("types");
+    n.write(
+        "app/main.aye",
+        "import web\n\nstruct Mine {\n    n: i64\n}\n\npub fn main() {\n    let m: Mine = web.make(1)\n    @println(m.n)\n}\n",
+    );
+    let (out, err, code) = n.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0023]"), "{err}");
+    assert!(err.contains("`cli.json.Value`"), "{err}");
+}
+
+#[test]
+fn nested_key_that_is_also_a_directory_of_its_package_is_e0120() {
+    let n = Nested::new("clash");
+    n.write(
+        "web/util/util.aye",
+        "pub fn inc(n: i64) i64 {\n    return n\n}\n",
+    );
+    let (out, err, code) = n.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("web.aye:2:8: error[E0120]"), "{err}");
+    assert!(err.contains("`util` names both the dependency"), "{err}");
+}
+
+#[test]
+fn nested_test_runs_only_the_apps_tests() {
+    let n = Nested::new("test");
+    let (out, err, code) = n.aye(&["test"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert!(out.contains("test \"app own test\" ... ok"), "{out}");
+    for dep in ["web", "cli", "json", "util"] {
+        assert!(!out.contains(&format!("{dep} own test")), "{out}");
+    }
+    assert!(out.contains("1 passed; 0 failed"), "{out}");
+}
+
+#[test]
+fn nested_fix_writes_no_file_of_a_dependency() {
+    let n = Nested::new("fix");
+    let bad = "fn unused(a: Allocator) {\n}\n";
+    n.write("json/extra.aye", bad);
+    let (_, err, code) = n.aye(&["fix"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("extra.aye:1:14: error[E0084]"), "{err}");
+    assert_eq!(n.read("json/extra.aye"), bad);
+}
+
+// ------------------------------------------- URL packages in the graph (P4.S4)
+//
+// `tests/deps/url/webapp/` -> URL `web` (`web-1.0/`), whose own `aye.toml`
+// names URL `json` (`json-0.3/`). An archive that names another archive is
+// made at test time: its tree is copied to `src/`, every `*.in` file is
+// written without `.in` with `@JSON@` (or `@WEB@`) replaced by the path of
+// the tarball packed before it, and the copy is packed with `tar -czf`.
+
+struct Web {
+    dir: PathBuf,
+}
+
+impl Web {
+    /// Packs `json`, then `web` naming it, and writes the app.
+    fn new(name: &str) -> Web {
+        let dir = std::env::temp_dir().join(format!("aye-web-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = Web { dir };
+        w.pack("json-0.3", &[]);
+        w.pack_web(&[]);
+        let app = w.app();
+        std::fs::create_dir_all(&app).unwrap();
+        w.copy_in(&url_dir().join("webapp"), &app);
+        w
+    }
+
+    fn app(&self) -> PathBuf {
+        self.dir.join("app")
+    }
+
+    fn tarball(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.tar.gz"))
+    }
+
+    fn hex(&self, name: &str) -> String {
+        aye::sha256::hex(&std::fs::read(self.tarball(name)).unwrap())
+    }
+
+    /// Copy `from` to `to`, writing each `*.in` file without `.in` and
+    /// with the placeholders replaced by tarball paths.
+    fn copy_in(&self, from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            let name = e.file_name().into_string().unwrap();
+            if p.is_dir() {
+                self.copy_in(&p, &to.join(&name));
+            } else if let Some(base) = name.strip_suffix(".in") {
+                let text = std::fs::read_to_string(&p)
+                    .unwrap()
+                    .replace("@JSON@", self.tarball("json-0.3").to_str().unwrap())
+                    .replace("@WEB@", self.tarball("web-1.0").to_str().unwrap())
+                    .replace("@VEND@", self.tarball("vend-1.0").to_str().unwrap())
+                    .replace("@JSON10@", self.tarball("json-1.0").to_str().unwrap())
+                    .replace("@JSON11@", self.tarball("json-1.1").to_str().unwrap())
+                    .replace("@TWOWEB@", self.tarball("two-web").to_str().unwrap())
+                    .replace("@TWOCLI@", self.tarball("two-cli").to_str().unwrap());
+                std::fs::write(to.join(base), text).unwrap();
+            } else {
+                std::fs::copy(&p, to.join(&name)).unwrap();
+            }
+        }
+    }
+
+    /// Pack `tests/deps/url/<name>` into `<name>.tar.gz`, with `extra`
+    /// files (path in the archive's folder, text) added.
+    fn pack(&self, name: &str, extra: &[(&str, &str)]) {
+        self.pack_links(name, extra, &[]);
+    }
+
+    /// [`Web::pack`], also with symbolic `links` (path in the archive's
+    /// folder, target as written) added.
+    fn pack_links(&self, name: &str, extra: &[(&str, &str)], links: &[(&str, &Path)]) {
+        let src = self.dir.join("src");
+        let _ = std::fs::remove_dir_all(&src);
+        self.copy_in(&url_dir().join(name), &src.join(name));
+        for (rel, text) in extra {
+            let p = src.join(name).join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        for (rel, target) in links {
+            let p = src.join(name).join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target, p).unwrap();
+        }
+        let status = Command::new("tar")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-czf")
+            .arg(self.tarball(name))
+            .arg("-C")
+            .arg(&src)
+            .arg(name)
+            .status()
+            .unwrap();
+        assert!(status.success(), "tar -czf failed");
+    }
+
+    fn pack_web(&self, extra: &[(&str, &str)]) {
+        self.pack("web-1.0", extra);
+    }
+
+    fn lock(&self) -> Option<String> {
+        std::fs::read_to_string(self.app().join("aye.lock")).ok()
+    }
+
+    fn lock_line(&self, name: &str, tarball: &str) -> String {
+        format!(
+            "{name} = {{ url = \"file://{}\", sha256 = \"{}\" }}\n",
+            self.tarball(tarball).display(),
+            self.hex(tarball)
+        )
+    }
+
+    fn aye(&self, args: &[&str]) -> (String, String, Option<i32>) {
+        self.aye_env(args, &[])
+    }
+
+    /// `aye ARGS` in the app, with more environment variables.
+    fn aye_env(&self, args: &[&str], env: &[(&str, &Path)]) -> (String, String, Option<i32>) {
+        let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(self.app())
+            .env("AYE_CACHE", self.dir.join("cache"))
+            .env("AYE_CACHE_DIR", self.dir.join("cache"))
+            .env_remove("XDG_CACHE_HOME")
+            .envs(env.iter().copied())
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+        )
+    }
+
+    /// Move a tarball away (`away`) or back.
+    fn hide(&self, name: &str, away: bool) {
+        let (a, b) = (self.tarball(name), self.dir.join(format!("{name}.hidden")));
+        let (from, to) = if away { (a, b) } else { (b, a) };
+        std::fs::rename(from, to).unwrap();
+    }
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const LOCK_HEAD: &str = "# Written by aye build. Commit it; do not edit it.\n[deps]\n";
+
+#[test]
+fn url_of_url_locks_both_then_builds_offline() {
+    let w = Web::new("lock");
+    let want = std::fs::read_to_string(url_dir().join("webapp.out")).unwrap();
+    let (hw, hj) = (w.hex("web-1.0"), w.hex("json-0.3"));
+
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!(
+        (out, err, code),
+        (
+            want.clone(),
+            format!("aye.lock: web sha256 {hw}\naye.lock: web-json sha256 {hj}\n"),
+            Some(0)
+        )
+    );
+    let lock = w.lock().unwrap();
+    assert_eq!(
+        lock,
+        format!(
+            "{LOCK_HEAD}{}{}",
+            w.lock_line("web", "web-1.0"),
+            w.lock_line("web-json", "json-0.3")
+        )
+    );
+
+    // Both locked and cached: no download, nothing on stderr.
+    w.hide("web-1.0", true);
+    w.hide("json-0.3", true);
+    assert_eq!(w.aye(&["run"]), (want, String::new(), Some(0)));
+    assert_eq!(w.lock().unwrap(), lock);
+}
+
+#[test]
+fn url_of_url_changed_archive_is_e0122_at_the_line_in_web() {
+    let w = Web::new("changed");
+    let (_, err, code) = w.aye(&["run"]);
+    assert_eq!(code, Some(0), "{err}");
+    let lock = w.lock().unwrap();
+    let (hw, hj) = (w.hex("web-1.0"), w.hex("json-0.3"));
+
+    // A changed `json` archive at the same URL, and a cold cache.
+    w.pack("json-0.3", &[("extra.txt", "changed\n")]);
+    std::fs::remove_dir_all(w.dir.join("cache")).unwrap();
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    let at = format!("sha256/{hw}/aye.toml:5:1: error[E0122]");
+    assert!(err.contains(&at), "{err}");
+    assert!(err.contains("dependency `web.json`"), "{err}");
+    assert!(
+        err.contains("delete the line of `web-json` in aye.lock"),
+        "{err}"
+    );
+    assert!(err.contains(&hj), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert_eq!(w.lock().unwrap(), lock);
+}
+
+#[test]
+fn url_of_url_deleted_line_is_downloaded_and_written_again() {
+    let w = Web::new("deleted");
+    let want = std::fs::read_to_string(url_dir().join("webapp.out")).unwrap();
+    let (_, err, code) = w.aye(&["run"]);
+    assert_eq!(code, Some(0), "{err}");
+    let lock = w.lock().unwrap();
+    let hj = w.hex("json-0.3");
+
+    let without: String = lock
+        .lines()
+        .filter(|l| !l.starts_with("web-json "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(w.app().join("aye.lock"), &without).unwrap();
+    // `web` cannot be downloaded: it must come from the cache.
+    w.hide("web-1.0", true);
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!(
+        (out, err, code),
+        (want, format!("aye.lock: web-json sha256 {hj}\n"), Some(0))
+    );
+    assert_eq!(w.lock().unwrap(), lock);
+}
+
+#[test]
+fn url_of_url_the_dependencys_own_lock_is_not_read() {
+    let w = Web::new("ownlock");
+    let want = std::fs::read_to_string(url_dir().join("webapp.out")).unwrap();
+    let bad = format!(
+        "{LOCK_HEAD}json = {{ url = \"file://{}\", sha256 = \"{}\" }}\n",
+        w.tarball("json-0.3").display(),
+        "0".repeat(64)
+    );
+    w.pack_web(&[("aye.lock", &bad)]);
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!((out, code), (want, Some(0)), "{err}");
+    assert_eq!(err.lines().count(), 2, "{err}");
+}
+
+#[test]
+fn url_diamond_by_url_is_one_package_with_one_line() {
+    let w = Web::new("diamond");
+    let toml = std::fs::read_to_string(w.app().join("aye.toml")).unwrap();
+    let toml = format!(
+        "{toml}json = {{ url = \"file://{}\" }}\n",
+        w.tarball("json-0.3").display()
+    );
+    std::fs::write(w.app().join("aye.toml"), toml).unwrap();
+    let (_, err, code) = w.aye(&["run"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        w.lock().unwrap(),
+        format!(
+            "{LOCK_HEAD}{}{}",
+            w.lock_line("json", "json-0.3"),
+            w.lock_line("web", "web-1.0")
+        )
+    );
+}
+
+#[test]
+fn an_o4_lock_is_read_unchanged_and_lines_are_matched_by_url() {
+    let fx = Fx::new("o4", true);
+    let want = std::fs::read_to_string(url_dir().join("app.out")).unwrap();
+    let hex = aye::sha256::hex(&std::fs::read(&fx.tarball).unwrap());
+    let line = |name: &str| {
+        format!(
+            "{LOCK_HEAD}{name} = {{ url = \"file://{}\", sha256 = \"{hex}\" }}\n",
+            fx.tarball.display()
+        )
+    };
+    // An O4 lock, direct entries only: read, not written again.
+    let o4 = line("tinyjson");
+    std::fs::write(fx.app().join("aye.lock"), &o4).unwrap();
+    assert_eq!(fx.aye(&["run"]), (want.clone(), String::new(), Some(0)));
+    assert_eq!(fx.lock().unwrap(), o4);
+
+    // A line under another name with the same URL pins it: no download
+    // (the tarball is gone), the line renamed, its hash kept.
+    std::fs::write(fx.app().join("aye.lock"), line("old_name")).unwrap();
+    std::fs::rename(&fx.tarball, fx.dir.join("gone")).unwrap();
+    assert_eq!(
+        fx.aye(&["run"]),
+        (want, format!("aye.lock: tinyjson sha256 {hex}\n"), Some(0))
+    );
+    assert_eq!(fx.lock().unwrap(), o4);
+}
+
+// ------------------------------------------------ paths inside an archive (P4.S5)
+//
+// `tests/deps/url/vendapp/` -> URL `vend` (`vend-1.0/`), whose `aye.toml`
+// names `inner = { path = "vendor/inner" }` at line 5, inside its archive.
+// A test repacks `vend` with its own `aye.toml` files (`extra`) or symbolic
+// links. A path that leaves the archive is E0129 at its line, and nothing
+// is written to the lock.
+
+impl Web {
+    /// The app `vendapp` -> URL `vend`, packed with `extra` and `links`.
+    fn vend(name: &str, extra: &[(&str, &str)], links: &[(&str, &Path)]) -> Web {
+        let dir = std::env::temp_dir().join(format!("aye-vend-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = Web { dir };
+        w.pack_links("vend-1.0", extra, links);
+        w.copy_in(&url_dir().join("vendapp"), &w.app());
+        w
+    }
+
+    /// A directory with an Aye file outside the archive, at `rel`.
+    fn outside(&self, rel: &str) -> PathBuf {
+        let p = self.dir.join(rel);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("x.aye"), "pub fn two() i64 {\n    return 2\n}\n").unwrap();
+        p
+    }
+
+    /// `aye check` fails with one E0129 at `at` (a path under the archive's
+    /// directory in the cache, with line and column), and writes no lock.
+    fn assert_e0129(&self, at: &str) {
+        let (out, err, code) = self.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        let at = format!("sha256/{}/{at}: error[E0129]", self.hex("vend-1.0"));
+        assert!(err.contains(&at), "{err}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(!err.contains("aye.lock:"), "{err}");
+        assert!(self.lock().is_none());
+    }
+}
+
+/// `vend`'s `aye.toml` with `inner` named by `path`.
+fn vend_toml(path: &str) -> String {
+    format!("# vend\nname = \"vend\"\n\n[deps]\ninner = {{ path = \"{path}\" }}\n")
+}
+
+#[test]
+fn archive_path_vendored_inside_builds_without_a_lock_line() {
+    let w = Web::vend("inside", &[], &[]);
+    let want = std::fs::read_to_string(url_dir().join("vendapp.out")).unwrap();
+    let hv = w.hex("vend-1.0");
+    assert_eq!(
+        w.aye(&["run"]),
+        (want, format!("aye.lock: vend sha256 {hv}\n"), Some(0))
+    );
+    assert_eq!(
+        w.lock().unwrap(),
+        format!("{LOCK_HEAD}{}", w.lock_line("vend", "vend-1.0"))
+    );
+}
+
+#[test]
+fn archive_path_up_and_out_is_e0129() {
+    let w = Web::vend("up", &[("aye.toml", &vend_toml("../x"))], &[]);
+    // `../x` from the archive's directory is a sibling in the cache: it
+    // exists, and must not be used.
+    w.outside("cache/sha256/x");
+    w.assert_e0129("aye.toml:5:1");
+}
+
+#[test]
+fn archive_path_absolute_is_e0129() {
+    let w = Web::vend("absolute", &[], &[]);
+    let out = w.outside("x");
+    w.pack(
+        "vend-1.0",
+        &[("aye.toml", &vend_toml(out.to_str().unwrap()))],
+    );
+    w.assert_e0129("aye.toml:5:1");
+}
+
+#[test]
+fn archive_path_symbolic_link_out_is_e0129() {
+    let w = Web::vend("link", &[], &[]);
+    let out = w.outside("x");
+    w.pack_links(
+        "vend-1.0",
+        &[("aye.toml", &vend_toml("vendor/out"))],
+        &[("vendor/out", &out)],
+    );
+    w.assert_e0129("aye.toml:5:1");
+}
+
+#[test]
+fn archive_path_vendored_package_naming_a_path_out_is_e0129_in_its_own_toml() {
+    let inner = "# inner\nname = \"inner\"\n\n[deps]\nx = { path = \"../../../x\" }\n";
+    let w = Web::vend("inner-out", &[("vendor/inner/aye.toml", inner)], &[]);
+    w.outside("cache/sha256/x");
+    w.assert_e0129("vendor/inner/aye.toml:5:1");
+}
+
+#[test]
+fn archive_path_vendored_package_naming_a_sibling_inside_builds() {
+    let inner = "# inner\nname = \"inner\"\n\n[deps]\nother = { path = \"../other\" }\n";
+    let code = "import other\n\npub fn two() i64 {\n    return other.one() * 2\n}\n";
+    let w = Web::vend(
+        "sibling",
+        &[
+            ("vendor/inner/aye.toml", inner),
+            ("vendor/inner/inner.aye", code),
+        ],
+        &[],
+    );
+    let want = std::fs::read_to_string(url_dir().join("vendapp.out")).unwrap();
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!((out, code), (want, Some(0)), "{err}");
+    assert_eq!(
+        w.lock().unwrap(),
+        format!("{LOCK_HEAD}{}", w.lock_line("vend", "vend-1.0"))
+    );
+}
+
+// --------------------------------- `aye doc --signatures` of a dependency (P4.S6)
+//
+// The first segment of an argument that is a key of `./aye.toml` names
+// that dependency (the graph is resolved as `aye check .` does it, so it
+// may download and write `aye.lock`); a chain (`web.json`) walks the keys
+// of each package; what follows is a module of the last package. Headers
+// are the modules' shown names. Anything else is a path, as before.
+
+/// The `// module ...` headers of `aye doc --signatures` output.
+fn headers(out: &str) -> Vec<&str> {
+    out.lines()
+        .filter_map(|l| l.strip_prefix("// module "))
+        .collect()
+}
+
+/// `aye doc --signatures ARGS` of std alone, run anywhere.
+fn std_doc(module: &str) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+        .args(["doc", "--signatures", module])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn doc_key_alone_prints_the_top_module_and_the_modules_under_it() {
+    let fx = Fx::new("doc-key", true);
+    let hex = aye::sha256::hex(&std::fs::read(&fx.tarball).unwrap());
+    let (out, err, code) = fx.aye(&["doc", "--signatures", "tinyjson"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(err, format!("aye.lock: tinyjson sha256 {hex}\n"));
+    assert_eq!(headers(&out), ["tinyjson", "tinyjson.parse"], "{out}");
+    assert!(out.contains("\npub fn count(text: []u8) i64\n"), "{out}");
+    assert!(out.contains("\npub fn digits(text: []u8) i64\n"), "{out}");
+    assert!(!out.contains("return"), "{out}");
+    assert!(fx.lock().unwrap().contains(&hex));
+
+    // Locked and cached: the same without the tarball, nothing on stderr.
+    std::fs::remove_file(&fx.tarball).unwrap();
+    assert_eq!(
+        fx.aye(&["doc", "--signatures", "tinyjson"]),
+        (out, String::new(), Some(0))
+    );
+}
+
+#[test]
+fn doc_key_dot_module_prints_that_module() {
+    let fx = Fx::new("doc-module", true);
+    let (out, err, code) = fx.aye(&["doc", "--signatures", "tinyjson.parse"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        out,
+        "// module tinyjson.parse\n\npub fn digits(text: []u8) i64\n"
+    );
+}
+
+#[test]
+fn doc_chain_of_url_packages() {
+    let w = Web::new("doc-chain");
+    let (hw, hj) = (w.hex("web-1.0"), w.hex("json-0.3"));
+    let (out, err, code) = w.aye(&["doc", "--signatures", "web.json"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        err,
+        format!("aye.lock: web sha256 {hw}\naye.lock: web-json sha256 {hj}\n")
+    );
+    assert_eq!(headers(&out), ["web.json"], "{out}");
+    assert!(out.contains("\npub fn count(text: []u8) i64\n"), "{out}");
+    assert_eq!(
+        w.lock().unwrap(),
+        format!(
+            "{LOCK_HEAD}{}{}",
+            w.lock_line("web", "web-1.0"),
+            w.lock_line("web-json", "json-0.3")
+        )
+    );
+    // The key alone: `web`'s modules only, not its dependency's.
+    let (out, err, code) = w.aye(&["doc", "--signatures", "web"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(headers(&out), ["web"], "{out}");
+    assert!(out.contains("\npub fn total(text: []u8) i64\n"), "{out}");
+}
+
+#[test]
+fn doc_several_arguments_mix_std_and_keys() {
+    let fx = Fx::new("doc-mix", true);
+    let (dep, _, code) = fx.aye(&["doc", "--signatures", "tinyjson.parse"]);
+    assert_eq!(code, Some(0));
+    let (out, err, code) = fx.aye(&[
+        "doc",
+        "--signatures",
+        "std.text",
+        "tinyjson.parse",
+        "std.json",
+    ]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(
+        out,
+        format!("{}\n{dep}\n{}", std_doc("std.text"), std_doc("std.json"))
+    );
+}
+
+#[test]
+fn doc_unknown_key_names_the_keys_of_the_manifest() {
+    let fx = Fx::new("doc-unknown", true);
+    for arg in ["nope", "nope.parse"] {
+        let (out, err, code) = fx.aye(&["doc", "--signatures", arg]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains(&format!("{arg}:")), "{err}");
+        assert!(
+            err.contains("`tinyjson`") && err.contains("aye.toml"),
+            "{err}"
+        );
+    }
+    // A key with a module it does not have.
+    let (out, err, code) = fx.aye(&["doc", "--signatures", "tinyjson.nope"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("`tinyjson.nope`"), "{err}");
+}
+
+#[test]
+fn doc_directory_that_is_not_a_key_is_a_path_as_before() {
+    let fx = Fx::new("doc-dir", true);
+    let lib = fx.app().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("lib.aye"), "pub fn one() i64 {\n    return 1\n}\n").unwrap();
+    let (out, err, code) = fx.aye(&["doc", "--signatures", "lib"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(out, "// module lib\n\npub fn one() i64\n");
+    // A path argument does not resolve the graph: nothing downloaded.
+    assert!(fx.lock().is_none());
+}
+
+#[test]
+fn doc_graph_error_is_printed_as_check_prints_it_and_std_still_prints() {
+    let w = Web::new("doc-error");
+    let (_, err, code) = w.aye(&["run"]);
+    assert_eq!(code, Some(0), "{err}");
+    let lock = w.lock().unwrap();
+    // A changed `json` archive at the same URL and a cold cache: E0122.
+    w.pack("json-0.3", &[("extra.txt", "changed\n")]);
+    std::fs::remove_dir_all(w.dir.join("cache")).unwrap();
+    let (out, err, code) = w.aye(&["doc", "--signatures", "std.text", "web.json", "std.json"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(
+        out,
+        format!("{}\n{}", std_doc("std.text"), std_doc("std.json"))
+    );
+    assert!(err.contains("aye.toml:5:1: error[E0122]"), "{err}");
+    let (_, check_err, _) = w.aye(&["check"]);
+    assert_eq!(err, check_err);
+    assert_eq!(w.lock().unwrap(), lock);
+}
+
+impl Nested {
+    /// `aye ARGS` in the directory `rel` of the tree.
+    fn aye_in(&self, rel: &str, args: &[&str]) -> (String, String, Option<i32>) {
+        let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(self.path(rel))
+            .env("AYE_CACHE", self.path("cache"))
+            .env_remove("XDG_CACHE_HOME")
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            out.status.code(),
+        )
+    }
+}
+
+#[test]
+fn doc_path_dependency_and_full_doc_comments() {
+    let n = Nested::new("doc-path");
+    let json = n.read("json/json.aye").replace(
+        "pub struct Value {",
+        "/// A JSON value.\n/// Only a number here.\npub struct Value {",
+    );
+    n.write("json/json.aye", &json);
+    let (out, err, code) = n.aye_in("cli", &["doc", "--signatures", "json"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(headers(&out), ["json"], "{out}");
+    assert!(
+        out.contains("/// A JSON value.\npub struct Value {"),
+        "{out}"
+    );
+    assert!(out.contains("pub var hits: i64 = 0"), "{out}");
+    let (full, err, code) = n.aye_in("cli", &["doc", "--signatures", "--full", "json"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{full}");
+    assert!(
+        full.contains("/// A JSON value.\n/// Only a number here.\npub struct Value {"),
+        "{full}"
+    );
+    // Path packages are never locked.
+    assert!(!n.path("cli/aye.lock").exists());
+}
+
+#[test]
+fn doc_chain_of_path_packages_shows_the_shared_package_by_its_chain() {
+    let n = Nested::new("doc-path-chain");
+    let (out, err, code) = n.aye(&["doc", "--signatures", "web.json"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    // `json` is reached by `cli` and `web`; its shown name is `cli.json`.
+    assert_eq!(headers(&out), ["cli.json"], "{out}");
+    assert!(out.contains("pub struct Value {"), "{out}");
+    assert_eq!(n.aye(&["doc", "--signatures", "cli.json"]).0, out);
+    let (out, err, code) = n.aye(&["doc", "--signatures", "web.util", "web"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(headers(&out), ["web.util", "web"], "{out}");
+    assert!(out.contains("pub fn inc(n: i64) i64"), "{out}");
+    assert!(!n.path("app/aye.lock").exists());
+}
+
+// ------------------------------------------- two copies of a library (P4.S7)
+//
+// `tests/deps/url/two-app/` -> URL `web` (`two-web/`) and URL `cli`
+// (`two-cli/`); `web` names the archive `json-1.0/`, `cli` the archive
+// `json-1.1/`, which differ only in the body of `get`. Two archives are
+// two packages (K4 decision 2): `web.json` and `cli.json`.
+
+/// One file in an archive or in the app: (path, text).
+type Files<'a> = &'a [(&'a str, &'a str)];
+
+impl Web {
+    /// Packs both copies of `json` (each with `json` files added), `web`
+    /// and `cli` (each with `user` files added), and writes the app.
+    fn two(name: &str, json: Files, user: Files) -> Web {
+        Web::two_json(name, json, json, user)
+    }
+
+    /// [`Web::two`], with other files added to `json-1.0` (`json10`) than
+    /// to `json-1.1` (`json11`).
+    fn two_json(name: &str, json10: Files, json11: Files, user: Files) -> Web {
+        let dir = std::env::temp_dir().join(format!("aye-two-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = Web { dir };
+        w.pack("json-1.0", json10);
+        w.pack("json-1.1", json11);
+        w.pack("two-web", user);
+        w.pack("two-cli", user);
+        w.copy_in(&url_dir().join("two-app"), &w.app());
+        w
+    }
+
+    fn write_app(&self, rel: &str, text: &str) {
+        std::fs::write(self.app().join(rel), text).unwrap();
+    }
+}
+
+#[test]
+fn two_copies_build_and_run_side_by_side() {
+    let w = Web::two("run", &[], &[]);
+    let want = std::fs::read_to_string(url_dir().join("two-app.out")).unwrap();
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!((out.as_str(), code), (want.as_str(), Some(0)), "{err}");
+    // Each archive has its line, named by its chain.
+    let lock = w.lock().unwrap();
+    let mut want_lock = LOCK_HEAD.to_string();
+    want_lock += &w.lock_line("cli", "two-cli");
+    want_lock += &w.lock_line("cli-json", "json-1.1");
+    want_lock += &w.lock_line("web", "two-web");
+    want_lock += &w.lock_line("web-json", "json-1.0");
+    assert_eq!(lock, want_lock);
+}
+
+#[test]
+fn two_copies_type_error_names_both_copies() {
+    let w = Web::two("types", &[], &[]);
+    w.write_app(
+        "main.aye",
+        "import web\nimport cli\n\npub fn main() {\n    @println(cli.show(web.make(\"1,2\")))\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    let errors: Vec<&str> = err.lines().filter(|l| l.contains("error[")).collect();
+    assert_eq!(
+        errors,
+        [
+            "./main.aye:5:27: error[E0023]: mismatched types: expected `cli.json.Value`, found `web.json.Value`"
+        ],
+        "{err}"
+    );
+}
+
+// ------------------------------------- one cimported module per header (P4.S7b)
+//
+// Packages that `@cimport` the same header with the same flags bind one
+// cimported module: one Aye type per C struct, one declaration per C
+// function. Headers whose bindings differ stay two modules (E0096 when they
+// declare one function twice). Skipped where libclang is missing.
+
+fn no_libclang(test: &str) -> bool {
+    let missing = !aye::cimport::libclang_available();
+    if missing {
+        eprintln!("{test}: skipped, libclang is missing");
+    }
+    missing
+}
+
+#[test]
+fn cimport_two_packages_one_system_header() {
+    if no_libclang("cimport_two_packages_one_system_header") {
+        return;
+    }
+    // `tests/deps/cimport/`: `app` -> path packages `a` and `b`, each
+    // `@cimport("time.h")` and calls `timegm`; `b.day_of` takes the
+    // `struct tm` that `a.make` returns.
+    let n = Nested::of("cimport", "system");
+    let want = n.read("app.out");
+    let (out, err, code) = n.aye(&["run"]);
+    assert_eq!((out.as_str(), code), (want.as_str(), Some(0)), "{err}");
+    assert!(!err.contains("error["), "{err}");
+}
+
+/// `pt.h`: a struct and a function that takes a pointer to it. `field` is
+/// one more field (empty for none).
+fn pt_h(field: &str) -> String {
+    format!(
+        "struct twopt {{\n    int x;\n    int y;\n{field}}};\nint twopt_sum(const struct twopt *p);\n"
+    )
+}
+
+/// `pt.aye` of each `json` archive: its own `@cimport` of its own `pt.h`.
+const PT_AYE: &str = "@link(\"twopt\")\n\nlet c = @cimport(\"pt.h\")\n\npub fn pt_sum(x: i32, y: i32) c_int {\n    var p = @zeroed(c.twopt)\n    p.x = x\n    p.y = y\n    return c.twopt_sum(&p)\n}\n";
+
+/// `sum.aye` of `web` and of `cli`: calls its own copy of `json`.
+const SUM_AYE: &str =
+    "import json\n\npub fn sum(x: i32, y: i32) c_int {\n    return json.pt_sum(x, y)\n}\n";
+
+/// The app calls `web.sum` (json 1.0) and `cli.sum` (json 1.1).
+const SUM_MAIN: &str = "import web\nimport cli\n\npub fn main() {\n    @println(web.sum(1, 2))\n    @println(cli.sum(5, 7))\n}\n";
+
+#[test]
+fn cimport_two_copies_one_header_with_a_struct() {
+    if no_libclang("cimport_two_copies_one_header_with_a_struct") {
+        return;
+    }
+    let h = pt_h("");
+    let json: Files = &[("pt.h", &h), ("pt.aye", PT_AYE)];
+    let w = Web::two("cimport", json, &[("sum.aye", SUM_AYE)]);
+    w.write_app("main.aye", SUM_MAIN);
+    // `libtwopt.a`, found by clang through LIBRARY_PATH.
+    let lib = w.dir.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("pt.h"), &h).unwrap();
+    std::fs::write(
+        lib.join("twopt.c"),
+        "#include \"pt.h\"\nint twopt_sum(const struct twopt *p) { return p->x + p->y; }\n",
+    )
+    .unwrap();
+    let cc = |args: &[&str]| {
+        let ok = Command::new(args[0])
+            .current_dir(&lib)
+            .args(&args[1..])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "{args:?} failed");
+    };
+    cc(&["clang", "-c", "twopt.c", "-o", "twopt.o"]);
+    cc(&["ar", "rcs", "libtwopt.a", "twopt.o"]);
+    let (out, err, code) = w.aye_env(&["run"], &[("LIBRARY_PATH", &lib)]);
+    assert_eq!((out.as_str(), code), ("3\n12\n", Some(0)), "{err}");
+    assert!(!err.contains("error["), "{err}");
+}
+
+#[test]
+fn cimport_two_headers_that_differ_stay_two_modules() {
+    if no_libclang("cimport_two_headers_that_differ_stay_two_modules") {
+        return;
+    }
+    // json 1.1's `struct twopt` has one more field: two C APIs under one
+    // function name, a true conflict.
+    let (h10, h11) = (pt_h(""), pt_h("    int z;\n"));
+    let w = Web::two_json(
+        "cimport-differ",
+        &[("pt.h", &h10), ("pt.aye", PT_AYE)],
+        &[("pt.h", &h11), ("pt.aye", PT_AYE)],
+        &[("sum.aye", SUM_AYE)],
+    );
+    w.write_app("main.aye", SUM_MAIN);
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    let errors: Vec<&str> = err.lines().filter(|l| l.contains("error[")).collect();
+    assert_eq!(errors.len(), 1, "{err}");
+    assert!(errors[0].contains("error[E0096]"), "{err}");
+    assert!(errors[0].contains("C function `twopt_sum`"), "{err}");
+}
+
+#[test]
+fn cimport_same_header_that_includes_different_files_stays_two_modules() {
+    if no_libclang("cimport_same_header_that_includes_different_files_stays_two_modules") {
+        return;
+    }
+    // Both copies ship the same `pt.h`, which includes `ptdef.h` from its
+    // own directory; the two `ptdef.h` differ. The headers' text is the
+    // same and their bindings are not: two modules.
+    let pt = "#include \"ptdef.h\"\nint twopt_sum(const struct twopt *p);\n";
+    let def = |field: &str| format!("struct twopt {{\n    int x;\n    int y;\n{field}}};\n");
+    let (d10, d11) = (def(""), def("    int z;\n"));
+    let w = Web::two_json(
+        "cimport-include",
+        &[("pt.h", pt), ("ptdef.h", &d10), ("pt.aye", PT_AYE)],
+        &[("pt.h", pt), ("ptdef.h", &d11), ("pt.aye", PT_AYE)],
+        &[("sum.aye", SUM_AYE)],
+    );
+    w.write_app("main.aye", SUM_MAIN);
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    let errors: Vec<&str> = err.lines().filter(|l| l.contains("error[")).collect();
+    assert_eq!(errors.len(), 1, "{err}");
+    assert!(errors[0].contains("error[E0096]"), "{err}");
+    assert!(errors[0].contains("C function `twopt_sum`"), "{err}");
+}
+
+// ------------------------------------------ `aye test` of a tree of packages (P4.S8)
+//
+// `aye test` in the top directory of `tests/deps/nested/`: every package
+// directory is a root of its own (decision K4, point 13), so each of the
+// five packages' tests runs once, `json`'s too although `web` and `cli`
+// both reach it. The lines of a test name its package by its path from
+// the top (`json: ...`).
+
+/// The lines of `out` that report a test.
+fn test_lines(out: &str) -> Vec<&str> {
+    out.lines().filter(|l| l.starts_with("test \"")).collect()
+}
+
+#[test]
+fn aye_test_at_the_top_runs_each_package_once() {
+    let n = Nested::new("aye-test-top");
+    let (out, err, code) = n.aye_in("", &["test"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let names: Vec<&str> = test_lines(&out)
+        .iter()
+        .map(|l| l.split(" ... ").next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "test \"app: app own test\"",
+            "test \"cli: cli own test\"",
+            "test \"json: json own test\"",
+            "test \"util: util own test\"",
+            "test \"web: web own test\"",
+        ],
+        "{out}"
+    );
+    assert!(
+        test_lines(&out).iter().all(|l| l.contains(" ... ok (")),
+        "{out}"
+    );
+    assert_eq!(out.matches("json own test").count(), 1, "{out}");
+    assert!(out.contains("\n5 passed; 0 failed; 5 modules; "), "{out}");
+}
+
+#[test]
+fn aye_test_in_web_runs_webs_tests_with_its_own_deps() {
+    let n = Nested::new("aye-test-web");
+    // `web`'s own `aye.toml` names another `util`: its test sees it.
+    n.write(
+        "util2/util.aye",
+        "pub fn inc(n: i64) i64 {\n    return n + 100\n}\n",
+    );
+    let toml = n
+        .read("web/aye.toml")
+        .replace("\"../util\"", "\"../util2\"");
+    n.write("web/aye.toml", &toml);
+    let web = n
+        .read("web/web.aye")
+        .replace("@expectEqual(2, make(1).n)", "@expectEqual(101, make(1).n)");
+    n.write("web/web.aye", &web);
+    let (out, err, code) = n.aye_in("web", &["test"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(test_lines(&out).len(), 1, "{out}");
+    assert!(out.starts_with("test \"web own test\" ... ok ("), "{out}");
+    assert!(out.contains("\n1 passed; 0 failed; 1 modules; "), "{out}");
+}
+
+#[test]
+fn aye_test_at_the_top_reports_a_failing_json_test_once() {
+    let n = Nested::new("aye-test-fail");
+    let json = n
+        .read("json/json.aye")
+        .replace("@expectEqual(0, hits)", "@expectEqual(1, hits)");
+    n.write("json/json.aye", &json);
+    let (out, err, code) = n.aye_in("", &["test"]);
+    assert_eq!((code, err.as_str()), (Some(1), ""), "{out}");
+    assert!(
+        out.contains("test \"json: json own test\" ... FAILED ("),
+        "{out}"
+    );
+    assert!(
+        out.contains("    ./json/json.aye:8:5: assertion failed: expected 1, found 0\n"),
+        "{out}"
+    );
+    assert_eq!(out.matches("FAILED").count(), 1, "{out}");
+    assert_eq!(out.matches("json own test").count(), 1, "{out}");
+    assert!(out.contains("\n4 passed; 1 failed; 5 modules; "), "{out}");
+}

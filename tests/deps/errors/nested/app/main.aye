@@ -1,5 +1,0 @@
-import lib
-
-pub fn main() {
-    @println(lib.one())
-}

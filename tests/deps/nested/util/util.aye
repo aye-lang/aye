@@ -1,0 +1,7 @@
+pub fn inc(n: i64) i64 {
+    return n + 1
+}
+
+test "util own test" {
+    @expectEqual(2, inc(1))
+}

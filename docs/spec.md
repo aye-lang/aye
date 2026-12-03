@@ -598,6 +598,11 @@ pub fn main() {
   and `@linkOptional` libraries, the system's headers (the macOS SDK) and
   Homebrew's. Not found, or with errors: E0113. `@cimport` declares; the
   library is still linked with `@link`.
+- Every file and package that `@cimport`s the same header with the same
+  flags gets the same module (one Aye type per C struct, so a `c.tm` made
+  in one directory can be passed to another). Two headers that differ
+  (or that include different files) are two modules, so one C function
+  declared by both is E0096.
 - What it declares (`aye cimport header.h` prints it):
   - functions: `pub extern fn` with C's types (`int` is `c_int`, `size_t`
     `usize`, `char *` and `void *` `?[*]u8`, `const T *` `?*T`, `T *`
@@ -1567,30 +1572,62 @@ tinyjson = { url = "https://example.com/tinyjson-1.2.tar.gz" }
   `import tinyjson.parse` is its `parse/` directory. Other first names
   are `std` or directories under the root, as before. Messages show
   `tinyjson.parse.Value`.
-- Inside a dependency, imports are rooted at its own top directory; it
-  sees std and its own modules only. A dependency with a non-empty
-  `[deps]` of its own is E0123 (not supported yet).
-- A key that is `std`, a keyword, or also a directory under the root is
-  E0120: rename the key.
+- Inside a dependency, imports are rooted at its own top directory: the
+  first name of an import is `std`, one of the dependency's own `[deps]`
+  keys, or one of its own directories. It never sees the app's keys
+  (`import util` in the app, when only `web` names `util`, is E0081).
+- A dependency may have `[deps]` of its own, at any depth; a path is
+  relative to the `aye.toml` that names it.
+- A package is its directory: a path dependency's directory, or for a
+  URL the archive's SHA-256. Two keys that reach one package (a diamond)
+  share it: one copy of its code, its globals and its types. Two
+  different archives are two packages, with two sets of types, even of
+  "the same" library; there is no version resolution.
+- Messages and `aye doc` show a package by its keys from the app, joined
+  by `.`: `web.json.Value` is in the `json` dependency of `web`. A package
+  reached by several chains has one name, the shortest (the first in
+  sorted order among equals), everywhere: if `cli` and `web` both depend
+  on one `json`, it is `cli.json`, in errors in `web`'s code too.
+- A key that is `std`, a keyword, or also a directory of the same package
+  is E0120: rename the key.
+- In a package from an archive, a `path` dependency must stay inside that
+  archive (`vendor/inner`), and may not be absolute: else E0129 at its
+  line. Packages that depend on each other in a circle (or a path back to
+  the app) are E0130, at the line that closes it:
+  ``../b/aye.toml:4:1: error[E0130]: packages form a cycle: `app` -> `a` (path ../a) -> `a.b` (path ../b) -> `a` ``.
 - `aye build` (no path means `.`) downloads what is missing and writes
-  `aye.lock` next to `aye.toml`, one SHA-256 (lowercase hex of the
-  archive's bytes, as `shasum -a 256` prints it) per URL dependency:
+  `aye.lock` next to the app's `aye.toml`: one SHA-256 (lowercase hex of
+  the archive's bytes, as `shasum -a 256` prints it) per URL package
+  reached, direct or not, named by its chain with `-` for `.`. For an app
+  whose URL dependency `web` has a URL dependency `json`:
 
 ```
 # Written by aye build. Commit it; do not edit it.
 [deps]
-tinyjson = { url = "https://example.com/tinyjson-1.2.tar.gz", sha256 = "9f2c...64 hex digits" }
+web = { url = "https://example.com/web-1.0.tar.gz", sha256 = "8807...64 hex digits" }
+web-json = { url = "https://example.com/json-0.3.tar.gz", sha256 = "73eb..." }
 ```
 
-- A locked archive whose bytes hash differently is E0122; if the change
-  is intended, delete its line in `aye.lock` and build again. A changed
-  `url` gets a new entry. Path dependencies are not locked. A new entry is
-  announced on stderr (`aye.lock: tinyjson sha256 <hex>`), never on stdout.
-  A malformed `aye.lock` is E0119, with or without URL dependencies.
-- Archives are unpacked into `$AYE_CACHE` (else `$XDG_CACHE_HOME/aye`, else `~/.cache/aye`) under
-  `sha256/<hex>/`. When every URL dependency is locked and cached, the
-  build uses no network. A dependency that cannot be read or downloaded
-  is E0121.
+- Lines are matched by `url` (the name is a label; it is renamed when
+  the chain changes). The lock is written only when the whole graph
+  resolved without an error, and then holds exactly the URL packages
+  reached. A dependency's own `aye.lock` is not read. Path dependencies
+  are not locked.
+- A locked archive whose bytes hash differently is E0122 at the line
+  that names it; if the change is intended, delete its line in
+  `aye.lock` (the message names it: `web-json`) and build again. A new
+  line is announced on stderr (`aye.lock: web-json sha256 <hex>`), never
+  on stdout. A malformed `aye.lock` is E0119.
+- Archives are unpacked into `$AYE_CACHE` (else `$XDG_CACHE_HOME/aye`,
+  else `~/.cache/aye`) under `sha256/<hex>/`. When every URL package is
+  locked and cached, the build uses no network. A dependency that cannot
+  be read or downloaded is E0121.
+- `aye doc --signatures <key>` prints a dependency's top module and every
+  module under it; `<key>.<module>` one module; a chain (`web.json`) a
+  dependency of a dependency. They mix with std modules in one call. The
+  header is the package's one name, so in the diamond above
+  `aye doc --signatures web.json std.path` prints `// module cli.json`
+  first. An argument that fails is reported and the others still print.
 
 ## 13. Tests
 

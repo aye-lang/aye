@@ -1,0 +1,16 @@
+// `struct tm` is in the prototype of `timegm`.
+let c = @cimport("time.h")
+
+// 2000-01-`day` 00:00 UTC, as a `struct tm`.
+pub fn make(day: i32) c.tm {
+    var t = @zeroed(c.tm)
+    t.tm_year = 100
+    t.tm_mday = day
+    return t
+}
+
+// Seconds from 1970 to 2000-01-`day` 00:00 UTC.
+pub fn secs(day: i32) i64 {
+    var t = make(day)
+    return c.timegm(&mut t)
+}

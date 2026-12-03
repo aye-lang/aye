@@ -23,10 +23,10 @@ use crate::ast::{self, ArmBody, ExprKind, Item as AstItem, StmtKind, TypeExprKin
 use crate::codes::*;
 use crate::diag::{Error, Span};
 use crate::driver::Target;
-use crate::manifest::{self, LockEntry, ManifestFile, Source};
-use crate::{cimport, fetch, lexer, parser};
+use crate::manifest::ManifestFile;
+use crate::{cimport, fetch, lexer, parser, pkg};
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// A source file of the program.
 pub struct SourceFile {
@@ -271,8 +271,15 @@ struct Decl {
 }
 
 struct Module {
-    /// `""` for the root, `util`, `std.fs`.
+    /// `""` for the root, `util`, `std.fs`, `web.json.parse`: the package's
+    /// chain, then `rel`.
     path: String,
+    /// The package (an index into `Loader::pkgs`); `None` for std and the
+    /// modules made by `@cimport`.
+    pkg: Option<usize>,
+    /// The directories under the package's top one, joined by `.` (`""` for
+    /// its top module); for std and `@cimport` modules, the path.
+    rel: String,
     files: Vec<usize>,
     items: HashMap<String, Decl>,
     /// `let c = @cimport(...)` declarations, with their files.
@@ -300,29 +307,6 @@ enum Res {
     /// Not a top-level name or an import: a local, a type parameter, a
     /// predeclared name, or unknown (sema decides).
     Unresolved,
-}
-
-/// `path` without `.` and `a/..` components (no symbolic links are followed).
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir
-                if out
-                    .components()
-                    .next_back()
-                    .is_some_and(|l| matches!(l, Component::Normal(_))) =>
-            {
-                out.pop();
-            }
-            c => out.push(c),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        out.push(".");
-    }
-    out
 }
 
 /// An error that was already reported.
@@ -435,31 +419,24 @@ fn rebuild(first: String, span: Span, rest: &[(String, Span)]) -> ast::Expr {
     e
 }
 
-/// A dependency of `aye.toml`: `import key` is the `.aye` files in `dir`.
-struct DepDir {
-    key: String,
+/// A package of the program: the root's, and each one of the package
+/// graph (`pkg::resolve`), at the same index.
+struct Pkg {
+    /// The keys from the root, joined by `.`; `""` for the root.
+    chain: String,
+    /// Its top directory: `import x` in it is `dir/x`. The root's is the
+    /// root module's directory.
     dir: PathBuf,
-}
-
-/// The URL dependencies of a manifest while they are fetched.
-struct UrlDeps {
-    /// The manifest, for the spans of the errors.
-    file: u16,
-    /// The entries of `aye.lock` that was read.
-    old: Vec<LockEntry>,
-    /// The cache directory, if one can be found.
-    cache: Option<PathBuf>,
-    /// The archives had so far, with the line of the dependency.
-    pinned: Vec<(LockEntry, Span)>,
+    /// Its `[deps]` keys with their packages; `None` when the dependency
+    /// could not be had (already reported).
+    keys: Vec<(String, Option<usize>)>,
 }
 
 struct Loader<'a> {
     /// The root module's directory: `import a.b` is `base/a/b`.
     base: &'a Path,
-    /// The dependencies of the root module's manifest.
-    deps: Vec<DepDir>,
-    /// Keys of dependencies that could not be had (already reported).
-    broken_deps: Vec<String>,
+    /// The packages, the root's first.
+    pkgs: Vec<Pkg>,
     /// The cache of URL dependencies; `None` is the environment's.
     cache: Option<PathBuf>,
     /// Add the doc comments' examples as tests (`aye test`).
@@ -473,6 +450,10 @@ struct Loader<'a> {
     by_path: HashMap<String, Option<usize>>,
     /// The modules made by `@cimport`, by request (`None` after an error).
     cimported: HashMap<String, Option<usize>>,
+    /// The modules made by `@cimport`, by what they bind: requests from
+    /// any package whose generated source, flags as written and
+    /// `pkg-config` flags are the same share one module (see `cimports`).
+    cimported_by_binding: HashMap<String, usize>,
     /// The modules each module uses, with the first import or use.
     edges: Vec<Vec<(usize, Span)>>,
     errors: Vec<Error>,
@@ -501,8 +482,11 @@ pub fn load(
 ) -> (Vec<SourceFile>, Result<ast::File, Vec<Error>>) {
     let mut l = Loader {
         base,
-        deps: Vec::new(),
-        broken_deps: Vec::new(),
+        pkgs: vec![Pkg {
+            chain: String::new(),
+            dir: base.to_path_buf(),
+            keys: Vec::new(),
+        }],
         cache,
         doc_tests,
         target,
@@ -511,6 +495,7 @@ pub fn load(
         modules: Vec::new(),
         by_path: HashMap::new(),
         cimported: HashMap::new(),
+        cimported_by_binding: HashMap::new(),
         edges: Vec::new(),
         errors: Vec::new(),
         cur: 0,
@@ -520,7 +505,7 @@ pub fn load(
         shadowed: Vec::new(),
         bound: Vec::new(),
     };
-    l.add_module(String::new(), root);
+    l.add_module(Some(0), String::new(), root);
     if let Some(mf) = manifest {
         l.add_deps(mf);
     }
@@ -676,10 +661,13 @@ impl Loader<'_> {
     }
 
     /// Parse the files of a new module and register its items.
-    fn add_module(&mut self, path: String, files: Vec<SourceFile>) -> usize {
+    fn add_module(&mut self, pkg: Option<usize>, rel: String, files: Vec<SourceFile>) -> usize {
         let m = self.modules.len();
+        let path = self.path_of(pkg, &rel);
         let mut module = Module {
             path: path.clone(),
+            pkg,
+            rel,
             files: Vec::new(),
             items: HashMap::new(),
             cimports: Vec::new(),
@@ -766,262 +754,81 @@ impl Loader<'_> {
         id
     }
 
-    /// Read the manifest `mf` of the root module and find its dependencies.
+    /// Build the package graph of the root module's manifest `mf` with its
+    /// `aye.lock` (`pkg::resolve_root`, which fetches URL packages at any
+    /// depth and writes the lock when the whole graph was had). Every
+    /// manifest becomes an aux file, then the lock; the errors are reported
+    /// in them.
     fn add_deps(&mut self, mf: ManifestFile) {
-        let text = mf.file.text.clone();
-        let id = self.add_aux(mf.file);
-        let at = |mut e: Error| {
-            e.span.file = id;
-            e
-        };
-        let manifest = match manifest::parse(&text) {
-            Ok(m) => m,
-            Err(errs) => {
-                for e in errs {
-                    self.report(at(e));
-                }
-                return;
-            }
-        };
-        let keys: Vec<String> = manifest.deps.iter().map(|d| d.key.clone()).collect();
-        let has_url = manifest
-            .deps
-            .iter()
-            .any(|d| matches!(d.source, Source::Url(_)));
-        let mut urls = UrlDeps {
-            file: id,
-            old: Vec::new(),
-            cache: None,
-            pinned: Vec::new(),
-        };
-        let mut lock_bad = false;
-        if has_url {
-            urls.cache = self.cache.clone().or_else(fetch::cache_root);
+        let cache = self.cache.clone().or_else(fetch::cache_root);
+        let rooted = pkg::resolve_root(mf, cache.as_deref());
+        let base = self.files.len() as u16;
+        for f in rooted.files {
+            self.add_aux(f);
         }
-        match manifest::read_lock(&mf.dir) {
-            Err(msg) => {
-                self.report(at(Error::new(E0119, Span::new(1, 1), msg)));
-                lock_bad = true;
+        let at = |mut s: Span| {
+            s.file += base;
+            s
+        };
+        for mut e in rooted.errors {
+            e.span = at(e.span);
+            for edit in e.fix.iter_mut().flat_map(|f| &mut f.edits) {
+                edit.start = at(edit.start);
+                edit.end = at(edit.end);
             }
-            Ok(None) => {}
-            Ok(Some(lock)) => {
-                let ltext = lock.text.clone();
-                let lid = self.add_aux(lock);
-                match manifest::parse_lock(&ltext) {
-                    Ok(old) => urls.old = old.into_iter().map(|(e, _)| e).collect(),
-                    Err(errs) => {
-                        for mut e in errs {
-                            e.span.file = lid;
-                            self.report(e);
-                        }
-                        lock_bad = true;
-                    }
-                }
-            }
+            self.report(e);
         }
-        for d in manifest.deps {
-            let key = &d.key;
-            if key == "std" || lexer::is_keyword(key) || !manifest::is_ident(key) {
-                let why = if key == "std" {
-                    "is the embedded standard library".to_string()
-                } else {
-                    "is not an identifier an `import` can name".to_string()
-                };
-                let msg = format!("the dependency key `{key}` {why}; rename the key");
-                self.report(at(Error::new(E0120, d.span, msg)));
-                continue;
-            }
-            let dir = match &d.source {
-                Source::Path(p) => {
-                    let dir = normalize(&mf.dir.join(p));
-                    if !dir.is_dir() {
-                        let msg = format!(
-                            "dependency `{key}`: the path `{p}` is not a directory (looked for {})",
-                            dir.display()
-                        );
-                        self.report(at(Error::new(E0121, d.span, msg)));
-                        self.broken_deps.push(d.key);
-                        continue;
-                    }
-                    dir
-                }
-                Source::Url(url) => {
-                    let got = if lock_bad {
-                        None
-                    } else {
-                        self.fetch_dep(&mut urls, key, url, d.span)
+        for (i, p) in rooted.packages.iter().enumerate() {
+            let keys = p
+                .keys
+                .iter()
+                .map(|k| {
+                    let to = match k.to {
+                        // A path back to the root is a cycle (E0130).
+                        pkg::To::Package(0) | pkg::To::Broken => None,
+                        pkg::To::Package(q) => Some(q),
                     };
-                    match got {
-                        Some(dir) => dir,
-                        None => {
-                            self.broken_deps.push(d.key);
-                            continue;
-                        }
-                    }
-                }
-            };
-            match ManifestFile::read(&dir) {
-                Err(msg) => {
-                    self.report(at(Error::new(E0121, d.span, msg)));
-                    self.broken_deps.push(d.key);
-                    continue;
-                }
-                Ok(None) => {}
-                Ok(Some(dm)) => {
-                    let dtext = dm.file.text.clone();
-                    let did = self.add_aux(dm.file);
-                    match manifest::parse(&dtext) {
-                        Err(errs) => {
-                            for mut e in errs {
-                                e.span.file = did;
-                                self.report(e);
-                            }
-                            self.broken_deps.push(d.key);
-                            continue;
-                        }
-                        Ok(m) if !m.deps.is_empty() => {
-                            let keys: Vec<String> =
-                                m.deps.iter().map(|x| format!("`{}`", x.key)).collect();
-                            let msg = format!(
-                                "dependency `{key}` has dependencies of its own ({}), which are not supported yet; vendor them into `{key}`, or use a version of it without them",
-                                keys.join(", ")
-                            );
-                            self.report(at(Error::new(E0123, d.span, msg)));
-                            self.broken_deps.push(d.key);
-                            continue;
-                        }
-                        Ok(_) => {}
-                    }
-                }
-            }
-            self.deps.push(DepDir { key: d.key, dir });
-        }
-        if has_url && !lock_bad {
-            self.write_lock(&mf.dir, urls, &keys);
-        }
-    }
-
-    /// The URL dependency `key`: in the cache, downloaded if need be. A
-    /// failure is reported and gives `None`.
-    fn fetch_dep(
-        &mut self,
-        urls: &mut UrlDeps,
-        key: &str,
-        url: &str,
-        span: Span,
-    ) -> Option<PathBuf> {
-        let mut span = span;
-        span.file = urls.file;
-        let locked = urls.old.iter().find(|e| e.key == key && e.url == url);
-        let Some(cache) = urls.cache.clone() else {
-            let msg = format!(
-                "dependency `{key}`: there is no cache directory; set AYE_CACHE, XDG_CACHE_HOME or HOME"
-            );
-            self.report(Error::new(E0121, span, msg));
-            return None;
-        };
-        match fetch::fetch(&cache, url, locked.map(|e| e.sha256.as_str())) {
-            Ok(got) => {
-                let entry = LockEntry {
-                    key: key.to_string(),
-                    url: url.to_string(),
-                    sha256: got.sha256,
-                };
-                urls.pinned.push((entry, span));
-                Some(got.dir)
-            }
-            Err(fetch::Fail::Unavailable(why)) => {
-                let msg = format!("dependency `{key}`: {why}");
-                self.report(Error::new(E0121, span, msg));
-                None
-            }
-            Err(fetch::Fail::Mismatch { got }) => {
-                let want = locked.map(|e| e.sha256.as_str()).unwrap_or_default();
-                let msg = format!(
-                    "dependency `{key}`: {url} hashes to {got}, but aye.lock pins {want}; if the change is intended, delete the line of `{key}` in aye.lock and build again"
-                );
-                self.report(Error::new(E0122, span, msg));
-                None
-            }
-        }
-    }
-
-    /// Write `aye.lock` if its entries changed: what was pinned now, and the
-    /// old entries of the keys that are still in `[deps]` but not pinned
-    /// (they failed). Entries of other keys are dropped.
-    fn write_lock(&mut self, dir: &Path, urls: UrlDeps, keys: &[String]) {
-        let file = urls.file;
-        let span = urls.pinned.first().map(|(_, s)| *s);
-        let mut entries: Vec<LockEntry> = urls.pinned.into_iter().map(|(e, _)| e).collect();
-        for e in &urls.old {
-            if keys.contains(&e.key) && !entries.iter().any(|n| n.key == e.key) {
-                entries.push(e.clone());
-            }
-        }
-        entries.sort_by(|a, b| a.key.cmp(&b.key));
-        let mut old = urls.old;
-        old.sort_by(|a, b| a.key.cmp(&b.key));
-        if entries == old {
-            return;
-        }
-        match manifest::write_lock(dir, &entries) {
-            Ok(()) => {
-                for e in entries.iter().filter(|e| !old.contains(e)) {
-                    eprintln!("aye.lock: {} sha256 {}", e.key, e.sha256);
-                }
-            }
-            Err(msg) => {
-                let span = span.unwrap_or(Span {
-                    file,
-                    ..Span::new(1, 1)
+                    (k.name.clone(), to)
+                })
+                .collect();
+            if i == 0 {
+                self.pkgs[0].keys = keys;
+            } else {
+                self.pkgs.push(Pkg {
+                    chain: p.chain.clone(),
+                    dir: p.dir.clone(),
+                    keys,
                 });
-                self.report(Error::new(E0121, span, msg));
             }
         }
     }
 
-    /// The dependency that module `path` belongs to, if any.
-    fn dep_of(&self, path: &str) -> Option<&DepDir> {
-        let first = path.split('.').next().unwrap_or("");
-        self.deps.iter().find(|d| d.key == first)
-    }
-
-    /// The directory of module `path`, and whether it is a dependency's.
-    fn module_dir(&self, path: &str) -> (PathBuf, bool) {
-        match self.dep_of(path) {
-            Some(d) => {
-                let rest = path.split_once('.').map_or("", |(_, r)| r);
-                (d.dir.join(rest.replace('.', "/")), true)
-            }
-            None => (self.base.join(path.replace('.', "/")), false),
+    /// The path of the module `rel` of package `pkg` (`None`: std or
+    /// `@cimport`, whose `rel` is the path).
+    fn path_of(&self, pkg: Option<usize>, rel: &str) -> String {
+        match pkg.map(|p| self.pkgs[p].chain.as_str()) {
+            None | Some("") => rel.to_string(),
+            Some(chain) if rel.is_empty() => chain.to_string(),
+            Some(chain) => format!("{chain}.{rel}"),
         }
     }
 
-    /// The module `path` (`util.sub`, `std.fs`), loaded the first time;
-    /// `None` if there is none. `span` is the use, for read errors.
-    fn module(&mut self, path: &str, span: Span) -> Option<usize> {
-        if let Some(&m) = self.by_path.get(path) {
+    /// The directory of the module `rel` of package `pkg`.
+    fn dir_of(&self, pkg: usize, rel: &str) -> PathBuf {
+        self.pkgs[pkg].dir.join(rel.replace('.', "/"))
+    }
+
+    /// The module `rel` of package `pkg` (`util.sub`; with `None`, std's
+    /// `std.fs`), loaded the first time; `None` if there is none. `span` is
+    /// the use, for read errors.
+    fn module(&mut self, pkg: Option<usize>, rel: &str, span: Span) -> Option<usize> {
+        let path = self.path_of(pkg, rel);
+        if let Some(&m) = self.by_path.get(&path) {
             return m;
         }
-        let files = if path == "std" || path.starts_with("std.") {
-            if path != "std" && !STD_FILES.iter().any(|(m, ..)| *m == path) {
-                None
-            } else {
-                Some(
-                    STD_FILES
-                        .iter()
-                        .filter(|(m, ..)| *m == path)
-                        .map(|(_, name, text)| SourceFile {
-                            name: name.to_string(),
-                            text: text.to_string(),
-                            std: true,
-                            dep: false,
-                        })
-                        .collect(),
-                )
-            }
-        } else {
-            let (dir, dep) = self.module_dir(path);
+        let files = if let Some(p) = pkg {
+            let dir = self.dir_of(p, rel);
+            let dep = p != 0;
             match std::fs::read_dir(&dir) {
                 Ok(entries) => {
                     let mut paths: Vec<_> = entries
@@ -1050,14 +857,40 @@ impl Loader<'_> {
                 }
                 Err(_) => None,
             }
+        } else if path == "std" || STD_FILES.iter().any(|(m, ..)| *m == path) {
+            Some(
+                STD_FILES
+                    .iter()
+                    .filter(|(m, ..)| *m == path)
+                    .map(|(_, name, text)| SourceFile {
+                        name: name.to_string(),
+                        text: text.to_string(),
+                        std: true,
+                        dep: false,
+                    })
+                    .collect(),
+            )
+        } else {
+            None
         };
         match files {
-            Some(files) => Some(self.add_module(path.to_string(), files)),
+            Some(files) => Some(self.add_module(pkg, rel.to_string(), files)),
             None => {
-                self.by_path.insert(path.to_string(), None);
+                self.by_path.insert(path, None);
                 None
             }
         }
+    }
+
+    /// The submodule `seg` of module `q`, loaded the first time.
+    fn submodule(&mut self, q: usize, seg: &str, span: Span) -> Option<usize> {
+        let m = &self.modules[q];
+        let rel = if m.rel.is_empty() {
+            seg.to_string()
+        } else {
+            format!("{}.{seg}", m.rel)
+        };
+        self.module(m.pkg, &rel, span)
     }
 
     /// Is `std.<seg>` (`seg` in the module `q`) a module the target lacks?
@@ -1123,8 +956,15 @@ impl Loader<'_> {
     }
 
     /// The `@cimport`s of module `m`: each name with the generated module
-    /// (made the first time a program imports a header with those flags
-    /// from that directory) and the declaration's position.
+    /// and the declaration's position.
+    ///
+    /// A cimported module is identified by what it binds, not by who asks:
+    /// two requests (from any files of any packages) share one module when
+    /// the generated Aye source is the same text and the flags as written
+    /// and the `pkg-config --cflags` of the module's libraries are the same.
+    /// So a C struct is one Aye type and a C function one declaration (else
+    /// E0096 and clang reject the two prototypes). Headers whose bindings
+    /// differ, also through a file they include, stay two modules.
     fn cimports(&mut self, m: usize) -> Vec<(String, Binding, Span)> {
         let decls = self.modules[m].cimports.clone();
         let links = self.modules[m].links.clone();
@@ -1164,6 +1004,21 @@ impl Loader<'_> {
                 None => {
                     let q = match cimport::import(&req) {
                         Ok(imp) => {
+                            let binding = crate::sha256::hex(
+                                format!(
+                                    "{}\0{:?}\0{:?}",
+                                    imp.source,
+                                    req.flags,
+                                    cimport::link_cflags(&req.links)
+                                )
+                                .as_bytes(),
+                            );
+                            if let Some(&q) = self.cimported_by_binding.get(&binding) {
+                                self.cimported.insert(key, Some(q));
+                                self.edge(q, d.span);
+                                out.push((d.name, Binding::Module(q), d.span));
+                                continue;
+                            }
                             let path = self.cimport_path(&d.name);
                             let file = SourceFile {
                                 name: imp.path.to_string_lossy().into_owned(),
@@ -1171,9 +1026,10 @@ impl Loader<'_> {
                                 std: false,
                                 dep: false,
                             };
-                            let q = self.add_module(path.clone(), vec![file]);
+                            let q = self.add_module(None, path.clone(), vec![file]);
                             // Not a module that `import` can find.
                             self.by_path.remove(&path);
+                            self.cimported_by_binding.insert(binding, q);
                             Some(q)
                         }
                         Err(cimport::Failure::NoLibclang(msg)) => {
@@ -1208,7 +1064,7 @@ impl Loader<'_> {
         let mut n = 2;
         while self.modules.iter().any(|m| m.path == path)
             || self.by_path.contains_key(&path)
-            || self.dep_of(&path).is_some()
+            || self.pkgs[0].keys.iter().any(|(k, _)| *k == path)
             || self.base.join(&path).is_dir()
         {
             path = format!("{name}{n}");
@@ -1248,49 +1104,67 @@ impl Loader<'_> {
 
     fn import_target(&mut self, path: &[(String, Span)]) -> Binding {
         let (first, span) = &path[0];
-        // In a dependency, imports start at its own top directory.
-        let pkg = match self.cur {
-            0 => None,
-            m => self.dep_of(&self.modules[m].path).map(|d| d.key.clone()),
+        // The first name is `std`, a key of the current module's package,
+        // or a directory of that package (decisions, K4 point 3).
+        let here = self.modules[self.cur].pkg.unwrap_or(0);
+        let (pkg, mut rel) = if first == "std" {
+            (None, first.clone())
+        } else {
+            match self.pkgs[here].keys.iter().find(|(k, _)| k == first) {
+                Some((_, None)) => return Binding::Bad,
+                Some((_, Some(q))) => {
+                    let q = *q;
+                    let dir = self.dir_of(here, first);
+                    if dir.is_dir() {
+                        let manifest = if here == 0 {
+                            "aye.toml".to_string()
+                        } else {
+                            self.pkgs[here].dir.join("aye.toml").display().to_string()
+                        };
+                        let msg = format!(
+                            "`{first}` names both the dependency in {manifest} and the directory {}; rename the key",
+                            dir.display()
+                        );
+                        self.report(Error::new(E0120, *span, msg));
+                        return Binding::Bad;
+                    }
+                    (Some(q), String::new())
+                }
+                None => (Some(here), first.clone()),
+            }
         };
-        let mut full = match &pkg {
-            Some(key) if first != "std" => format!("{key}.{first}"),
-            _ => first.clone(),
-        };
-        if pkg.is_none() && self.broken_deps.contains(first) {
-            return Binding::Bad;
-        }
-        if pkg.is_none() && self.dep_of(first).is_some() && self.base.join(first).is_dir() {
-            let msg = format!(
-                "`{first}` names both the dependency in aye.toml and the directory {}; rename the key",
-                self.base.join(first).display()
-            );
-            self.report(Error::new(E0120, *span, msg));
-            return Binding::Bad;
-        }
         // `import a.b` loads only the directory `a/b`: start at the deepest
         // directory of the path, so `a` is not loaded (and checked) unless
         // the program uses it. std keeps the walk, for `lacks`.
         let mut start = 1;
-        if full != "std" && !full.starts_with("std.") {
+        if let Some(p) = pkg {
             for k in (2..=path.len()).rev() {
-                let p = format!("{full}.{}", join(&path[1..k]));
-                if self.module_dir(&p).0.is_dir() {
-                    full = p;
+                let r = join(&path[1..k]);
+                let r = if rel.is_empty() {
+                    r
+                } else {
+                    format!("{rel}.{r}")
+                };
+                if self.dir_of(p, &r).is_dir() {
+                    rel = r;
                     start = k;
                     break;
                 }
             }
         }
-        let Some(mut q) = self.module(&full, *span) else {
-            if pkg.is_none() {
+        let Some(mut q) = self.module(pkg, &rel, *span) else {
+            let in_root = here == 0 && pkg == Some(0);
+            if in_root {
                 if let Some(msg) = self.root_import(first) {
                     self.report(Error::new(E0083, *span, msg));
                     return Binding::Bad;
                 }
             }
-            let dir = self.module_dir(&full).0;
-            let hint = if pkg.is_none() {
+            let dir = match pkg {
+                Some(p) => self.dir_of(p, &rel),
+                None => self.base.join(rel.replace('.', "/")),
+            };
+            let hint = if in_root {
                 self.sibling_hint(first)
             } else {
                 String::new()
@@ -1326,8 +1200,7 @@ impl Loader<'_> {
             if self.lacks(q, seg, *sp) {
                 return Binding::Bad;
             }
-            let sub = format!("{}.{seg}", self.modules[q].path);
-            match self.module(&sub, *sp) {
+            match self.submodule(q, seg, *sp) {
                 Some(s) => q = s,
                 None => {
                     let msg = self.no_submodule(q, seg);
@@ -1488,8 +1361,7 @@ impl Loader<'_> {
             if self.lacks(q, seg, *sp) {
                 return Err(silent());
             }
-            let sub = format!("{}.{seg}", self.modules[q].path);
-            match self.module(&sub, *sp) {
+            match self.submodule(q, seg, *sp) {
                 Some(s) => q = s,
                 None => {
                     return Err(Error::new(E0081, *sp, self.no_submodule(q, seg)));
@@ -1556,9 +1428,11 @@ impl Loader<'_> {
         if self.bound.contains(first) {
             return None;
         }
-        let key = self
-            .dep_of(&self.modules[self.cur].path)
-            .map(|d| format!("{}.", d.key));
+        let key = self.modules[self.cur]
+            .pkg
+            .map(|p| &self.pkgs[p].chain)
+            .filter(|c| !c.is_empty())
+            .map(|c| format!("{c}."));
         let mut found: Vec<(&String, &str)> = self
             .imports
             .iter()

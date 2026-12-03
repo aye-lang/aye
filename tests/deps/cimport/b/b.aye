@@ -1,0 +1,19 @@
+// The same header as package `a`: one cimported module, so `c.tm` here
+// is the type that `a.make` returns.
+let c = @cimport("time.h")
+
+// The day of the month of `t`, after `timegm` normalizes it.
+pub fn day_of(t: c.tm) c_int {
+    var u = t
+    let _ = c.timegm(&mut u)
+    return u.tm_mday
+}
+
+// Seconds from 1970 to 2000-02-01 00:00 UTC.
+pub fn feb() i64 {
+    var t = @zeroed(c.tm)
+    t.tm_year = 100
+    t.tm_mon = 1
+    t.tm_mday = 1
+    return c.timegm(&mut t)
+}

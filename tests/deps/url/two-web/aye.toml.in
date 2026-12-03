@@ -1,0 +1,5 @@
+# `web`, a URL package naming its own copy of `json` (1.0). @JSON10@ is replaced by the test.
+name = "web"
+
+[deps]
+json = { url = "file://@JSON10@" }

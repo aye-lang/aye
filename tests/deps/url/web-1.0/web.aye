@@ -1,0 +1,6 @@
+// The top module of the archive `web`; `json` is its own URL dependency.
+import json
+
+pub fn total(text: []u8) i64 {
+    return json.count(text) * 10
+}

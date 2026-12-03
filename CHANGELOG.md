@@ -24,6 +24,19 @@ may still change between minor versions.
   whole comments as before. The first lines of the `std.http` and
   `std.json` items whose later lines said who frees, what an error means
   or an argument's unit now say it.
+- Dependencies may have dependencies (K4): a path or URL dependency's
+  `aye.toml` may have `[deps]` of its own, at any depth, and its imports
+  name its own keys. A package is its directory (for a URL, the archive's
+  SHA-256), so a diamond shares one copy and two archives are two
+  packages; messages show a package by its keys from the app
+  (`web.json.Value`). New codes: E0129 (a path in an archive's `aye.toml`
+  leads outside the archive, or is absolute) and E0130 (packages form a
+  cycle). E0123 is retired. `aye.lock` pins every URL package reached,
+  direct or not (`web-json = { url = ..., sha256 = ... }`), matches lines
+  by `url`, is written only when the whole graph resolved, and a
+  dependency's own `aye.lock` is not read. `aye doc --signatures` takes a
+  dependency's key, `<key>.<module>` or a chain (`web.json`), mixed with
+  std modules, and goes on after an argument that fails.
 
 ### Standard library
 
@@ -49,6 +62,12 @@ may still change between minor versions.
 - `E!T` and `?T` hold the payload first, at offset 0, then the error or
   flag (Zig's layout): copying a result no longer starts with the 2-byte
   error and its padding, a store-forwarding stall on x86-64.
+- `@cimport` of one header with the same flags from files in two
+  directories, or from two packages, gives one module: one Aye type per C
+  struct. Before, each directory got its own module, so a program whose
+  `@cimport("time.h")` sat in two directories did not build (E0096 for
+  every function whose prototype names a struct), with or without
+  dependencies. Headers that differ stay two modules.
 
 ### Tools
 

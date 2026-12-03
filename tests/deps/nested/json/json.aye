@@ -1,0 +1,9 @@
+pub struct Value {
+    n: i64
+}
+
+pub var hits: i64 = 0
+
+test "json own test" {
+    @expectEqual(0, hits)
+}

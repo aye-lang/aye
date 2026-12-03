@@ -1,0 +1,4 @@
+// A package vendored inside the archive `vend`.
+pub fn two() i64 {
+    return 2
+}

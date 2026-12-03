@@ -1,0 +1,16 @@
+// A value of a `json` type made in `web` and read in `cli`, and a global
+// of `json` set through `web` and read through `cli`: one package `json`.
+import cli
+import web
+
+pub fn main() {
+    let v = web.make(41)
+    @println(cli.read(v))
+    web.bump()
+    web.bump()
+    @println(cli.hits())
+}
+
+test "app own test" {
+    @expectEqual(42, cli.read(web.make(41)))
+}

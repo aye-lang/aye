@@ -54,14 +54,15 @@ pub fn explain(code: &str) -> Option<String> {
             })
             .collect::<String>()
     };
-    Some(format!(
-        "{}: {}\n\n{}\n\nWrong:\n\n{}\nFix:\n\n{}",
-        info.code,
-        info.title,
-        info.text,
-        indent(info.wrong),
-        indent(info.fix)
-    ))
+    // A retired code, or one not reported yet, has no examples: its
+    // sections are left out, not printed empty.
+    let mut out = format!("{}: {}\n\n{}\n", info.code, info.title, info.text);
+    for (head, body) in [("Wrong", info.wrong), ("Fix", info.fix)] {
+        if !body.is_empty() {
+            out.push_str(&format!("\n{head}:\n\n{}", indent(body)));
+        }
+    }
+    Some(out)
 }
 
 codes! {
@@ -2651,49 +2652,10 @@ pub fn main() {
 "#,
 }
 E0123 = 123 {
-    "dependency with dependencies of its own",
-    "A dependency whose own `aye.toml` has a non-empty `[deps]` is not supported yet. Copy what it needs into the dependency (vendor it), or use a version of it without dependencies.",
-    r#"// file: aye.toml
-name = "app"
-
-[deps]
-a = { path = "vendor/a" }
-// file: vendor/a/aye.toml
-name = "a"
-
-[deps]
-b = { path = "../b" }
-// file: vendor/a/a.aye
-pub fn one() i64 {
-    return 1
-}
-// file: vendor/b/b.aye
-pub fn two() i64 {
-    return 1
-}
-// file: main.aye
-pub fn main() {
-    @println("hello")
-}
-"#,
-    r#"// file: aye.toml
-name = "app"
-
-[deps]
-a = { path = "vendor/a" }
-// file: vendor/a/aye.toml
-name = "a"
-
-[deps]
-// file: vendor/a/a.aye
-pub fn one() i64 {
-    return 1
-}
-// file: main.aye
-pub fn main() {
-    @println("hello")
-}
-"#,
+    "dependency with dependencies of its own (retired)",
+    "Retired: since K4 a dependency may have `[deps]` of its own, at any depth. Inside a package, the first name of an `import` is `std`, one of that package's own keys, or one of its own directories; packages that depend on each other in a circle are E0130. Older versions reported E0123 for any dependency whose `aye.toml` had a non-empty `[deps]`; now path and URL dependencies at any depth are one package graph, and the app's `aye.lock` pins every URL package reached.",
+    "",
+    "",
 }
 E0124 = 124 {
     "`match` or `if` value where every arm leaves",
@@ -2825,6 +2787,107 @@ pub fn main() {
 }
 "#,
 }
+E0129 = 129 {
+    "path dependency outside its archive",
+    "A package that came from a URL archive names a `path` dependency outside that archive, or an absolute one. The archive's SHA-256 pins only the bytes inside it, so such a path would build with files that no hash pins. Vendor the dependency into the archive, or name it by a URL of its own.",
+    r#"// file: aye.toml
+name = "app"
+
+[deps]
+lib = { url = "file:///tmp/lib.tar.gz" }
+// file: lib.tar.gz/aye.toml
+name = "lib"
+
+[deps]
+util = { path = "../util" }
+// file: main.aye
+import lib
+
+pub fn main() {
+    @println(lib.one())
+}
+"#,
+    r#"// file: aye.toml
+name = "app"
+
+[deps]
+lib = { url = "file:///tmp/lib.tar.gz" }
+// file: lib.tar.gz/aye.toml
+name = "lib"
+
+[deps]
+util = { path = "vendor/util" }
+// file: lib.tar.gz/vendor/util/util.aye
+pub fn two() i64 {
+    return 2
+}
+// file: main.aye
+import lib
+
+pub fn main() {
+    @println(lib.one())
+}
+"#,
+}
+E0130 = 130 {
+    "packages form a cycle",
+    "Packages depend on each other in a circle (or a dependency names the app's own directory), so none of them can be built first. The error is at the `[deps]` line that closes the circle, and the message shows it from the app. Move what the packages share into a package that both depend on, or merge them.",
+    r#"// file: aye.toml
+name = "app"
+
+[deps]
+a = { path = "vendor/a" }
+// file: vendor/a/aye.toml
+name = "a"
+
+[deps]
+b = { path = "../b" }
+// file: vendor/a/a.aye
+pub fn one() i64 {
+    return 1
+}
+// file: vendor/b/aye.toml
+name = "b"
+
+[deps]
+a = { path = "../a" }
+// file: vendor/b/b.aye
+pub fn two() i64 {
+    return 2
+}
+// file: main.aye
+pub fn main() {
+    @println("hello")
+}
+"#,
+    r#"// file: aye.toml
+name = "app"
+
+[deps]
+a = { path = "vendor/a" }
+// file: vendor/a/aye.toml
+name = "a"
+
+[deps]
+b = { path = "../b" }
+// file: vendor/a/a.aye
+pub fn one() i64 {
+    return 1
+}
+// file: vendor/b/aye.toml
+name = "b"
+
+[deps]
+// file: vendor/b/b.aye
+pub fn two() i64 {
+    return 2
+}
+// file: main.aye
+pub fn main() {
+    @println("hello")
+}
+"#,
+}
 }
 
 #[cfg(test)]
@@ -2859,10 +2922,25 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         // An example with a URL dependency names `file:///tmp/lib.tar.gz`:
-        // that archive is made here, and the cache is inside `dir`.
+        // that archive is made here, and the cache is inside `dir`. The
+        // archive holds `lib.aye` and the example's files whose path starts
+        // with `lib.tar.gz/`.
         let url = "file:///tmp/lib.tar.gz";
         let fetched = text.contains(url);
         let text = text.replace(url, &format!("file://{}/lib.tar.gz", dir.display()));
+        let mut files = Vec::new();
+        for part in text.split("// file: ").skip(1) {
+            let (path, body) = part.split_once('\n').unwrap();
+            let p = match path.strip_prefix("lib.tar.gz/") {
+                Some(rel) => dir.join("src/lib").join(rel),
+                None => dir.join(path),
+            };
+            files.push((p, body));
+        }
+        for (p, body) in files {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+        }
         if fetched {
             let src = dir.join("src/lib");
             std::fs::create_dir_all(&src).unwrap();
@@ -2876,12 +2954,6 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(tar.success());
-        }
-        for part in text.split("// file: ").skip(1) {
-            let (path, body) = part.split_once('\n').unwrap();
-            let p = dir.join(path);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, body).unwrap();
         }
         let main = dir.join("main.aye");
         let mut root = driver::Root::load(main.to_str().unwrap()).unwrap();
@@ -2897,6 +2969,10 @@ mod tests {
     fn examples_are_accurate() {
         let libclang = crate::cimport::libclang_available();
         for info in ALL {
+            // An entry with no wrong example is retired (E0123).
+            if info.wrong.is_empty() {
+                continue;
+            }
             // `@cimport` needs libclang; E0114's wrong example reports it
             // only where libclang is missing.
             if info.code == E0114 && libclang || !libclang && info.fix.contains("@cimport") {
@@ -2945,5 +3021,12 @@ mod tests {
             "{text}"
         );
         assert!(explain("E9999").is_none());
+    }
+
+    #[test]
+    fn explain_leaves_out_empty_sections() {
+        let text = explain("E0123").unwrap();
+        assert!(!text.contains("Wrong:") && !text.contains("Fix:"), "{text}");
+        assert!(text.ends_with(".\n"), "{text:?}");
     }
 }

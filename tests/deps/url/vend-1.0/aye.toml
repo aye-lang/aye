@@ -1,0 +1,5 @@
+# `vend`: a URL package that vendors the path dependency `inner` inside its archive.
+name = "vend"
+
+[deps]
+inner = { path = "vendor/inner" }
