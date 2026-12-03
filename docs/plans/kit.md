@@ -57,8 +57,8 @@ Decided the same day:
 | Phase | Outcome | State |
 |---|---|---|
 | P1 | `if` is an expression | done 2026-12-03 (#35, 889a6b7) |
-| P2 | the eval measures changes to existing code, and names the errors agents meet | S1–S6 done; S7, S8 open |
-| P3 | K2 for the server domain: Aye against Go, Rust and Zig | cards below; starts when P2 is merged |
+| P2 | the eval measures changes to existing code, and names the errors agents meet | done 2026-12-03 (#37, 9d21481) |
+| P3 | K2 for the server domain: Aye against Go, Rust and Zig | S1–S4 done (first table in `docs/aye-compare.md`); S5–S7 open |
 | P4 | K4: transitive dependencies | backlog |
 | P5 | media slice (image code moves out of dweller into a kit package) | backlog |
 | P6 | backprop slice (tensors, reverse-mode autodiff, CPU) | backlog |
@@ -93,6 +93,24 @@ operators only on `simd`) judged on the code P5 and P6 write, not before.
   split section; the core only got the pitfall line. A new core rule
   needs room first (backlog: move a long paragraph of section 6 or 7 to
   a split section).
+
+- 2026-12-03, P2.S7: 12 of 12 runs of the four seeded tasks passed
+  (Sonnet), with one compile error in all. No run kept a pointer or
+  slice across an `append`, every `oom_paths` run wrote the `errdefer`,
+  and no run met E0016 in the 10-file module. So at this size the rules
+  that were suspected of tripping agents (stale pointers, error paths,
+  module-wide names) did not; 3 runs per task is a small sample.
+  Declined: a `grow_iter` variant with a memory bound that invites the
+  stale slice (it would rig the task, and a debug build catches the
+  bug). Backlog: an `oom_paths` variant whose result cannot be built
+  from the existing `set` alone.
+- 2026-12-03, P3.S4: on `rest_json` the agents' Aye services lead Go,
+  Rust and Zig on requests per second, peak memory, binary size and
+  build time, and are as fast as the hand-written reference, which the
+  Rust and Zig agents' services are not. Aye is behind on what the agent
+  costs: 11 times Go's input tokens, because every run reads `aye spec`
+  (P3.S7 looks into it). The Zig agents could not read their standard
+  library (the eval's `--restricted` mode), which P3.S6 corrects.
 
 ## Cloud rules
 
@@ -329,3 +347,58 @@ column and is said beside the table. All four cards run on one branch,
 
 #### P3.S5: merge `compare-server`
 - where: the main session (PR, CI, squash merge), after P3.S4.
+
+#### P3.S6: the other languages' agents may read their standard library
+- goal: the K2 table compares agents that work as they would on a
+  developer's machine, where the standard library's source can be read.
+- serves: K2
+- depends on: P3.S5
+- checkout: `git switch --create compare-std-access --no-track origin/main`
+- files: `scripts/eval.py`, `docs/aye-compare.md`, `docs/aye-eval.md`
+- do: in P3.S4 each Zig agent was refused when it tried to read
+  `/opt/zig/lib/std` and wrote on raw syscalls instead. Find how
+  `claude -p --restricted` limits the file tools and how one more
+  directory is made readable (`claude --help`). For `--lang go`, `rust`
+  and `zig`, make the toolchain's standard library source readable (and
+  only readable) by Read, Grep and Glob: the directories that `go env
+  GOROOT`, `rustc --print sysroot` and `zig env` name. All three, so the
+  condition is the same; Aye is unchanged (its std is reached through
+  `aye doc`). Then one command per language, each inside 10 minutes, as
+  in P3.S4, for `go`, `rust` and `zig` (9 runs, no reruns), and
+  `scripts/bench/compare.sh` on each passing work directory. In
+  `docs/aye-compare.md` the rows of these three languages are replaced;
+  the P3.S4 numbers stay in one dated line each, and the text under the
+  table follows the new numbers (say what changed and what did not).
+- verify: the transcripts show how many Read, Grep or Glob calls each
+  run made inside its standard library (the count per run goes into the
+  document); `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye` → exit 0.
+- push: `compare-std-access`
+
+#### P3.S7: where the Aye agent's tokens go (diagnose, no fix)
+- goal: a breakdown that says why an Aye run of `rest_json` takes 11
+  times the input tokens of a Go run, and names the two changes that
+  would cut the most, each with its measured or computed saving.
+- serves: K1, K2
+- depends on: P3.S5
+- checkout: `git switch --create agent-cost --no-track origin/main`
+- files: `docs/aye-agent-cost.md` (new). No change to `scripts/eval.py`,
+  the spec or the compiler: the fix is the next card.
+- do: run `rest_json` 3 times in Aye and once in Go with `--keep`. From
+  the stream-json transcripts make, for each run, a table with one row
+  per turn: the tool call, the input tokens of that turn split into
+  fresh, cache write and cache read (as the transcript reports usage),
+  and what the turn added to the context (bytes of `aye spec`, of
+  `aye doc --signatures`, of file reads, of compiler output). Then the
+  sums by kind, and the cost by kind at the price the run was billed.
+  The sums must match the run's reported totals. Say which part is the
+  number of turns and which is the size of the context each turn
+  carries. Then candidates, each with a number: for example what a run
+  costs when the core of the spec and the signatures of `std.http` and
+  `std.json` arrive in one first command instead of three turns (do the
+  run by hand with a modified prompt, outside `eval.py`), or what a
+  shorter core would save per turn. Recommend two, with the saving and
+  what each would change (`aye` command, spec text, eval prompt).
+- verify: every Aye run's per-turn input tokens sum to its reported
+  total within 1%; the document has the per-kind table and two
+  recommendations with numbers.
+- push: `agent-cost`
