@@ -1,0 +1,38 @@
+// A small app on the `web` module: a home page and a notes API.
+//
+//     app [--port N]        listens on 127.0.0.1:N (8080 by default)
+
+import std.heap.General
+import web
+import web.Error
+import web.Kind
+import web.Method
+import web.Request
+import web.Response
+import web.Route
+
+fn home(req: *Request, res: *mut Response) Error!void {
+    let html = res.html()
+    try html.raw("<!doctype html><title>Notes</title><h1>Notes</h1>")
+}
+
+fn listNotes(req: *Request, res: *mut Response) Error!void {
+    try res.jsonText("{\"notes\":[]}")
+}
+
+fn addNote(req: *Request, res: *mut Response) Error!void {
+    res.status = 201
+    try res.jsonText("{\"ok\":true}")
+}
+
+pub fn main() !void {
+    var gpa = General.init()
+    defer gpa.deinit()
+    let alloc = gpa.allocator()
+    let routes = [3]Route{
+        Route { method: Method.Get, pattern: "/", handler: home },
+        Route { method: Method.Get, pattern: "/notes", handler: listNotes, kind: Kind.Api },
+        Route { method: Method.Post, pattern: "/notes", handler: addNote, kind: Kind.Api },
+    }
+    try web.run(alloc, web.portArg(alloc, 8080), routes[..], "")
+}

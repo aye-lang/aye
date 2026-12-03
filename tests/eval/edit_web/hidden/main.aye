@@ -1,0 +1,64 @@
+// The app check.sh serves: a route table with every kind of route, built on
+// the changed copy of `web/`.
+
+import std.heap.General
+import web
+import web.Error
+import web.Kind
+import web.Method
+import web.Request
+import web.Response
+import web.Route
+
+fn home(req: *Request, res: *mut Response) Error!void {
+    let html = res.html()
+    try html.raw("home")
+}
+
+fn listNotes(req: *Request, res: *mut Response) Error!void {
+    try res.jsonText("{\"notes\":[]}")
+}
+
+fn addNote(req: *Request, res: *mut Response) Error!void {
+    res.status = 201
+    try res.jsonText("{\"ok\":true}")
+}
+
+fn deleteNote(req: *Request, res: *mut Response) Error!void {
+    try res.text("deleted ")
+    try res.page.raw(req.param("id"))
+}
+
+fn customOptions(req: *Request, res: *mut Response) Error!void {
+    try res.header("X-Custom", "yes")
+    try res.text("custom options")
+}
+
+fn customGet(req: *Request, res: *mut Response) Error!void {
+    try res.text("custom get")
+}
+
+fn conflict(req: *Request, res: *mut Response) Error!void {
+    return Error.Conflict
+}
+
+fn docs(req: *Request, res: *mut Response) Error!void {
+    try res.text(req.param("path"))
+}
+
+pub fn main() !void {
+    var gpa = General.init()
+    defer gpa.deinit()
+    let alloc = gpa.allocator()
+    let routes = [8]Route{
+        Route { method: Method.Get, pattern: "/", handler: home },
+        Route { method: Method.Get, pattern: "/notes", handler: listNotes, kind: Kind.Api },
+        Route { method: Method.Post, pattern: "/notes", handler: addNote, kind: Kind.Api },
+        Route { method: Method.Delete, pattern: "/notes/[id]", handler: deleteNote, kind: Kind.Api },
+        Route { method: Method.Options, pattern: "/custom", handler: customOptions },
+        Route { method: Method.Get, pattern: "/custom", handler: customGet },
+        Route { method: Method.Get, pattern: "/fail", handler: conflict, kind: Kind.Api },
+        Route { method: Method.Get, pattern: "/docs/[...path]", handler: docs },
+    }
+    try web.run(alloc, web.portArg(alloc, 8080), routes[..], "")
+}

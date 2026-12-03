@@ -1,0 +1,44 @@
+import std
+import std.heap.General
+import http
+import http.Header
+import http.Request
+import http.Response
+import std.mem.Allocator
+
+struct App {
+    unused: u8
+}
+
+fn handle(app: *mut App, req: *Request, res: *mut Response, alloc: Allocator) {
+    let hs = alloc.alloc(Header { name: "Content-Type", value: "text/plain" }, 1) catch |e| {
+        res.status = 500
+        return
+    }
+    res.headers = hs
+    if !std.text.eql(req.path(), "/hello") {
+        res.status = 404
+        res.body = "not found\n"
+        return
+    }
+    res.body = "hello, world\n"
+}
+
+fn serve(alloc: Allocator) !void {
+    let args = try std.os.args(alloc)
+    defer alloc.free(args)
+    if args.len != 2 {
+        std.log.err("usage: hello <port>")
+        return
+    }
+    let port = try std.text.parseInt(args[1])
+    var app = App { unused: 0 }
+    var s = try http.listen(App, "127.0.0.1", port as u16, &mut app, handle)
+    try s.run(alloc)
+}
+
+pub fn main() !void {
+    var gpa = General.init()
+    defer gpa.deinit()
+    try serve(gpa.allocator())
+}

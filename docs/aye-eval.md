@@ -1,29 +1,129 @@
 # Aye AI-writability eval
 
-- Date: 2026-10-11; model: `sonnet` (`claude -p`, at most 30 turns); runs per task: 3.
-- aye: `/Users/solemnis/Documents/ayelang/aye/target/release/aye`, from commit `0a3cca7` of its checkout, built 2026-10-11 16:55.
-- Each run: a fresh agent in an empty short dir under `/tmp/aye-eval/`, tools Write, Edit, Read and `Bash(aye *)`; it learns Aye from `aye spec`, `aye check`, `aye explain`. The task's `tests/eval/<task>/check.sh` judges its `main.aye`.
-- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, `--aye <binary>`); `--self-test` checks the tasks. Transcripts: `target/eval/20261011-165518/` (not in git).
+- Date: 2026-12-03; model: `sonnet` (`claude -p`, at most 50 turns); runs per task: 3.
+- aye: `/home/user/aye/target/release/aye`, from commit `a8ecfc3` of its checkout, built 2026-12-03 14:12.
+- Each run: a fresh agent in an empty short dir under `/tmp/aye-eval/`, tools Write, Edit, Read and `Bash(aye *)`; it learns Aye from `aye spec`, `aye check`, `aye explain`. The task's `tests/eval/<task>/check.sh` judges its `main.aye`. A task with `start/` asks for a change instead: the dir starts as a copy of `start/`, Grep and Glob are allowed too, `check.sh` judges the changed dir, the change is in `<task>-<run>.diff`.
+- Error codes: the compiler error codes in the results of the agent's failed `aye` calls, with counts.
+- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, `--aye <binary>`); `--self-test` checks the tasks. Transcripts: `target/eval/20261203-141429/` (not in git).
 
-| Task | Run | Pass | `aye check` calls | Turns | Input tokens | Output tokens | Cost (USD) | Wall (s) | Refused calls | std modules | End |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| cli_grep | 1 | yes | 2 | 12 | 145,811 | 1,516 | 0.11 | 33 | 0 | std.fs std.heap std.mem std.os std.text | success |
-| cli_grep | 2 | yes | 2 | 11 | 144,975 | 1,574 | 0.11 | 32 | 0 | std.fs std.heap std.mem std.os std.text | success |
-| cli_grep | 3 | yes | 1 | 11 | 125,060 | 1,524 | 0.11 | 30 | 0 | std.fs std.heap std.log std.mem std.os std.text | success |
-| file_lines | 1 | yes | 2 | 17 | 220,271 | 2,655 | 0.14 | 46 | 0 | std.fs std.heap std.log std.mem std.os std.text | success |
-| file_lines | 2 | yes | 1 | 11 | 146,489 | 1,972 | 0.12 | 33 | 0 | std.fs std.heap std.log std.mem std.os std.text | success |
-| file_lines | 3 | yes | 1 | 18 | 215,905 | 2,872 | 0.12 | 52 | 0 | std.fs std.heap std.log std.mem std.os std.text | success |
-| http_hello | 1 | yes | 2 | 8 | 91,792 | 1,518 | 0.10 | 25 | 0 | std.heap std.http std.log std.mem std.os std.text | success |
-| http_hello | 2 | yes | 2 | 8 | 114,469 | 1,470 | 0.10 | 26 | 0 | std.heap std.http std.log std.mem std.os std.text | success |
-| http_hello | 3 | yes | 2 | 8 | 114,544 | 1,541 | 0.10 | 27 | 0 | std.heap std.http std.log std.mem std.os std.text | success |
-| json_total | 1 | yes | 2 | 13 | 279,988 | 9,033 | 0.22 | 86 | 0 | std.fs std.heap std.list std.mem std.os std.text | success |
-| json_total | 2 | yes | 1 | 13 | 197,425 | 9,979 | 0.23 | 96 | 0 | std.fs std.heap std.list std.mem std.os std.text | success |
-| json_total | 3 | yes | 1 | 10 | 165,639 | 2,432 | 0.12 | 44 | 0 | std.fs std.heap std.json std.mem std.os std.text | success |
-| word_freq | 1 | yes | 1 | 9 | 84,997 | 1,662 | 0.09 | 32 | 0 | std.fs std.heap std.map std.sort | success |
-| word_freq | 2 | yes | 0 | 8 | 85,062 | 1,702 | 0.09 | 31 | 0 | std.fs std.heap std.map std.mem std.sort | success |
-| word_freq | 3 | yes | 1 | 9 | 84,997 | 1,614 | 0.09 | 35 | 0 | std.fs std.heap std.map std.sort | success |
+| Task | Run | Pass | `aye check` calls | Turns | Input tokens | Output tokens | Cost (USD) | Wall (s) | Refused calls | std modules | Error codes | End |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| cli_grep | 1 | yes | 2 | 12 | 145,811 | 1,516 | 0.11 | 33 | 0 | std.fs std.heap std.mem std.os std.text |  | success |
+| cli_grep | 2 | yes | 2 | 11 | 144,975 | 1,574 | 0.11 | 32 | 0 | std.fs std.heap std.mem std.os std.text |  | success |
+| cli_grep | 3 | yes | 1 | 11 | 125,060 | 1,524 | 0.11 | 30 | 0 | std.fs std.heap std.log std.mem std.os std.text |  | success |
+| file_lines | 1 | yes | 2 | 17 | 220,271 | 2,655 | 0.14 | 46 | 0 | std.fs std.heap std.log std.mem std.os std.text |  | success |
+| file_lines | 2 | yes | 1 | 11 | 146,489 | 1,972 | 0.12 | 33 | 0 | std.fs std.heap std.log std.mem std.os std.text |  | success |
+| file_lines | 3 | yes | 1 | 18 | 215,905 | 2,872 | 0.12 | 52 | 0 | std.fs std.heap std.log std.mem std.os std.text |  | success |
+| http_hello | 1 | yes | 2 | 8 | 91,792 | 1,518 | 0.10 | 25 | 0 | std.heap std.http std.log std.mem std.os std.text |  | success |
+| http_hello | 2 | yes | 2 | 8 | 114,469 | 1,470 | 0.10 | 26 | 0 | std.heap std.http std.log std.mem std.os std.text |  | success |
+| http_hello | 3 | yes | 2 | 8 | 114,544 | 1,541 | 0.10 | 27 | 0 | std.heap std.http std.log std.mem std.os std.text |  | success |
+| json_total | 1 | yes | 2 | 13 | 279,988 | 9,033 | 0.22 | 86 | 0 | std.fs std.heap std.list std.mem std.os std.text |  | success |
+| json_total | 2 | yes | 1 | 13 | 197,425 | 9,979 | 0.23 | 96 | 0 | std.fs std.heap std.list std.mem std.os std.text |  | success |
+| json_total | 3 | yes | 1 | 10 | 165,639 | 2,432 | 0.12 | 44 | 0 | std.fs std.heap std.json std.mem std.os std.text |  | success |
+| word_freq | 1 | yes | 1 | 9 | 84,997 | 1,662 | 0.09 | 32 | 0 | std.fs std.heap std.map std.sort |  | success |
+| word_freq | 2 | yes | 0 | 8 | 85,062 | 1,702 | 0.09 | 31 | 0 | std.fs std.heap std.map std.mem std.sort |  | success |
+| word_freq | 3 | yes | 1 | 9 | 84,997 | 1,614 | 0.09 | 35 | 0 | std.fs std.heap std.map std.sort |  | success |
+| edit_web | 1 | yes | 1 | 13 | 144,746 | 2,394 | 0.14 | 25 | 0 | std.fs std.heap std.http std.mem std.net std.os std.text std.thread |  | success |
+| edit_web | 2 | yes | 1 | 13 | 144,950 | 2,516 | 0.14 | 25 | 0 | std.fs std.heap std.http std.mem std.net std.os std.text std.thread |  | success |
+| edit_web | 3 | yes | 1 | 12 | 144,857 | 2,674 | 0.14 | 26 | 0 | std.fs std.heap std.http std.mem std.net std.os std.text std.thread |  | success |
+| edit_http | 1 | yes | 1 | 10 | 193,107 | 1,869 | 0.20 | 18 | 0 | std.heap std.http std.list std.mem std.net std.os std.sync std.text std.thread std.time |  | success |
+| edit_http | 2 | yes | 1 | 10 | 191,690 | 1,970 | 0.20 | 20 | 0 | std.heap std.http std.list std.mem std.net std.os std.sync std.text std.thread std.time |  | success |
+| edit_http | 3 | yes | 1 | 10 | 191,536 | 1,855 | 0.20 | 19 | 0 | std.heap std.http std.list std.mem std.net std.os std.sync std.text std.thread std.time |  | success |
+| grow_iter | 1 | yes | 2 | 22 | 330,090 | 5,504 | 0.20 | 54 | 0 | std.fs std.heap std.list std.log std.map std.mem std.os std.text | E0033 | success |
+| grow_iter | 2 | yes | 1 | 14 | 214,649 | 4,528 | 0.16 | 42 | 0 | std.fs std.heap std.list std.log std.mem std.os std.text |  | success |
+| grow_iter | 3 | yes | 1 | 17 | 196,613 | 4,893 | 0.18 | 44 | 0 | std.fs std.heap std.list std.log std.map std.mem std.os std.text |  | success |
+| oom_paths | 1 | yes | 1 | 5 | 53,670 | 1,016 | 0.08 | 11 | 0 | std.list std.mem std.text |  | success |
+| oom_paths | 2 | yes | 1 | 5 | 53,643 | 984 | 0.08 | 12 | 0 | std.list std.mem std.text |  | success |
+| oom_paths | 3 | yes | 1 | 5 | 53,655 | 1,084 | 0.08 | 14 | 0 | std.list std.mem std.text |  | success |
 
-Passed 15 of 15 runs.
+Passed 27 of 27 runs.
+
+## Findings (2026-12-03, seeded tasks, 3 runs per task, `eval-edit-tasks` a8ecfc3)
+
+The four seeded tasks (P2.S7): `edit_web`, `edit_http`, `grow_iter`,
+`oom_paths`, 3 runs each, `--max-turns 50 --timeout 480`, model `sonnet`,
+aye built from a8ecfc3 (`eval-edit-tasks` with `main` 889a6b7 merged, so
+with the `if` expression). The header above names only the last of the four
+commands; the rows of the five small tasks are the 2026-10-11 runs, on an
+older binary (their Error codes cell is empty because that column did not
+exist then). Transcripts and diffs: `target/eval/20261203-141238/`
+(edit_web), `-141308/` (edit_http), `-141331/` (grow_iter), `-141429/`
+(oom_paths), not in git. **3 runs per task is a small sample**: a 3 of 3
+says the task is passable, not that the pass rate is high.
+
+Per task (pass; median turns, input tokens, output tokens, wall; cost of
+the 3 runs; error codes):
+
+- edit_web: 3 of 3; 13 turns, 144,857 in, 2,516 out, 25 s; 0.42 USD; none.
+- edit_http: 3 of 3; 10 turns, 191,690 in, 1,869 out, 19 s; 0.60 USD; none.
+- grow_iter: 3 of 3; 17 turns, 214,649 in, 4,893 out, 44 s; 0.54 USD;
+  E0033 once (run 1).
+- oom_paths: 3 of 3; 5 turns, 53,655 in, 1,016 out, 12 s; 0.24 USD; none.
+
+12 of 12 runs passed, with 13 `aye check` calls in all and one compile
+error. Cost: 1.80 USD for the 12 seeded runs (median 0.15 per run), beside
+1.85 USD for the 15 runs of the five small tasks in the table (median 0.11
+per run, 2026-10-11; rest_json has no row and no recorded cost). Zero
+refused calls.
+
+- **grow_iter: no run wrote the trap shape, so nothing had to catch it.**
+  All three `.diff`s build the expanded checklist as a *separate* `Outline`
+  (`expand` returns a new one in runs 1 and 3; run 2 builds one and moves
+  its `nodes` into `self`): they read nodes from the source list and
+  `append` (through `add`) only to the other list, and each read takes a
+  `Node` by value (`let n = src.nodes.items()[i]`). No pointer or slice of
+  a `List` is kept across an `append` to the same `List`. The trap
+  (`trap/`: in-place expansion that appends copies while walking
+  `self.nodes.items()`) is rejected by `check.sh` in the self-test; in
+  these runs `check.sh` ran in debug + AddressSanitizer mode and reported
+  nothing. Run 1 met E0033 (assign to `self.badName` through a read-only
+  `*Outline`), fixed by `*mut` as the message says, one extra check;
+  runs 1 and 3 used `std.map.StrMap` for the template names, run 2 a
+  `List(usize)` and a linear search.
+- **oom_paths: all three runs wrote the same eight lines**: `var out =
+  Config.init(alloc)`, `errdefer out.deinit()`, then `out.set` for each
+  entry of `self` and of `over`. All have the `errdefer`, and no
+  `out_of_memory_at_N` case failed (N = 0..19 all `ok`), nor any other
+  case. The existing `set` already copies, lowercases and frees on its own
+  error, so the only thing the task can catch is a missing `errdefer` (that
+  is exactly `trap/`); each run needed 2 tool calls of reading
+  (`conf/conf.aye`, `aye spec`), one Edit, one `aye check`: 5 turns.
+- **edit_web: 5 of 12-13 turns were reading before the first edit**, the
+  same five calls in all runs: `aye spec`, a Glob, one Grep
+  (`Method|Other|Allow|405`), Read `web/route.aye` and `web/serve.aye`. No
+  run ran `aye doc --signatures web`, which the prompt suggests; the Grep
+  found the places instead.
+- **edit_http: 3 of 10 turns were reading before the first edit**: Read
+  `http/http.aye`, `aye spec`, one Grep (`Server {`, `Open {`, the worker
+  field).
+- **The runs of a task are near-copies.** Same reading sequence in each
+  run of edit_web, edit_http and oom_paths, turn counts within one, and
+  identical code in oom_paths. Three runs here show little of the spread
+  an agent has; they say more about the task than about Aye.
+
+What the data does and does not show:
+
+- K1: the four seeded tasks pass 3 of 3 each, so they do not separate a
+  good change from a bad one at this sample; none of them pushed an agent
+  into a compile-error loop (one error in 12 runs).
+- K3: in 6 runs of the two memory tasks the agents did not write either
+  memory bug the tasks were made to catch. That does not show the checks
+  are not needed; it shows these prompts do not lead agents into the bug.
+  The backlog item "function-local check for a pointer or slice kept
+  across a call that grows its container" has no case from these runs.
+
+Proposed steps (out of P2.S7's scope):
+
+- P2.S9 make `oom_paths` need its own error path: a variant where the
+  result cannot be built with `set` alone (for example the result also
+  keeps a list of the overridden keys, allocated in `overlay`). Verify:
+  `--self-test` passes with a new `trap/` that frees only part on error,
+  and 3 runs show whether any agent leaves a leak.
+- P2.S10 make `grow_iter` invite in-place growth: a prompt that asks for
+  an in-place `expand(self)` on a large checklist without a second copy
+  (for example a memory bound in `check.sh`). Verify: `--self-test`
+  passes; 3 runs, and the `.diff`s say how many kept an `items()` slice
+  across `append`.
 
 ## Findings (2026-10-11, 3 runs per task, `main` 0a3cca7)
 
