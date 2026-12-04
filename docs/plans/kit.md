@@ -63,6 +63,8 @@ Decided the same day:
 | P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | in design: P5.S1 (`docs/decisions.md`, "The image package (P5)"); cards below, branch `kit-image` |
 | P6 | backprop slice (tensors, reverse-mode autodiff, CPU) | backlog |
 | P7 | K6: release | backlog |
+| P8 | K3: trust | P8.S1 done 2026-12-04 (#48 78dbc67: std.testing.FailingAllocator and checkAllocationFailures); open: a stale pointer into a grown List is caught only in debug mode |
+| P9 | fixes from an outside review (2026-12-04) | S1 to S4 on branch review-fixes, pending its merge: P9.S1 d26668b, P9.S2 da3d8a4, P9.S3 c734325, P9.S4 d17ce02 and the documents |
 
 Backlog entries that already have a reason: `std.testing.FailingAllocator`
 and an `aye test` mode that fails each allocation in turn (P2.S5 had to
@@ -130,6 +132,28 @@ Added 2026-12-04, from P5.S1:
   folder and `aye.toml` has no field for a subdirectory.
 - WebP (2,957 lines in dweller's `browser/image/`) and ICO into
   `kit/image` once its API has held through P5's K2 runs.
+
+Added 2026-12-04, from P8 and P9:
+
+- An allocator written in Aye cannot pass the requested alignment on to
+  its parent, nor see where an allocation was made (P8.S1:
+  `FailingAllocator` over an arena may hand out unaligned memory, and its
+  leak message names an allocation index, not a line; matters for image
+  and tensor buffers).
+- `std.testing` gives a test the directory of its package (P5.S2: the
+  image package's tests try two fixture paths because a test cannot know
+  where it runs from).
+- `if` and `match` expressions with constant operands as a global's
+  initializer (P9.S2: they are rejected whole today, E0089).
+- An `aye test` mode that fails each allocation in turn without the test
+  asking (P8.S1's commit message says what it needs from the runner and
+  the C test allocator).
+- CI: a job that no macOS runner picks up is cancelled and makes the run
+  fail (six times on 2026-12-03 and 04, each fixed by `gh run rerun
+  --failed`): rerun such jobs automatically, if it goes on.
+- dweller's JPEG decode scaled at decode loses chroma resolution for
+  subsampled files (found and fixed in the kit's copy in P5.S3; dweller
+  gets the fix when it adopts the package).
 
 ## Findings so far
 
@@ -216,6 +240,17 @@ Added 2026-12-04, from P5.S1:
 - 2026-12-04, CI: the `downstream` job was run on the branch with
   `workflow_dispatch` after P4.S3 (94dc8f8) and after P4.S7b (c131f00); both
   succeeded.
+- 2026-12-04, P9: an outside review of the compiler at 889a6b7 (by
+  another model, given to the main session as a file) reported six items.
+  Four were true defects and are P9: `aye test --filter` hid a module
+  that does not compile (P9.S1 d26668b), `&&` and `||` did not
+  short-circuit in a global's initializer (P9.S2 da3d8a4), a float at the
+  edge of an integer's range did not convert (P9.S3 c734325), and
+  `--json` printed nothing when the command line failed (P9.S4 d17ce02).
+  The fifth (dependencies of dependencies) had landed in #46 before the
+  review was read; the sixth (a failing allocator in std) was P8.S1, in
+  progress when it was read. Each of the four was confirmed by a test
+  that failed before the fix.
 
 ## Cloud rules
 
