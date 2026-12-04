@@ -57,7 +57,7 @@ fn backwardFrom(t: *mut Tape, out: Var, seed: []f32) TensorError!void {
         if wanted[i] {
             let n = nodes[i]
             let gi = grads[at[i]..at[i] + n.value.len]
-            backOne(nodes, wanted, at, grads, n, gi)
+            try backOne(t, nodes, wanted, at, grads, n, gi)
         }
     }
     for i in 0..nodes.len {
@@ -72,7 +72,7 @@ fn backwardFrom(t: *mut Tape, out: Var, seed: []f32) TensorError!void {
 
 // Adds the gradient `gi` of node `n` into the gradients of its operands
 // that lead to a param.
-fn backOne(nodes: []TapeNode, wanted: []bool, at: []usize, grads: []mut f32, n: TapeNode, gi: []f32) {
+fn backOne(t: *mut Tape, nodes: []TapeNode, wanted: []bool, at: []usize, grads: []mut f32, n: TapeNode, gi: []f32) TensorError!void {
     match n.op {
         .Input, .Param => {
         }
@@ -82,7 +82,7 @@ fn backOne(nodes: []TapeNode, wanted: []bool, at: []usize, grads: []mut f32, n: 
             // out (m x n) = a (m x k) times b (k x n).
             if wanted[n.a] {
                 let ga = grads[at[n.a]..at[n.a] + a.value.len]
-                matmulAddNT(gi, b.value, ga, a.rows, b.cols, a.cols)
+                try matmulAddNT(t, gi, b.value, ga, a.rows, b.cols, a.cols)
             }
             if wanted[n.b] {
                 let gb = grads[at[n.b]..at[n.b] + b.value.len]
