@@ -1,0 +1,77 @@
+name: Kit hosted verification
+
+on:
+  push:
+    branches: [kit-hosted-verification]
+    paths: [.github/workflows/kit-hosted-verification.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.slice }} on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - slice: image
+            revision: be55723ad3c0f17901dfea73afbd801d35e3f086
+          - slice: tensor
+            revision: 6a9fcbd2c00efabd3a2049d7d45e602db98fe5fa
+          - slice: sqlite
+            revision: 7bb6a1f64c9fb71b572b18bd6a4bcfa55dc9bd33
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Install toolchains and build the compiler
+        run: |
+          sh scripts/setup-ubuntu.sh
+          sudo apt-get update
+          sudo apt-get install -y python3-venv libharfbuzz-dev libbrotli-dev
+          cargo build --locked --release
+          echo "$PWD/target/release" >> "$GITHUB_PATH"
+      - name: Check SQLite handlers and HTTP transport across a restart
+        if: matrix.slice == 'sqlite'
+        run: |
+          aye test kit/examples/sqlite-value --leak-check
+          aye build --mode fast kit/examples/sqlite-value -o "$RUNNER_TEMP/sqlite-value"
+          python3 scripts/bench/sqlite_value.py --http-smoke "$RUNNER_TEMP/sqlite-value"
+      - name: Check package and format suites
+        if: matrix.slice != 'sqlite'
+        run: cargo test --release --test kit --test fmt
+      - name: Check all four thumbnail references
+        if: matrix.slice == 'image'
+        run: |
+          python3 scripts/eval.py --self-test --tasks thumb --aye "$PWD/target/release/aye"
+          scripts/bench/compare.sh thumb aye tests/eval/thumb/solution.aye > "$RUNNER_TEMP/thumb.json"
+          python3 - "$RUNNER_TEMP/thumb.json" <<'PYTHON'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              row = json.load(f)
+          assert row["passed"] == 10 and not row["failed"] and len(row["runs_wall_s"]) == 5, row
+          PYTHON
+          cat "$RUNNER_TEMP/thumb.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check pinned downstream browser and sockets
+        if: matrix.slice == 'image' && !cancelled()
+        run: sh scripts/downstream.sh
+      - name: Check Aye training reference
+        if: matrix.slice == 'tensor'
+        run: sh tests/eval/train/check.sh tests/eval/train/solution.aye aye
+      - name: Check CPU NumPy and PyTorch training references
+        if: matrix.slice == 'tensor'
+        env:
+          OPENBLAS_NUM_THREADS: '1'
+          OMP_NUM_THREADS: '1'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/kit-python"
+          export AYE_TRAIN_PYTHON="$RUNNER_TEMP/kit-python/bin/python"
+          "$AYE_TRAIN_PYTHON" -m pip install numpy==2.3.5
+          sh tests/eval/train/check.sh - numpy
+          "$AYE_TRAIN_PYTHON" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+          "$AYE_TRAIN_PYTHON" -c 'import torch; assert torch.__version__.split("+")[0] == "2.15.0" and torch.version.cuda is None and torch.version.hip is None'
+          sh tests/eval/train/check.sh - pytorch
