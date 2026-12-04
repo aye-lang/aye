@@ -102,7 +102,21 @@ if ! command -v node >/dev/null 2>&1 || ! node --version | grep -q '^v22\.'; the
 fi
 
 # Rust from rustup (Cargo.toml needs edition 2024).
-if ! command -v cargo >/dev/null 2>&1; then
+build_user_rust() {
+    if [ -z "$SUDO" ] && [ "${SUDO_USER:-root}" != root ]; then
+        sudo -H -u "$SUDO_USER" sh -c '
+            PATH="$HOME/.cargo/bin:$1"
+            export PATH
+            shift
+            exec "$@"
+        ' sh "$PATH" "$@"
+    elif ! command -v cargo >/dev/null && [ -x "$HOME/.cargo/bin/cargo" ]; then
+        env PATH="$HOME/.cargo/bin:$PATH" "$@"
+    else
+        "$@"
+    fi
+}
+if ! build_user_rust sh -c 'command -v cargo' >/dev/null; then
     export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
     curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
     $SUDO env RUSTUP_HOME="$RUSTUP_HOME" CARGO_HOME="$CARGO_HOME" \
@@ -111,11 +125,8 @@ if ! command -v cargo >/dev/null 2>&1; then
     for t in cargo rustc rustup; do
         $SUDO ln -sf "$CARGO_HOME/bin/$t" "/usr/local/bin/$t"
     done
-elif command -v rustup >/dev/null 2>&1; then
-    # Rust was there already (a cloud VM's own rustup): rust-src all the
-    # same, which the Rust agents of `scripts/eval.py --lang rust` need.
-    # It is the rustup of whoever runs this script.
-    rustup component add rust-src
+elif build_user_rust sh -c 'command -v rustup' >/dev/null; then
+    build_user_rust rustup component add rust-src
 fi
 
 $SUDO apt-get clean

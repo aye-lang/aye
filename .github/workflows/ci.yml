@@ -60,7 +60,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: sudo env "PATH=$PATH" sh scripts/setup-ubuntu.sh
+      - run: sh scripts/setup-ubuntu.sh
       - uses: Swatinem/rust-cache@v2
         with:
           key: shard-${{ matrix.shard }}
