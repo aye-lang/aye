@@ -592,6 +592,19 @@ P5.S11b; the others are unchanged), measured in the same session.
 | rust reference | 1.076 | 89,848 | 40,224 | 1,090,792 | libgcc_s | 14.88 | 20 | 76,704 | 178,123 | 10 of 10 | 1.079 / 1.090 / 1.076 / 1.056 / 1.042 |
 | zig reference | 0.467 | 41,084 | 40,260 | 531,656 | libpng16, libturbojpeg, libz | 16.64 | 0 | 54,232 | 153,589 | 10 of 10 | 0.460 / 0.467 / 0.479 / 0.464 / 0.472 |
 
+**2026-12-04, P5.S12b, Aye reference on arm64 macOS.** The time for
+the ten-image set went from **0.5853 s to 0.5051 s** with the reduced
+JPEG IDCT. The median for `photo.jpg` fell from 96.5 to 74.7 ms and
+for `portrait.jpg` from 145.1 to 108.0 ms. Each build passed 10 of 10
+output checks. The five set times before the change were 2.3059,
+0.5815, 0.6043, 0.5844 and 0.5853 s. Afterward they were 2.3921,
+0.4871, 0.4841, 0.5412 and 0.5051 s. Both measured programs were the
+handwritten Aye reference. The workload, order and output checks were
+those of `compare.sh thumb aye`, using libvips 8.18.3. The scratch
+driver used the macOS clock, file-size query, dynamic-library list and
+RSS units. The Linux reference time in the table above is from the
+P5.S11c session.
+
 #### First round against second
 
 Medians per language, from the two tables of agents' programs (first round: nine good inputs, 14

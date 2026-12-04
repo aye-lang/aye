@@ -1,17 +1,52 @@
 import std.math
 
-fn jpegStoreScaled(dec: *mut JpegDecoder, ci: usize, coef: []f32, bx: usize, by: usize) {
+fn jpegReduced1(src: []f32, at: usize, step: usize, out: []mut f32, scale: usize) {
+    let dc = src[at]
+    if scale == 8 {
+        out[at] = dc
+        return
+    }
+    if scale == 1 {
+        jpegIdct1(src, at, step, out)
+        return
+    }
+    let odd17 = src[at + step] - src[at + 7 * step]
+    let odd53 = src[at + 5 * step] - src[at + 3 * step]
+    if scale == 4 {
+        let half = 0.653281482 * odd17 + 0.270598050 * odd53
+        out[at] = dc + half
+        out[at + step] = dc - half
+        return
+    }
+    let even = 0.707106781 * (src[at + 2 * step] - src[at + 6 * step])
+    let outer = 0.923879533 * odd17 - 0.382683432 * odd53
+    let inner = 0.382683432 * odd17 + 0.923879533 * odd53
+    out[at] = dc + even + outer
+    out[at + step] = dc - even + inner
+    out[at + 2 * step] = dc - even - inner
+    out[at + 3 * step] = dc + even - outer
+}
+
+fn jpegStoreScaled(dec: *mut JpegDecoder, ci: usize, coef: []mut f32, bx: usize, by: usize) {
     let c = &dec.comps[ci]
     let sx = c.scale_x
     let sy = c.scale_y
     let nx = 8 / sx
     let ny = 8 / sy
     let base = c.offset + by * ny * c.stride + bx * nx
-
+    if sx == 8 && sy == 8 {
+        dec.plane[base] = math.clamp((coef[0] as f64) + 128.5, 0.0, 255.0) as u8
+        return
+    }
+    var work = @zeroed([64]f32)
+    let ws = work[..]
+    for x in 0..8 {
+        jpegReduced1(coef, x, 8, ws, sy)
+    }
     for y in 0..ny {
+        jpegReduced1(ws, y * 8, 1, coef, sx)
         for x in 0..nx {
-            let v = jpegBox(coef, x * sx, y * sy, sx, sy) as f64 + 128.5
-
+            let v = (coef[y * 8 + x] as f64) + 128.5
             dec.plane[base + y * c.stride + x] = math.clamp(v, 0.0, 255.0) as u8
         }
     }

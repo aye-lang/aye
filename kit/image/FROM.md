@@ -247,3 +247,21 @@ image can be a pixel off (1000x501 to 256). Changed:
 - Tests: `header-size_test.aye` tests `dimensions`; `decode-cap_test.aye`
   and `bad_test.aye` call it where they called `headerSize`;
   `thumbnail_test.aye` (new).
+
+### P5.S12b — reduced JPEG inverse DCT
+
+`jpeg.aye` now selects the scaled store before the full 8×8 transform.
+In `jpeg-store-scaled.aye`, an 8×8 average takes the DC coefficient.
+The other reduced transforms combine adjacent pairs or groups of four
+from the AAN transform used by `jpegIdct1`. Averaging cancels frequency
+4 for pairs and frequencies 2, 4 and 6 for groups of four. The two axes
+use the component's own scale factors, including a full transform on
+one axis when required by the sampling pattern. Level shift, clamping
+and rounding still occur after both transforms. This replaces
+`jpeg-box.aye`, which visited every sample of the full transform.
+
+`jpeg-reduced_test.aye` checks both row and column strides. Its expected
+values are arithmetic means of the cosine-series samples, computed
+independently in Python using the basis
+`cos((2*x+1)*k*pi/16) / cos(k*pi/16)` for the already scaled coefficient
+of frequency `k`.

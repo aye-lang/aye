@@ -914,6 +914,9 @@ fn jpegBlock(dec: *mut JpegDecoder, br: *mut JpegBits, ci: usize, coef: []mut f3
 // row. A column with only a DC term (most of them) is constant. `coef`
 // is overwritten.
 fn jpegStore(dec: *mut JpegDecoder, ci: usize, coef: []mut f32, bx: usize, by: usize) {
+    if dec.comps[ci].scale_x > 1 || dec.comps[ci].scale_y > 1 {
+        return jpegStoreScaled(dec, ci, coef, bx, by)
+    }
     var work = @zeroed([64]f32)
     let ws = work[..]
     for x in 0..8 {
@@ -929,9 +932,6 @@ fn jpegStore(dec: *mut JpegDecoder, ci: usize, coef: []mut f32, bx: usize, by: u
     }
     for y in 0..8 {
         jpegIdct1(ws, y * 8, 1, coef)
-    }
-    if dec.comps[ci].scale_x > 1 || dec.comps[ci].scale_y > 1 {
-        return jpegStoreScaled(dec, ci, coef, bx, by)
     }
     let c = &dec.comps[ci]
     let base = c.offset + by * 8 * c.stride + bx * 8
