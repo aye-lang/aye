@@ -250,7 +250,8 @@ rustup, Zig 0.17.1 pinned there).
 The task is `tests/eval/thumb`: `thumb IN OUT MAXSIDE` reads a JPEG or PNG, turns a JPEG upright by
 its EXIF orientation, resizes it so its longer side is MAXSIDE and writes JPEG (quality 85) or PNG
 (decision 7 of `docs/decisions.md`, "The image package (P5)"). Each language's program is written by
-a fresh agent and judged by `tests/eval/thumb/check.sh`. Results (P5.S11) follow the method.
+a fresh agent and judged by `tests/eval/thumb/check.sh`. Two rounds of results follow the method: the
+first (P5.S11) and the second (P5.S11c, after the kit changed in P5.S11b).
 
 ### Method
 
@@ -275,7 +276,8 @@ unchanged. Progress goes to stderr and one line of JSON to stdout. Steps:
    the script into a temporary directory. Measured are the good inputs at MAXSIDE 256 (the lines of
    `ref/sizes.txt` with 256): `photo.jpg` 4000x3000, `prog.jpg` (progressive), `portrait.jpg`
    3000x4000 4:4:4, `gray.jpg`, `odd.jpg` 1001x777, `turned.jpg` (EXIF orientation 6), `shot.png`
-   2560x1600 RGBA, `small.png` 120x90 (enlarged), `gray.png`. The bad inputs and `small.png` to 512
+   2560x1600 RGBA, `small.png` 120x90 (enlarged), `gray.png`, and from the second round on `wide.jpg`
+   1000x501 (added in P5.S11b). The bad inputs and `small.png` to 512
    are `check.sh`'s, not timed.
 3. **Five timed passes.** Each pass runs the program once on every input, one run at a time, with
    nothing else running. A small C helper (built by the script) forks and execs each run and reads
@@ -306,7 +308,7 @@ The JSON line has `task`, `lang`, `build`, `mode`, `wall_s`, `runs_wall_s`, `inp
 `vipsthumbnail` from `libvips-tools` (8.15.1 on Ubuntu 24.04), `cc` for the helper, installed by
 `scripts/setup-ubuntu.sh`.
 
-### Results (2026-12-04, P5.S11)
+### First round: results (2026-12-04, P5.S11)
 
 Twelve agent runs, three per language, each once and none rerun:
 `python3 scripts/eval.py --lang <lang> --runs 3 --jobs 3 --timeout 480 --keep --tasks thumb` for
@@ -511,3 +513,197 @@ No failure comes from the declarations: all three pass every case. Two of three 
 - `--lang rust` first stopped with "no std source ... (rustup component add rust-src)": this
   container's rustup predates the setup, which adds rust-src only when it installs rustup. It was
   added before the Rust runs. No agent had started.
+
+### Second round (after P5.S11b)
+
+**What changed between the rounds, and why.** The first round found that two of three Aye agents
+called the heavy `decode` (1.3 s and 123 MB on the JPEGs, against 0.72 s and 40 MB with
+`decodeScaled`), and that the light path had an off-by-one the API could not avoid: `fit` of a
+`decodeScaled` image can be one pixel off `fit` of the full size, and the kit gave no way to read
+the full size first. P5.S11b (commit `9be90a9`) then added two functions to the kit,
+`dimensions(data)` (the full size from the header, no allocation) and `thumbnail(alloc, data,
+max_side)` (the scaled decode, the exact size and the tightest of Gray, Rgb and Rgba in one call),
+and rewrote the first doc lines of `decode` ("For a thumbnail use `thumbnail`, far lighter") and
+`decodeScaled` ("the result is not the full size ... or call `thumbnail`, which does both"). It
+added a tenth good input to the check, `wide.jpg` 1000x501 (256x128 at full size, 256x129 after a
+1/2 decode), which the old Aye reference failed; and `scripts/setup-ubuntu.sh` now adds rust-src to
+a rustup that was already there. The same model (`sonnet`, at most 30 turns), the same prompts and
+the same method were used: the same four `eval.py` commands, then `compare.sh` on every work
+directory, on the four references and on `vips`, in one session, one at a time. The first round's
+programs could not be checked against `wide.jpg`: their work directories are gone. So the rounds
+differ by one input for every language (check: 15 cases, not 14; `compare.sh`: 10 good inputs, not
+9), as well as by the kit for Aye.
+
+#### Results (2026-12-04, P5.S11c)
+
+Twelve agent runs, three per language, each once and none rerun (transcripts
+`target/eval/20261204-035905/` aye, `-035956/` go, `-040102/` rust, `-040300/` zig, not in git;
+rows in `docs/aye-eval.md`). Then `compare.sh thumb` on the twelve work directories (all twelve
+build), on the four references and `compare.sh thumb vips -`, one at a time, nothing else running;
+none failed. Aye compiler and kit: `kit-image` at `9be90a9`. The 12 runs cost 2.02 USD (aye 0.45,
+go 0.29, rust 0.39, zig 0.89).
+
+One thing went wrong before the runs and was fixed by hand: `sudo sh scripts/setup-ubuntu.sh` did
+not see the container's `/root/.cargo/bin` rustup (sudo's PATH lacks it), so it installed a second
+rustup under `/usr/local` with rust-src and left the shell's rustup without it. `rustup component add
+rust-src` was run before any agent started.
+
+#### Table: the agents' programs (K2, media domain, second round)
+
+Columns as in the first round; now 15 cases in `check.sh` and ten good inputs. Medians over the
+runs whose good inputs pass (all twelve again).
+
+| Lang | Passes | Good inputs | Turns | Input tokens | Cost (USD) | Wall of the set (s) | JPEG peak (KB) | PNG peak (KB) | Stripped (bytes) | Libraries beyond libc | Build (s) | Packages | JPEG out (bytes) | PNG out (bytes) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| aye | 3 of 3 | 3 of 3 | 12 | 211,076 | 0.15 | 0.759 | 39,644 | 62,608 | 96,672 | libturbojpeg | 1.85 | 0 | 52,508 | 213,310 |
+| go | 3 of 3 | 3 of 3 | 5 | 47,622 | 0.09 | 1.990 | 140,980 | 65,076 | 2,119,800 | none | 4.46 | 3 | 54,296 | 182,836 |
+| rust | 2 of 3 | 3 of 3 | 6 | 47,458 | 0.11 | 1.327 | 195,764 | 104,340 | 1,097,728 | libgcc_s | 14.74 | 20 | 77,767 | 225,680 |
+| zig | 3 of 3 | 3 of 3 | 18 | 218,152 | 0.32 | 0.747 | 86,912 | 39,512 | 15,016 | libpng16, libturbojpeg, libz | 4.35 | 0 | 53,110 | 153,654 |
+| libvips | n/a (a tool) | 10 of 10 inputs | n/a (a tool) | n/a (a tool) | n/a (a tool) | 0.728 | 76,304 | 46,780 | 23,896 (+ libvips 3,228 KiB) | 103 (libvips and its dependencies) | n/a (a tool) | n/a (a tool) | 55,375 | 276,302 |
+
+Per program (wall: median of the five passes, then the five; every program passed 10 of 10 good
+inputs in `compare.sh`):
+
+| Program | Wall (s) | JPEG peak (KB) | PNG peak (KB) | Stripped (bytes) | Libraries beyond libc | Build (s) | Packages | JPEG out | PNG out | Good inputs | Passes (s) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| aye run 1 | 0.759 | 39,644 | 62,576 | 96,664 | libturbojpeg | 1.74 | 0 | 52,508 | 213,310 | 10 of 10 | 0.764 / 0.771 / 0.716 / 0.725 / 0.759 |
+| aye run 2 | 0.749 | 39,748 | 62,608 | 96,672 | libturbojpeg | 1.85 | 0 | 52,508 | 213,310 | 10 of 10 | 0.760 / 0.736 / 0.711 / 0.749 / 0.757 |
+| aye run 3 | 0.782 | 39,644 | 62,696 | 96,672 | libturbojpeg | 1.89 | 0 | 52,508 | 213,310 | 10 of 10 | 0.789 / 0.813 / 0.782 / 0.741 / 0.755 |
+| go run 1 | 2.427 | 141,124 | 65,068 | 2,107,576 | none | 4.34 | 3 | 54,296 | 170,306 | 10 of 10 | 2.362 / 2.447 / 2.427 / 2.365 / 2.445 |
+| go run 2 | 1.865 | 140,724 | 65,076 | 2,119,896 | none | 4.46 | 3 | 54,296 | 182,836 | 10 of 10 | 1.824 / 1.859 / 1.865 / 1.881 / 1.893 |
+| go run 3 | 1.990 | 140,980 | 65,332 | 2,119,800 | none | 4.68 | 3 | 54,296 | 182,836 | 10 of 10 | 1.990 / 1.869 / 2.026 / 1.974 / 2.021 |
+| rust run 1 | 1.327 | 195,764 | 136,692 | 1,129,304 | libgcc_s | 14.74 | 20 | 77,767 | 225,680 | 10 of 10 | 1.337 / 1.405 / 1.327 / 1.305 / 1.289 |
+| rust run 2 | 1.390 | 254,300 | 104,340 | 1,097,728 | libgcc_s | 6.51 | 19 | 55,008 | 174,719 | 10 of 10 | 1.401 / 1.390 / 1.409 / 1.364 / 1.373 |
+| rust run 3 | 1.021 | 89,528 | 49,484 | 1,058,344 | libgcc_s | 15.22 | 20 | 77,767 | 238,674 | 10 of 10 | 1.032 / 1.079 / 1.010 / 1.007 / 1.021 |
+| zig run 1 | 0.747 | 86,884 | 39,336 | 14,968 | libpng16, libturbojpeg, libz | 4.35 | 0 | 53,110 | 153,654 | 10 of 10 | 0.724 / 0.722 / 0.747 / 0.785 / 0.794 |
+| zig run 2 | 0.725 | 87,020 | 39,776 | 15,016 | libpng16, libturbojpeg, libz | 4.4 | 0 | 53,110 | 153,647 | 10 of 10 | 0.725 / 0.719 / 0.750 / 0.715 / 0.729 |
+| zig run 3 | 0.973 | 86,912 | 39,512 | 25,592 | libpng16, libturbojpeg, libz | 4.24 | 0 | 54,698 | 167,601 | 10 of 10 | 0.968 / 0.973 / 1.029 / 1.095 / 0.973 |
+| libvips (`vipsthumbnail`) | 0.728 | 76,304 | 46,780 | 23,896 | 103 (libvips and its dependencies) | 0.0 | 0 | 55,375 | 276,302 | 10 of 10 | 0.758 / 0.694 / 0.749 / 0.716 / 0.728 |
+
+#### Table: the reference solutions, second round (written by hand, not by an evaluated agent)
+
+The four `tests/eval/thumb/solution.<lang>` at `9be90a9` (the Aye one calls `thumbnail` since
+P5.S11b; the others are unchanged), measured in the same session.
+
+| Program | Wall (s) | JPEG peak (KB) | PNG peak (KB) | Stripped (bytes) | Libraries beyond libc | Build (s) | Packages | JPEG out | PNG out | Good inputs | Passes (s) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| aye reference | 0.736 | 39,640 | 62,588 | 96,672 | libturbojpeg | 1.64 | 0 | 52,508 | 213,310 | 10 of 10 | 0.736 / 0.735 / 0.731 / 0.772 / 0.738 |
+| go reference | 1.811 | 118,284 | 50,032 | 2,120,472 | none | 4.61 | 2 | 53,775 | 176,046 | 10 of 10 | 1.794 / 1.876 / 1.811 / 1.788 / 1.940 |
+| rust reference | 1.076 | 89,848 | 40,224 | 1,090,792 | libgcc_s | 14.88 | 20 | 76,704 | 178,123 | 10 of 10 | 1.079 / 1.090 / 1.076 / 1.056 / 1.042 |
+| zig reference | 0.467 | 41,084 | 40,260 | 531,656 | libpng16, libturbojpeg, libz | 16.64 | 0 | 54,232 | 153,589 | 10 of 10 | 0.460 / 0.467 / 0.479 / 0.464 / 0.472 |
+
+#### First round against second
+
+Medians per language, from the two tables of agents' programs (first round: nine good inputs, 14
+cases; second: ten and 15).
+
+| Lang | Whole-check passes | Good-input passes | Cost (USD) | Wall of the set (s) | JPEG peak (KB) | PNG peak (KB) |
+|---|---|---|---|---|---|---|
+| aye | 3 of 3 -> 3 of 3 | 3 of 3 -> 3 of 3 | 0.16 -> 0.15 | 1.302 -> 0.759 | 123,292 -> 39,644 | 62,808 -> 62,608 |
+| go | 3 of 3 -> 3 of 3 | 3 of 3 -> 3 of 3 | 0.09 -> 0.09 | 2.354 -> 1.990 | 135,568 -> 140,980 | 60,176 -> 65,076 |
+| rust | 2 of 3 -> 2 of 3 | 3 of 3 -> 3 of 3 | 0.07 -> 0.11 | 1.013 -> 1.327 | 101,648 -> 195,764 | 56,100 -> 104,340 |
+| zig | 3 of 3 -> 3 of 3 | 3 of 3 -> 3 of 3 | 0.25 -> 0.32 | 1.016 -> 0.747 | 87,080 -> 86,912 | 39,744 -> 39,512 |
+| libvips | n/a (a tool) | 9 of 9 -> 10 of 10 inputs | n/a (a tool) | 0.686 -> 0.728 | 77,292 -> 76,304 | 46,788 -> 46,780 |
+
+**The noise rule.** The largest spread between the five passes of one program in this session was
+13.2% ((max-min)/min, Zig run 3: 0.968 to 1.095 s); the Aye runs spread 6.9% to 9.7%, libvips 9.2%.
+Nothing inside 13.2% is called a lead here. Peaks moved by less than 0.3% between the three Aye runs, and libvips's by 1.3% (JPEG) and 0.02%
+(PNG) between the rounds; output bytes are exact.
+
+What moved:
+
+- **Aye's time fell by 42% and its JPEG peak by 68%: all three agents took `thumbnail`.** Wall of
+  the set 1.302 -> 0.759 s, JPEG peak 123,292 -> 39,644 KB (3.1 times less). The three programs
+  are within 4.4% of each other (0.749 to 0.782 s) and within 6.3% of the Aye reference (0.736 s),
+  both inside the noise, and their peaks
+  and output bytes are the reference's to the byte (52,508 JPEG, 213,310 PNG). The first round's
+  spread between Aye runs (0.724 to 1.463 s, 2.0 times) is gone. `wide.jpg` adds 0.009 s to Aye's
+  set, so the drop is the kit, not the input.
+- **Aye now ties Zig and libvips on time.** Aye 0.759 s, Zig 0.747 s (Aye +1.6%), libvips 0.728 s
+  (+4.3%): both inside 13.2%, so neither is a lead. Aye leads Rust (1.327 s, Aye 43% less) and Go
+  (1.990 s, 62% less).
+- **Aye's JPEG peak is the smallest median of all.** 39,644 KB against libvips 76,304 (Aye 48%
+  less), Zig 86,912 (54% less), Go 140,980 and Rust 195,764. Only the Zig reference is as low
+  (41,084, TurboJPEG's scaled decode); no Zig agent used that, in either round.
+- **Aye's PNG bytes fell by 7.5%**: 230,684 -> 213,310, all of it `gray.png` (49,274 -> 31,900
+  bytes, now one band because `thumbnail` returns Gray). JPEG bytes rose 49,115 -> 52,508: from
+  the first round's `decodeScaled` programs (run 2 and the reference, 48,987), plus the tenth input
+  (`wide.jpg`, 4,024 bytes), less `gray.jpg` now one component (3,614 -> 3,111), is 52,508 exactly.
+- **The Zig row got faster by 26%** (1.016 -> 0.747 s) with no change to Zig's side: Zig runs 1 and
+  2 wrote a triangle filter (weight `1 - d`, support one source step), cheaper than the first
+  round's Lanczos-3; run 3 wrote Lanczos-3 and took 0.973 s, the first round's speed. This is the
+  agents' choice, not the check.
+- **The Rust row got slower and larger** (1.013 -> 1.327 s, JPEG peak 101,648 -> 195,764 KB, PNG
+  56,100 -> 104,340 KB): run 1 resized in f32 images (`Rgb32FImage`, `Rgba32FImage`), run 2 decoded with
+  `jpeg_decoder` and resized with its own loops; run 3 (`image` with 8-bit pixels, 1.021 s and
+  89,528 KB) is near the first round's runs 1 and 3 (0.989 and 1.013 s). Agents' choices again.
+- **Go:** 2.354 -> 1.990 s (-15%, just past the noise rule; Go's three programs range 1.865 to 2.427
+  s in this round, 1.846 to 2.417 in the first), peaks +4% and +8%. Not a change to call.
+- **libvips** 0.686 -> 0.728 s: `wide.jpg` costs it 0.038 s (its start-up), the rest is noise.
+- **Cost.** Aye 0.16 -> 0.15 USD, 10 -> 12 turns, 187,341 -> 211,076 input tokens; still 1.7 times
+  Go (0.09) and 1.4 times Rust (0.11), half of Zig (0.32).
+
+What did not move, and where Aye is still behind first:
+
+- **PNG peak: Aye 62,608 KB, above Zig and libvips** (Zig 39,512, Aye +58%; libvips 46,780, +34%;
+  Go 65,076, Aye -4%, inside noise; Rust's median 104,340 is run 2's, and run 3's is 49,484). It is `shot.png`
+  decoded whole by the kit's `decodePng` (decision 6 expected 63 MB). P5.S11b did not touch it.
+- **PNG bytes: Aye 213,310, 39% more than Zig's 153,654** and 17% more than Go's 182,836
+  (`shot.png` alone: dweller's fixed-Huffman deflate). P5.S11b did not touch the encoder.
+- **Time against the Zig reference: Aye's 0.736 s is 58% slower than its 0.467 s.** Per input
+  (median of five passes): `photo.jpg` 0.110 s against 0.032, `portrait.jpg` 0.167 against 0.043,
+  `prog.jpg` 0.180 against 0.108; `shot.png` is level (0.190 against 0.201). The gap is the kit's
+  JPEG decode at reduced scale against libjpeg-turbo's (SIMD IDCT, its own 1/8 scaling). libvips is
+  faster than Aye on the same three JPEGs (0.072, 0.085, 0.150 s) and loses it back on start-up
+  (0.034 to 0.040 s on each small input, against Aye's 0.009 to 0.021).
+- **Agent cost**: Aye's input tokens are 4.4 times Go's (211,076 against 47,622): every Aye run
+  again read `aye spec` and two or three `aye doc` / `aye spec` pages before writing (P3.S7).
+
+#### Runs that failed a case
+
+- **rust run 3:** `FAIL cut.jpg: exit 0 (want 1)`, the other 14 cases ok. As in the first round's
+  run 3: it decodes with `image`'s `ImageReader`, which fills a truncated JPEG and returns no
+  error, and it does not look for the EOI marker (run 1 does: `tail.windows(2).any(|w| w == [0xFF,
+  0xD9])`; run 2 decodes with `jpeg_decoder` and passes the case). Its summary says "a malformed or
+  truncated file ... each print one line on stderr": it assumed the crate rejects truncation and had
+  no image to see otherwise.
+
+No other run failed a case. **`wide.jpg` passed in all three runs of every language** (Aye mean
+difference 0.39, Go 0.48, Rust 0.28 to 0.75, Zig 0.36; all 256x128).
+
+#### The three Aye runs, from their transcripts
+
+| | run 1 | run 2 | run 3 |
+|---|---|---|---|
+| Result | pass, 13 turns, 0.16 USD | pass, 12 turns, 0.15 USD | pass, 11 turns, 0.14 USD |
+| Shell commands, in order | `aye spec`; `aye doc --signatures image`; `aye doc --signatures std.fs std.os std.text std.path`; `aye spec deps`; `aye check main.aye` (ok); `aye run main.aye -- missing.jpg out.jpg 256` (exit 1, and "leak: 64 bytes allocated here were never freed" at `std/os/os.aye:18:25`); `aye doc --full std.os` (exit 2, "unexpected argument `--full`"); `aye doc --signatures --full std.os`; `aye run main.aye -- missing.jpg out.jpg 256` (exit 1, no leak) | `aye spec`; `aye doc --signatures image`; `aye spec std.fs`; `aye spec std.os`; `aye doc --signatures std.text`; `aye check main.aye` (E0037); `aye check main.aye` (ok); `aye run main.aye -- missing.jpg out.jpg 256` | `aye spec`; `aye doc --signatures image`; `aye doc --signatures std.fs std.os std.text std.path`; `aye doc --signatures std.heap std.mem`; `aye check main.aye` (before the file existed: "no such file"); `aye check main.aye` (ok); `aye run main.aye -- missing.jpg out.jpg 256` |
+| Program | 108 lines | 95 lines | 95 lines |
+| Kit functions | `sniff`, `thumbnail`, `encodeJpeg`, `encodePng` | `sniff`, `thumbnail`, `encodeJpeg`, `encodePng` | `thumbnail`, `encodeJpeg`, `encodePng` |
+| `thumbnail`, `decode` or `decodeScaled` | `thumbnail` | `thumbnail` | `thumbnail` |
+| Own EXIF handling | none | none | none |
+| Alpha | none: no scan, no `convert` (its summary: "`thumbnail` keeps RGBA only when the source has real transparency", so `encodeJpeg` refuses it) | none | none |
+| Compiler errors | none | E0037 `""[0..0] as []mut u8` (an empty mutable slice as the start value of a variable set in two branches; it moved the two encodes into a function returning `ImageError![]mut u8`) | none |
+| Guessed wrong or unclear | Nothing about the kit. It did not free `os.args`'s slice; the debug leak report caught it. It tried `--full` without `--signatures`. | Nothing about the kit. It did not know how to write an empty `[]mut u8` (run 1 wrote `[]mut u8{}`, which compiles). | Nothing about the kit. It first wrote `import std.image` and changed it to `import image` before its first check. |
+
+All three read `aye doc --signatures image` as their second command and called `thumbnail`; none
+called `decode`, `decodeScaled`, `dimensions`, `fit`, `resize` or `convert`. None read the
+kit's source. The programs are 95 to 108 lines against 110 to 164 in the first round: the alpha
+scan and `convert` are gone. Runs 1 and 2 call `sniff` to refuse GIF (the task names JPEG and
+PNG); run 3 does not, and would write a thumbnail of a GIF (no case of the check has one).
+There is no next finding about the kit's API from these three: the doc lines were followed as
+written.
+
+#### Caveats
+
+The first round's caveats hold (above, "First round", Caveats); they are not repeated. Added:
+
+- Two rounds, three runs each. Each round's Aye row is three programs, and in this round the three
+  are one program in effect (the same `thumbnail` call, the same bytes out).
+- The second round's Aye row measures a kit changed in answer to the first. The check changed
+  between the rounds too (`wide.jpg`), for every language; the first round's programs were not run
+  on it.
+- The Zig and Rust rows moved by 26% and 31% between rounds with nothing changed on their side: the
+  agents chose different filters and pixel types. A row of three runs is a sample of choices, and
+  the rows of other languages are no steadier than Aye's was.
+- The setup's rust-src line did not reach this container's rustup (above); it was added by hand
+  before the runs.
