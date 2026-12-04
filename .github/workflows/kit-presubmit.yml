@@ -1,0 +1,111 @@
+name: Kit candidate checks
+
+on:
+  push:
+    branches: [kit-hosted-verification]
+    paths: [.github/workflows/kit-presubmit.yml]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AYE_WASI_CLANG: /opt/wasi-sdk/bin/clang
+  AYE_WASI_SYSROOT: /opt/wasi-sdk/share/wasi-sysroot
+  AYE_WASI_RESOURCE_DIR: /opt/wasi-sdk/resource
+
+jobs:
+  candidate:
+    name: ${{ matrix.gate }} on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [conformance, comparisons]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6a9fcbd2c00efabd3a2049d7d45e602db98fe5fa
+          persist-credentials: false
+      - name: Restore the reviewed candidate to the worker's index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH_BLOB: 079546969bc6e530ce289cc5d68dda99aeb2335c
+          SOURCE_TREE: fe84ce9a00ae78568ed2a7008744cf6532a8673d
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$PATCH_BLOB" --jq .content | base64 -d > "$RUNNER_TEMP/candidate.patch"
+          test "$(git hash-object "$RUNNER_TEMP/candidate.patch")" = "$PATCH_BLOB"
+          git apply --index "$RUNNER_TEMP/candidate.patch"
+          test "$(git write-tree)" = "$SOURCE_TREE"
+      - name: Set up the repository toolchains
+        id: toolchains
+        run: |
+          sh scripts/setup-ubuntu.sh
+          sudo apt-get update
+          sudo apt-get install -y libharfbuzz-dev libbrotli-dev
+          cargo build --locked --release
+          echo "$PWD/target/release" >> "$GITHUB_PATH"
+      - name: Compiler, package, and language suites
+        if: matrix.gate == 'conformance'
+        run: cargo test --release
+      - name: Check the pinned downstream browser
+        if: matrix.gate == 'conformance' && !cancelled() && steps.toolchains.outcome == 'success'
+        run: sh scripts/downstream.sh
+      - name: Test installed platform and package archives
+        if: matrix.gate == 'conformance' && !cancelled() && steps.toolchains.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          host=$(rustc -vV | awk '/^host:/ {print $2}')
+          compiler="$PWD/target/release/aye"
+          "$compiler" test kit/examples/sqlite-value --leak-check
+          tarball=$(sh scripts/release/package.sh "$host" "$compiler" "$RUNNER_TEMP/dist")
+          sh scripts/release/smoke.sh "$tarball"
+          sh scripts/release/kit-archives.sh "$compiler" "$RUNNER_TEMP/dist"
+          (cd "$RUNNER_TEMP/dist" && sha256sum -- *.tar.gz > SHA256SUMS)
+          python3 scripts/release/kit-url-smoke.py "$compiler" "file://$RUNNER_TEMP/dist"
+      - name: Validate the independent references through the agent checker
+        if: matrix.gate == 'comparisons'
+        run: python3 scripts/eval.py --self-test --aye "$PWD/target/release/aye"
+      - name: Measure the website and training references
+        if: matrix.gate == 'comparisons' && !cancelled() && steps.toolchains.outcome == 'success'
+        run: |
+          mkdir -p target/kit-measurements
+          failures=0
+          for task in catalog_site train; do
+            for lang in aye go rust zig; do
+              if scripts/bench/compare.sh "$task" "$lang" "tests/eval/$task/solution.$lang" > "target/kit-measurements/$task-$lang.json"; then
+                cat "target/kit-measurements/$task-$lang.json" >> "$GITHUB_STEP_SUMMARY"
+              else
+                failures=$((failures + 1))
+              fi
+            done
+          done
+          for lang in numpy1 numpyN pytorch1 pytorchN; do
+            if scripts/bench/compare.sh train "$lang" - > "target/kit-measurements/train-$lang.json"; then
+              cat "target/kit-measurements/train-$lang.json" >> "$GITHUB_STEP_SUMMARY"
+            else
+              failures=$((failures + 1))
+            fi
+          done
+          test "$failures" -eq 0
+      - name: Check malformed inputs with the pinned Python references
+        if: matrix.gate == 'comparisons' && !cancelled() && steps.toolchains.outcome == 'success'
+        env:
+          OPENBLAS_NUM_THREADS: '1'
+          OMP_NUM_THREADS: '1'
+        run: |
+          for flavor in numpy pytorch; do
+            export AYE_TRAIN_PYTHON="$PWD/target/bench-train/$flavor/bin/python"
+            test -x "$AYE_TRAIN_PYTHON"
+            sh tests/eval/train/check.sh - "$flavor"
+          done
+      - uses: actions/upload-artifact@v4
+        if: matrix.gate == 'comparisons' && !cancelled() && steps.toolchains.outcome == 'success'
+        with:
+          name: kit-reference-measurements
+          path: target/kit-measurements/*.json
+          if-no-files-found: ignore
