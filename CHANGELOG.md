@@ -53,6 +53,9 @@ may still change between minor versions.
 
 ### Compiler
 
+- The parser suggests `let` for a top-level constant declared with
+  `const`. It also explains how to bind the value in a pointer capture
+  and how to specify the length of a repeated array literal.
 - A panic, a leak report, an error trace or a failed `@expect` in the
   2049th or a later file of a program names its file again. The file's
   index shared an `int` with the line and overflowed it, so the report

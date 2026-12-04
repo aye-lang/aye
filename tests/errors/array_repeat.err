@@ -1,3 +1,4 @@
-array_repeat.aye:2:22: error[E0045]: a repeat literal states its length: `[N]T{value, ..}`
+array_repeat.aye:2:22: error[E0045]: cannot infer the length of a repeat literal
+help: replace `_` with the element count in `[N]T{value, ..}`, or list every element in `[_]T{...}`
 array_repeat.aye:3:25: error[E0045]: a repeat literal has one value before `..`: `[N]T{value, ..}`
 array_repeat.aye:4:21: error[E0045]: a slice literal must be empty (`[]T{}`); a repeat literal makes an array: `[N]T{value, ..}`

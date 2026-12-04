@@ -253,6 +253,7 @@ impl Parser {
                     self.bump();
                     let decl = match self.peek() {
                         Tok::Kw(Kw::Let | Kw::Var) => self.span().col == 1,
+                        Tok::Ident(n) if n == "const" => self.span().col == 1,
                         Tok::Kw(k) => matches!(
                             k,
                             Kw::Fn
@@ -345,6 +346,15 @@ impl Parser {
                 }
             }
             Tok::Kw(k) if is_unsupported_kw(k) => Err(not_supported(k, self.span())),
+            Tok::Ident(n) if n == "const"
+                && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
+                && matches!(self.toks.get(self.pos + 2).map(|t| &t.tok), Some(Tok::Colon | Tok::Assign)) =>
+            {
+                let token = &self.toks[self.pos];
+                Err(Error::new(E0006, token.span, "`const` cannot start a declaration")
+                    .ending(token.end)
+                    .fix("declare a constant with `let`", token.span, token.end, "let"))
+            }
             Tok::Ident(n) if n == "union" && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => {
                 Err(Error::new(E0006, self.span(), "a union is declared `extern union Name { ... }` (a C union); a tagged union is an `enum`"))
             }
@@ -1111,7 +1121,7 @@ impl Parser {
             Tok::Kw(Kw::While) => {
                 self.bump();
                 let cond = self.cond_header()?;
-                let capture = self.capture()?;
+                let capture = self.capture(true)?;
                 let body = self.block()?;
                 StmtKind::While {
                     cond,
@@ -1231,16 +1241,34 @@ impl Parser {
 
     /// `|v|` after an `if` or `while` header. A `|` there always starts a
     /// capture, so a bitwise or in the header needs parentheses.
-    fn capture(&mut self) -> Result<Option<(String, Span)>> {
+    fn capture(&mut self, condition_header: bool) -> Result<Option<(String, Span)>> {
         if !self.eat(&Tok::Pipe) {
             return Ok(None);
         }
-        let hint = |e: Error| Error {
-            msg: format!(
-                "{} (a `|` after an `if` or `while` condition starts a capture `|v|`; put a bitwise or in parentheses: `(a | b)`)",
-                e.msg
-            ),
-            ..e
+        if self.at(&Tok::Star)
+            && let Some(Tok::Ident(name)) = self.toks.get(self.pos + 1).map(|t| &t.tok)
+            && self
+                .toks
+                .get(self.pos + 2)
+                .is_some_and(|t| t.tok == Tok::Pipe)
+        {
+            let binding = if condition_header {
+                "the payload value. To bind a pointer, the payload itself must be a pointer"
+            } else {
+                "the error value"
+            };
+            return Err(Error::new(
+                E0006,
+                self.span(),
+                format!("pointer captures are unsupported\nhelp: use `|{name}|` to bind {binding}"),
+            )
+            .ending(self.toks[self.pos].end));
+        }
+        let hint = |mut e: Error| {
+            if condition_header {
+                e.msg.push_str(" (a `|` after an `if` or `while` condition starts a capture `|v|`; put a bitwise or in parentheses: `(a | b)`)");
+            }
+            e
         };
         let c = self.ident().map_err(hint)?;
         self.expect(&Tok::Pipe).map_err(hint)?;
@@ -1250,7 +1278,7 @@ impl Parser {
     fn if_stmt(&mut self) -> Result<Stmt> {
         let span = self.expect(&Tok::Kw(Kw::If))?;
         let cond = self.cond_header()?;
-        let capture = self.capture()?;
+        let capture = self.capture(true)?;
         let then = self.block()?;
         let mut err_capture = None;
         let els = if self.eat(&Tok::Kw(Kw::Else)) {
@@ -1263,9 +1291,7 @@ impl Parser {
                 })),
                 // `else |e| { ... }`: the error of an error union.
                 Tok::Pipe => {
-                    self.bump();
-                    err_capture = Some(self.ident()?);
-                    self.expect(&Tok::Pipe)?;
+                    err_capture = self.capture(false)?;
                     if !self.at(&Tok::LBrace) {
                         return Err(self.unexpected("`{` after `else |e|`"));
                     }
@@ -1475,13 +1501,7 @@ impl Parser {
     /// that binds tighter than `catch`.
     fn catch(&mut self, lhs: Expr) -> Result<Expr> {
         let span = self.bump().span;
-        let capture = if self.eat(&Tok::Pipe) {
-            let c = self.ident()?;
-            self.expect(&Tok::Pipe)?;
-            Some(c)
-        } else {
-            None
-        };
+        let capture = self.capture(false)?;
         let body = self.fallback()?;
         Ok(Expr {
             kind: ExprKind::Catch {
@@ -1860,7 +1880,7 @@ impl Parser {
                     return Err(Error::new(
                         E0045,
                         at,
-                        "a repeat literal states its length: `[N]T{value, ..}`",
+                        "cannot infer the length of a repeat literal\nhelp: replace `_` with the element count in `[N]T{value, ..}`, or list every element in `[_]T{...}`",
                     ));
                 }
                 let ty = TypeExpr {
@@ -2364,6 +2384,48 @@ mod tests {
         assert!(parse_src("fn f() {\n if x |v| {\n }\n while (a | b) != 0 {\n }\n}").is_ok());
         let e = parse_src("fn f() {\n if a | b == 0 {\n }\n}").unwrap_err();
         assert!(e.msg.contains("starts a capture"), "{}", e.msg);
+    }
+
+    #[test]
+    fn ported_syntax_hints_preserve_author_choices() {
+        let src = "pub const answer: i64 = 42";
+        let error = parse_src(src).unwrap_err().with_file(&["x.aye".into()]);
+        assert_eq!(error.code, E0006);
+        assert!(
+            error
+                .render()
+                .contains("help: declare a constant with `let`")
+        );
+        let (fixed, edits) = crate::driver::apply_fixes(src, &[error]);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(fixed, "pub let answer: i64 = 42");
+        assert!(parse_src(&fixed).is_ok());
+        let errors = parse(lex("const a = 1\nconst b = 2").unwrap()).unwrap_err();
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().all(|e| e.fix.is_some()));
+        assert!(parse_src("const fn f() {}").unwrap_err().fix.is_none());
+        assert!(parse_src("let const = 42").is_ok());
+
+        for body in [
+            "if x |*v| {}",
+            "while x |*v| {}",
+            "if x {} else |*v| {}",
+            "_ = x catch |*v| 0",
+        ] {
+            let error = parse_src(&format!("fn f() {{\n{body}\n}}")).unwrap_err();
+            assert_eq!(error.code, E0006);
+            assert!(error.msg.contains("help: use `|v|`"), "{}", error.msg);
+            assert!(error.fix.is_none());
+        }
+
+        let error = parse_src("let zeros = [_]u8{0, ..}").unwrap_err();
+        assert_eq!(error.code, E0045);
+        assert!(
+            error
+                .msg
+                .contains("help: replace `_` with the element count")
+        );
+        assert!(error.fix.is_none());
     }
 
     #[test]
