@@ -1,0 +1,116 @@
+import std
+import std.mem.Allocator
+import image
+
+// Why `thumb` stops: printed as the one line on stderr.
+fn fail(msg: []u8) i32 {
+    std.log.err("thumb: {}", msg)
+    return 1
+}
+
+fn imageError(e: image.ImageError) []u8 {
+    return match e {
+        .OutOfMemory => "out of memory"
+        .Invalid => "malformed or truncated image"
+        .Unsupported => "unsupported image"
+    }
+}
+
+// True when every pixel of an Rgba image has alpha 255.
+fn opaque(img: *image.Image) bool {
+    var i: usize = 3
+    while i < img.pixels.len {
+        if img.pixels[i] != 255 {
+            return false
+        }
+        i += 4
+    }
+    return true
+}
+
+fn run(alloc: Allocator) !i32 {
+    let args = try std.os.args(alloc)
+    defer alloc.free(args)
+    if args.len != 4 {
+        return fail("usage: thumb IN OUT MAXSIDE")
+    }
+    let in_path = args[1]
+    let out_path = args[2]
+    let max_side = std.text.parseInt(args[3]) catch |e| {
+        return fail("MAXSIDE is not a number")
+    }
+    if max_side < 1 || max_side > 16384 {
+        return fail("MAXSIDE must be 1 to 16384")
+    }
+    let jpeg = std.text.endsWith(out_path, ".jpg") || std.text.endsWith(out_path, ".jpeg")
+    let png = std.text.endsWith(out_path, ".png")
+    if !jpeg && !png {
+        return fail("OUT must end in .jpg, .jpeg or .png")
+    }
+    let data = std.fs.readFile(alloc, in_path) catch |e| {
+        return fail("cannot read IN")
+    }
+    defer alloc.free(data)
+
+    var src = image.decodeScaled(alloc, data, max_side as usize) catch |e| {
+        return fail(imageError(e))
+    }
+    defer src.deinit(alloc)
+    // Drop an alpha channel that is all 255, so an opaque input does not
+    // gain an alpha band in a PNG (encodeJpeg would take it either way).
+    var flat = src
+    var converted = false
+    if opaque(&src) {
+        flat = image.convert(alloc, &src, image.Layout.Rgb) catch |e| {
+            return fail(imageError(e))
+        }
+        converted = true
+    } else if jpeg {
+        return fail("IN has transparency, which JPEG cannot hold")
+    }
+    defer if converted {
+        flat.deinit(alloc)
+    }
+
+    let size = image.fit(image.Size { width: src.width, height: src.height }, max_side as usize)
+    var small = image.resize(alloc, &flat, size) catch |e| {
+        return fail(imageError(e))
+    }
+    defer small.deinit(alloc)
+
+    var bytes: []mut u8 = []mut u8{}
+    if jpeg {
+        bytes = image.encodeJpeg(alloc, &small, 85) catch |e| {
+            return fail(imageError(e))
+        }
+    } else {
+        bytes = image.encodePng(alloc, &small) catch |e| {
+            return fail(imageError(e))
+        }
+    }
+    defer alloc.free(bytes)
+
+    // OUT is created only once its bytes are ready.
+    let f = std.fs.create(out_path) catch |e| {
+        return fail("cannot create OUT")
+    }
+    f.write(bytes) catch |e| {
+        f.close()
+        std.fs.remove(out_path) catch |e2| {}
+        return fail("cannot write OUT")
+    }
+    f.close()
+    return 0
+}
+
+pub fn main() {
+    var gpa = std.heap.General.init()
+    let status = run(gpa.allocator()) catch |e| {
+        std.log.err("thumb: {}", e)
+        gpa.deinit()
+        std.os.exit(1)
+        return
+    }
+    gpa.deinit()
+    std.os.exit(status)
+}

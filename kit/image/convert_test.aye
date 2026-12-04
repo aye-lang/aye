@@ -1,0 +1,144 @@
+// Tests of `convert` (decision 11 of docs/decisions.md, "The image
+// package (P5)"): each pair of layouts both ways, round trips, the
+// `Invalid` case, and every allocation failing in turn.
+import std
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+
+// Four pixels in a row: red, green, blue and a dark color, each with
+// its Rec. 601 luma, (19595 R + 38470 G + 7471 B + 32768) >> 16.
+let CONVERT_RGB = [12]u8{255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30}
+let CONVERT_LUMA = [4]u8{76, 150, 29, 18}
+let CONVERT_ALPHA = [4]u8{0, 255, 128, 1}
+
+// A new 4x1 image in `layout` with the test's pixels.
+fn testRow(a: Allocator, layout: Layout) !Image {
+    let bytes_per_pixel = channels(layout)
+    let pixels = try a.alloc(0 as u8, 4 * bytes_per_pixel)
+    for i in 0..4 {
+        if layout == Layout.Gray {
+            pixels[i] = CONVERT_LUMA[i]
+        } else {
+            for c in 0..3 {
+                pixels[i * bytes_per_pixel + c] = CONVERT_RGB[i * 3 + c]
+            }
+        }
+        if layout == Layout.Rgba {
+            pixels[i * 4 + 3] = CONVERT_ALPHA[i]
+        }
+    }
+    return Image { width: 4, height: 1, layout: layout, pixels: pixels }
+}
+
+// `convert(src, layout)` must give exactly `want`, 4x1.
+fn convertsTo(a: Allocator, src: *Image, layout: Layout, want: []u8) !bool {
+    var out = try convert(a, src, layout)
+    defer out.deinit(a)
+    return out.layout == layout && out.width == 4 && out.height == 1 && std.mem.eql(want, out.pixels)
+}
+
+test "convert: Rgb to Gray is the Rec. 601 luma, Gray to Rgb repeats it" {
+    let a = @testAllocator()
+    var rgb = try testRow(a, Layout.Rgb)
+    defer rgb.deinit(a)
+    @expect(try convertsTo(a, &rgb, Layout.Gray, CONVERT_LUMA[..]))
+    var gray = try testRow(a, Layout.Gray)
+    defer gray.deinit(a)
+    let gray_as_rgb = [12]u8{76, 76, 76, 150, 150, 150, 29, 29, 29, 18, 18, 18}
+    @expect(try convertsTo(a, &gray, Layout.Rgb, gray_as_rgb[..]))
+}
+
+test "convert: Rgba to Gray drops alpha, Gray to Rgba adds 255" {
+    let a = @testAllocator()
+    var rgba = try testRow(a, Layout.Rgba)
+    defer rgba.deinit(a)
+    @expect(try convertsTo(a, &rgba, Layout.Gray, CONVERT_LUMA[..]))
+    var gray = try testRow(a, Layout.Gray)
+    defer gray.deinit(a)
+    let gray_as_rgba = [16]u8{76, 76, 76, 255, 150, 150, 150, 255, 29, 29, 29, 255, 18, 18, 18, 255}
+    @expect(try convertsTo(a, &gray, Layout.Rgba, gray_as_rgba[..]))
+}
+
+test "convert: Rgba to Rgb drops alpha, Rgb to Rgba adds 255" {
+    let a = @testAllocator()
+    var rgba = try testRow(a, Layout.Rgba)
+    defer rgba.deinit(a)
+    @expect(try convertsTo(a, &rgba, Layout.Rgb, CONVERT_RGB[..]))
+    var rgb = try testRow(a, Layout.Rgb)
+    defer rgb.deinit(a)
+    let rgb_as_rgba = [16]u8{255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 10, 20, 30, 255}
+    @expect(try convertsTo(a, &rgb, Layout.Rgba, rgb_as_rgba[..]))
+}
+
+test "convert: the same layout gives a copy" {
+    let a = @testAllocator()
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for layout in layouts {
+        var src = try testRow(a, layout)
+        defer src.deinit(a)
+        // Both are freed: a shared buffer would be a double free.
+        @expect(try convertsTo(a, &src, layout, src.pixels))
+    }
+}
+
+test "convert: there and back is exact when nothing is dropped" {
+    let a = @testAllocator()
+    let pairs = [3][2]Layout{
+        [2]Layout{Layout.Gray, Layout.Rgb},
+        [2]Layout{Layout.Gray, Layout.Rgba},
+        [2]Layout{Layout.Rgb, Layout.Rgba},
+    }
+    for pair in pairs {
+        var src = try testRow(a, pair[0])
+        defer src.deinit(a)
+        var there = try convert(a, &src, pair[1])
+        defer there.deinit(a)
+        var back = try convert(a, &there, pair[0])
+        defer back.deinit(a)
+        @expect(std.mem.eql(src.pixels, back.pixels))
+    }
+}
+
+test "convert: a pixels.len that does not match is Invalid" {
+    let a = @testAllocator()
+    var src = try testRow(a, Layout.Rgba)
+    defer src.deinit(a)
+    var mismatched = Image { width: 4, height: 1, layout: Layout.Rgb, pixels: src.pixels }
+    var out = convert(a, &mismatched, Layout.Gray) catch |e| {
+        @expect(e == ImageError.Invalid)
+        return
+    }
+    out.deinit(a)
+    @expect(false)
+}
+
+// The arguments of one `convert` call, for `checkAllocationFailures`.
+struct ConvertCall {
+    src: Image
+    layout: Layout
+}
+
+// `convert` as `checkAllocationFailures` calls it: the result is freed,
+// and any error but OutOfMemory fails the test.
+fn convertAndFree(alloc: Allocator, call: *mut ConvertCall) AllocError!void {
+    var out = convert(alloc, &call.src, call.layout) catch |e| {
+        if e == ImageError.OutOfMemory {
+            return AllocError.OutOfMemory
+        }
+        @expect(false)
+        return
+    }
+    out.deinit(alloc)
+}
+
+test "convert: an allocation that fails is OutOfMemory and nothing leaks" {
+    let a = @testAllocator()
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for layout in layouts {
+        var call = ConvertCall { src: try testRow(a, Layout.Rgba), layout: layout }
+        defer call.src.deinit(a)
+        let tried = try testing.checkAllocationFailures(ConvertCall, a, convertAndFree, &mut call)
+        @expectEqual(1, tried)
+    }
+}

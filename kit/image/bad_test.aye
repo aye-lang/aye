@@ -1,0 +1,274 @@
+// Tests of the bad-input corpus `testdata/bad/` (decision 11 of
+// docs/decisions.md, "The image package (P5)"): each file gives the
+// result its `manifest.txt` line names (Invalid, Unsupported, or the size
+// of a file that decodes despite trailing bytes), never a panic, and no
+// decode allocates more than the limits of decision 4 allow.
+import std
+import std.mem.Allocator
+import std.testing
+import std.testing.FailingAllocator
+
+let BAD_DIR = "bad/"
+// Slack for small buffers (LZW codes, tables) besides the ones the bound
+// names.
+let BOUND_SLACK: usize = 65536
+
+// An allocator over a `FailingAllocator` that fails none: it refuses any
+// allocation that would take the live bytes past `limit` (so a decode
+// that asks too much fails the test instead of the machine), and keeps
+// the peak of the live bytes as `FailingAllocator.liveBytes` counts them.
+struct BoundAllocator {
+    inner: *mut FailingAllocator
+    limit: usize
+    peak: usize = 0
+    refused: usize = 0
+
+    fn allocator(self: *mut Self) Allocator {
+        return self
+    }
+
+    fn alloc(self: *mut Self, size: usize, align: usize) ?[*]u8 {
+        if self.inner.liveBytes() + size > self.limit {
+            self.refused += 1
+            return null
+        }
+        let s = self.inner.allocator().alloc(0 as u8, size) catch |e| {
+            return null
+        }
+        let live = self.inner.liveBytes()
+        if live > self.peak {
+            self.peak = live
+        }
+        return s.ptr
+    }
+
+    fn free(self: *mut Self, p: [*]u8, size: usize) {
+        self.inner.allocator().free(p[0..size])
+    }
+}
+
+// What one decode did: its result ("Invalid", "Unsupported",
+// "OutOfMemory", or WxH), and what it allocated.
+struct BadRun {
+    result: [32]u8 = [32]u8{0, ..}
+    result_len: usize = 0
+    peak: usize = 0
+    allocations: usize = 0
+    refused: usize = 0
+}
+
+// The most a decode of `data` may hold at once: the decoded-bytes cap
+// of decision 4 (each decoder checks its image and working buffers
+// against it before allocating them, see `checkDecodeBytes` and
+// `jpegScale`), plus buffers that follow the input (joined IDAT chunks,
+// the LZW codes of a GIF and their growth), plus slack. Where the header
+// gives a size within the limits, also at most 20 bytes per pixel of the
+// size padded to whole 32x32 MCUs (a progressive CMYK JPEG: planes 4,
+// coefficients 8, image 4, interleaved samples or the turned copy 4).
+fn decodeBound(data: []u8) usize {
+    var bound = MAX_DECODED_BYTES + 4 * data.len + BOUND_SLACK
+    if headerSize(data) |wh| {
+        let padded = (wh[0] + 31) / 32 * 32 * ((wh[1] + 31) / 32 * 32)
+        let by_header = 20 * padded + 4 * data.len + BOUND_SLACK
+        if by_header < bound {
+            bound = by_header
+        }
+    }
+    return bound
+}
+
+// Decodes `data` under a `BoundAllocator` of `decodeBound(data)`; any
+// leak or bad free fails the test.
+fn badDecode(a: Allocator, data: []u8) !BadRun {
+    var fa = FailingAllocator.init(a, null)
+    defer fa.deinit()
+    var ba = BoundAllocator { inner: &mut fa, limit: decodeBound(data) }
+    var run = BadRun {}
+    var text = std.text.Builder.init(a)
+    defer text.deinit()
+    if decode(ba.allocator(), data) |img| {
+        try text.appendUint(img.width as u64)
+        try text.append("x")
+        try text.appendUint(img.height as u64)
+        var copy = img
+        copy.deinit(ba.allocator())
+    } else |e| {
+        try text.append(badResultName(e))
+    }
+    let s = text.bytes()
+    std.mem.copy(run.result[..s.len], s)
+    run.result_len = s.len
+    run.peak = ba.peak
+    run.allocations = fa.allocations()
+    run.refused = ba.refused
+    @expectEqual(0, fa.liveCount())
+    @expectEqual(0, fa.badFrees())
+    fa.freeLive()
+    return run
+}
+
+// The error as the manifest names it.
+fn badResultName(e: ImageError) []u8 {
+    return match e {
+        .OutOfMemory => "OutOfMemory"
+        .Invalid => "Invalid"
+        .Unsupported => "Unsupported"
+    }
+}
+
+// The bytes of `data` before the text of make_bad.py's trailing files.
+fn withoutTrailing(data: []u8) ?[]u8 {
+    if std.text.indexOf(data, "trailing garbage") |at| {
+        return data[..at]
+    }
+    return null
+}
+
+test "bad inputs: each file gives the result of its manifest line" {
+    let a = @testAllocator()
+    let manifest = try readFixture(a, "bad/manifest.txt")
+    defer a.free(manifest)
+    var lines = std.text.split(manifest, "\n")
+    var files: usize = 0
+    var wrong: usize = 0
+    while lines.next() |line| {
+        if line.len == 0 || line[0] == '#' {
+            continue
+        }
+        var fields = std.text.split(line, " ")
+        let name = fields.next() orelse ""
+        let want = fields.next() orelse ""
+        var path = std.text.Builder.init(a)
+        defer path.deinit()
+        try path.append(BAD_DIR)
+        try path.append(name)
+        let data = try readFixture(a, path.bytes())
+        defer a.free(data)
+        let run = try badDecode(a, data)
+        let got = run.result[..run.result_len]
+        files += 1
+        if !std.mem.eql(got, want) || run.refused > 0 {
+            @print(name)
+            @print(": want ")
+            @print(want)
+            @print(", got ")
+            @print(got)
+            @print(", peak bytes ")
+            @print(run.peak)
+            @print(", allocations ")
+            @print(run.allocations)
+            @print(", refused ")
+            @println(run.refused)
+            wrong += 1
+            continue
+        }
+        // A file that decodes despite its trailing bytes: the same
+        // pixels as without them.
+        if withoutTrailing(data) |clean| {
+            var with = try decode(a, data)
+            defer with.deinit(a)
+            var without = try decode(a, clean)
+            defer without.deinit(a)
+            if !std.mem.eql(with.pixels, without.pixels) {
+                @print(name)
+                @println(": the trailing bytes change the pixels")
+                wrong += 1
+            }
+        }
+    }
+    @expectEqual(0, wrong)
+    @expectEqual(36, files)
+}
+
+test "bad inputs: the largest allocation of the corpus stays within the header's bound" {
+    // jpeg_huge_tiny_body.jpg says 16384x16384 gray with 662 bytes: the
+    // largest any file of the corpus is allowed. `decode` (full size)
+    // finds 1/1 and 1/2 over the decoded-bytes cap and takes 1/4: one
+    // plane of 4096x4096 samples, 16 MiB, then the scan runs out of bits.
+    let a = @testAllocator()
+    let data = try readFixture(a, "bad/jpeg_huge_tiny_body.jpg")
+    defer a.free(data)
+    let run = try badDecode(a, data)
+    @expect(std.mem.eql(run.result[..run.result_len], "Invalid"))
+    @expectEqual(0, run.refused)
+    @expectEqual(1, run.allocations)
+    @expectEqual(4096 * 4096, run.peak)
+    @expect(run.peak <= decodeBound(data))
+    @expect(run.peak <= MAX_DECODED_BYTES)
+}
+
+// What `jpegScale` counts for the JPEG `data` decoded at full size: its
+// frame header (after any EXIF orientation before it) read into a
+// decoder, as `decodeJpegScaled` does.
+fn jpegCountedFor(a: Allocator, data: []u8) !usize {
+    var dec = jpegNewDecoder(MAX_SIDE)
+    var pos: usize = 2
+    while pos + 4 <= data.len && data[pos] == 0xFF {
+        let m = data[pos + 1]
+        let seg = (data[pos + 2] as usize << 8) | data[pos + 3] as usize
+        let body = data[pos + 4..pos + 2 + seg]
+        pos += 2 + seg
+        if m == 0xE1 && dec.orientation == 1 {
+            dec.orientation = jpegExifOrientation(body)
+        }
+        if m == 0xC0 || m == 0xC1 || m == 0xC2 {
+            try jpegFrame(&mut dec, a, body, m == 0xC2)
+            a.free(dec.plane)
+            var coef_bytes: usize = 0
+            if dec.progressive {
+                coef_bytes = dec.coefs.len * 2
+                a.free(dec.coefs)
+            }
+            return jpegCountedBytes(&dec, dec.scale, coef_bytes)
+        }
+    }
+    @expect(false)
+    return 0
+}
+
+// `jpegExifOrientation`'s APP1 segment of `from` put right after the SOI
+// of `to`.
+fn withExifOf(a: Allocator, from: []u8, to: []u8) ![]mut u8 {
+    var pos: usize = 2
+    while from[pos + 1] != 0xE1 {
+        pos += 2 + ((from[pos + 2] as usize << 8) | from[pos + 3] as usize)
+    }
+    let seg = 2 + ((from[pos + 2] as usize << 8) | from[pos + 3] as usize)
+    var out = std.text.Builder.init(a)
+    try out.append(to[0..2])
+    try out.append(from[pos..pos + seg])
+    try out.append(to[2..])
+    return out.toOwned()
+}
+
+// The peak of a decode with `name`'s bytes, against what `jpegScale`
+// counted for it.
+fn expectPeakCounted(a: Allocator, name: []u8, data: []u8) !void {
+    let counted = try jpegCountedFor(a, data)
+    let run = try badDecode(a, data)
+    if run.peak > counted {
+        @print(name)
+        @print(": peak bytes ")
+        @print(run.peak)
+        @print(", counted by jpegScale ")
+        @println(counted)
+    }
+    @expect(run.peak <= counted)
+}
+
+test "EXIF orientation: the turned copy stays within what jpegScale counts" {
+    // Orientation 6 makes a turned copy of the image; the planes and
+    // coefficients must be gone by then, or the peak passes the bytes
+    // `jpegScale` kept within MAX_DECODED_BYTES.
+    let a = @testAllocator()
+    let rgb = try readFixture(a, "jpeg_exif_6.jpg")
+    defer a.free(rgb)
+    try expectPeakCounted(a, "jpeg_exif_6.jpg", rgb)
+    // Gray: one byte of samples a pixel, so the image and its copy (8
+    // bytes a pixel) are more than the samples, planes and image.
+    let gray = try readFixture(a, "jpeg_gray_q90.jpg")
+    defer a.free(gray)
+    let gray6 = try withExifOf(a, rgb, gray)
+    defer a.free(gray6)
+    try expectPeakCounted(a, "jpeg_gray_q90.jpg with orientation 6", gray6)
+}

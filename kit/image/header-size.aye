@@ -1,0 +1,17 @@
+fn headerSize(data: []u8) ?[2]usize {
+    let format = sniff(data)
+
+    if format == Format.Png {
+        return pngSize(data)
+    }
+
+    if format == Format.Gif {
+        return gifSize(data)
+    }
+
+    if format == Format.Jpeg {
+        return jpegSize(data)
+    }
+
+    return null
+}

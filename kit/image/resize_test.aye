@@ -1,0 +1,309 @@
+// Tests of `resize` (decision 11 of docs/decisions.md, "The image
+// package (P5)"): properties that hold for any picture, golden pictures
+// in testdata/resize/, the `Invalid` cases, and every allocation failing
+// in turn.
+import std
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+
+// A new image of `width` x `height` in `layout` whose every pixel is the
+// first `channels(layout)` bytes of `pixel`.
+fn filledImage(a: Allocator, width: usize, height: usize, layout: Layout, pixel: [4]u8) !Image {
+    let bytes_per_pixel = channels(layout)
+    let pixels = try a.alloc(0 as u8, width * height * bytes_per_pixel)
+    for i in 0..width * height {
+        for c in 0..bytes_per_pixel {
+            pixels[i * bytes_per_pixel + c] = pixel[c]
+        }
+    }
+    return Image { width: width, height: height, layout: layout, pixels: pixels }
+}
+
+// A new image of `width` x `height` in `layout` filled with noise from
+// `seed` (a linear congruential generator; the same seed, the same
+// pixels).
+fn noiseImage(a: Allocator, width: usize, height: usize, layout: Layout, seed: u32) !Image {
+    let pixels = try a.alloc(0 as u8, width * height * channels(layout))
+    var state = seed
+    for i in 0..pixels.len {
+        state = state *% 1664525 +% 1013904223
+        pixels[i] = (state >> 24) as u8
+    }
+    return Image { width: width, height: height, layout: layout, pixels: pixels }
+}
+
+// Is every pixel of `img` the first `channels(img.layout)` bytes of `pixel`?
+fn allPixelsAre(img: *Image, pixel: [4]u8) bool {
+    let bytes_per_pixel = channels(img.layout)
+    if img.pixels.len != img.width * img.height * bytes_per_pixel {
+        return false
+    }
+    for i in 0..img.width * img.height {
+        for c in 0..bytes_per_pixel {
+            if img.pixels[i * bytes_per_pixel + c] != pixel[c] {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+test "resize: a constant picture stays constant at every size from 1x1 to 3x the source" {
+    let a = @testAllocator()
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    let colors = [3][4]u8{[4]u8{200, 100, 50, 77}, [4]u8{0, 255, 1, 255}, [4]u8{255, 255, 255, 1}}
+    for layout in layouts {
+        for color in colors {
+            var src = try filledImage(a, 5, 4, layout, color)
+            defer src.deinit(a)
+            for width in 1..16 {
+                for height in 1..13 {
+                    var out = try resize(a, &src, Size { width: width, height: height })
+                    defer out.deinit(a)
+                    @expect(out.layout == layout)
+                    @expectEqual(width, out.width)
+                    @expectEqual(height, out.height)
+                    if !allPixelsAre(&out, color) {
+                        @print("not constant at ")
+                        @print(width)
+                        @print("x")
+                        @println(height)
+                        @expect(false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The mean of channel `channel` of `img`, times 100.
+fn meanTimes100(img: *Image, channel: usize) u64 {
+    let bytes_per_pixel = channels(img.layout)
+    var sum: u64 = 0
+    for i in 0..img.width * img.height {
+        sum += img.pixels[i * bytes_per_pixel + channel] as u64
+    }
+    return sum * 100 / (img.width * img.height) as u64
+}
+
+test "resize: enlarging and shrinking keep the mean within 1" {
+    let a = @testAllocator()
+    var src = try noiseImage(a, 30, 20, Layout.Rgb, 7)
+    defer src.deinit(a)
+    let sizes = [6]Size{
+        Size { width: 15, height: 10 },
+        Size { width: 11, height: 7 },
+        Size { width: 3, height: 2 },
+        Size { width: 70, height: 45 },
+        Size { width: 61, height: 20 },
+        Size { width: 30, height: 9 },
+    }
+    for size in sizes {
+        var out = try resize(a, &src, size)
+        defer out.deinit(a)
+        for c in 0..3 {
+            let want = meanTimes100(&src, c)
+            let got = meanTimes100(&out, c)
+            var difference: u64 = 0
+            if want > got {
+                difference = want - got
+            } else {
+                difference = got - want
+            }
+            if difference > 100 {
+                @print("mean x100 of channel ")
+                @print(c)
+                @print(" at ")
+                @print(size.width)
+                @print("x")
+                @print(size.height)
+                @print(": ")
+                @print(got)
+                @print(", source ")
+                @println(want)
+                @expect(false)
+            }
+        }
+    }
+}
+
+test "resize: transparent red beside opaque blue keeps the blue blue" {
+    let a = @testAllocator()
+    var src = try filledImage(a, 8, 4, Layout.Rgba, [4]u8{0, 0, 255, 255})
+    defer src.deinit(a)
+    for y in 0..4 {
+        for x in 0..4 {
+            let at = (y * 8 + x) * 4
+            src.pixels[at] = 255
+            src.pixels[at + 2] = 0
+            src.pixels[at + 3] = 0
+        }
+    }
+    let sizes = [4]Size{
+        Size { width: 3, height: 2 },
+        Size { width: 5, height: 3 },
+        Size { width: 13, height: 7 },
+        Size { width: 1, height: 1 },
+    }
+    for size in sizes {
+        var out = try resize(a, &src, size)
+        defer out.deinit(a)
+        var partly_transparent: usize = 0
+        for i in 0..out.width * out.height {
+            let alpha = out.pixels[i * 4 + 3]
+            if alpha == 0 {
+                continue
+            }
+            if alpha < 255 {
+                partly_transparent += 1
+            }
+            @expectEqual(0, out.pixels[i * 4])
+            @expectEqual(0, out.pixels[i * 4 + 1])
+            @expectEqual(255, out.pixels[i * 4 + 2])
+        }
+        // The filter mixed the two halves somewhere.
+        @expect(partly_transparent > 0)
+    }
+}
+
+test "resize: a 2x shrink of a 2x2 checker is its average" {
+    let a = @testAllocator()
+    var gray = try filledImage(a, 2, 2, Layout.Gray, [4]u8{0, 0, 0, 0})
+    defer gray.deinit(a)
+    gray.pixels[1] = 255
+    gray.pixels[2] = 255
+    var gray_out = try resize(a, &gray, Size { width: 1, height: 1 })
+    defer gray_out.deinit(a)
+    @expectEqual(128, gray_out.pixels[0])
+
+    var rgba = try filledImage(a, 2, 2, Layout.Rgba, [4]u8{0, 0, 0, 255})
+    defer rgba.deinit(a)
+    for c in 0..3 {
+        rgba.pixels[4 + c] = 255
+        rgba.pixels[8 + c] = 255
+    }
+    var rgba_out = try resize(a, &rgba, Size { width: 1, height: 1 })
+    defer rgba_out.deinit(a)
+    @expect(allPixelsAre(&rgba_out, [4]u8{128, 128, 128, 255}))
+}
+
+test "resize: the same size gives the same pixels" {
+    let a = @testAllocator()
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for layout in layouts {
+        // Noise in Rgba has pixels of alpha 0 with a color: kept too.
+        var src = try noiseImage(a, 7, 5, layout, 11)
+        defer src.deinit(a)
+        var out = try resize(a, &src, Size { width: 7, height: 5 })
+        defer out.deinit(a)
+        @expect(out.layout == layout)
+        @expect(std.mem.eql(src.pixels, out.pixels))
+    }
+}
+
+// Is `resize(src, size)` the error Invalid?
+fn resizeIsInvalid(a: Allocator, src: *Image, size: Size) bool {
+    var out = resize(a, src, size) catch |e| {
+        return e == ImageError.Invalid
+    }
+    out.deinit(a)
+    return false
+}
+
+test "resize: a side of 0 is Invalid" {
+    let a = @testAllocator()
+    var src = try noiseImage(a, 4, 3, Layout.Rgb, 1)
+    defer src.deinit(a)
+    @expect(resizeIsInvalid(a, &src, Size { width: 0, height: 3 }))
+    @expect(resizeIsInvalid(a, &src, Size { width: 3, height: 0 }))
+    @expect(resizeIsInvalid(a, &src, Size { width: 0, height: 0 }))
+    var empty = Image { width: 0, height: 3, layout: Layout.Rgb, pixels: src.pixels[0..0] }
+    @expect(resizeIsInvalid(a, &empty, Size { width: 2, height: 2 }))
+}
+
+test "resize: a pixels.len that does not match is Invalid" {
+    let a = @testAllocator()
+    var src = try noiseImage(a, 4, 3, Layout.Rgba, 1)
+    defer src.deinit(a)
+    var short = Image { width: 4, height: 3, layout: Layout.Rgba, pixels: src.pixels[0..47] }
+    @expect(resizeIsInvalid(a, &short, Size { width: 2, height: 2 }))
+    var other_layout = Image { width: 4, height: 3, layout: Layout.Rgb, pixels: src.pixels }
+    @expect(resizeIsInvalid(a, &other_layout, Size { width: 2, height: 2 }))
+    var too_wide = Image { width: 5, height: 3, layout: Layout.Rgba, pixels: src.pixels }
+    @expect(resizeIsInvalid(a, &too_wide, Size { width: 4, height: 3 }))
+}
+
+// A fixture decoded, converted to `layout` and resized to `size` must be
+// the golden picture `resize/<golden>` byte for byte. The golden files
+// were made by this package once, looked at, and compared with `vips
+// resize --kernel linear` (the numbers are in the commit of P5.S4); a
+// change to the filter shows up here.
+fn matchesGolden(a: Allocator, fixture: []u8, layout: Layout, size: Size, golden: []u8) !bool {
+    let data = try readFixture(a, fixture)
+    defer a.free(data)
+    var decoded = try decode(a, data)
+    defer decoded.deinit(a)
+    var converted = try convert(a, &decoded, layout)
+    defer converted.deinit(a)
+    var out = try resize(a, &converted, size)
+    defer out.deinit(a)
+    var path = std.text.Builder.init(a)
+    defer path.deinit()
+    try path.append("resize/")
+    try path.append(golden)
+    let want = try readFixture(a, path.bytes())
+    defer a.free(want)
+    if !std.mem.eql(want, out.pixels) {
+        @print("differs from ")
+        @println(golden)
+        return false
+    }
+    return true
+}
+
+test "resize: golden pictures" {
+    let a = @testAllocator()
+    @expect(try matchesGolden(a, "png_pil_rgba.png", Layout.Rgba, Size { width: 17, height: 13 }, "png_pil_rgba_17x13.rgba"))
+    @expect(try matchesGolden(a, "png_pil_rgb.png", Layout.Rgb, Size { width: 97, height: 73 }, "png_pil_rgb_97x73.rgb"))
+    @expect(try matchesGolden(a, "png_pil_l.png", Layout.Gray, Size { width: 64, height: 15 }, "png_pil_l_64x15.gray"))
+}
+
+// The arguments of one `resize` call, for `checkAllocationFailures`.
+struct ResizeCall {
+    src: Image
+    size: Size
+}
+
+// `resize` as `checkAllocationFailures` calls it: the result is freed,
+// and any error but OutOfMemory fails the test.
+fn resizeAndFree(alloc: Allocator, call: *mut ResizeCall) AllocError!void {
+    var out = resize(alloc, &call.src, call.size) catch |e| {
+        if e == ImageError.OutOfMemory {
+            return AllocError.OutOfMemory
+        }
+        @expect(false)
+        return
+    }
+    out.deinit(alloc)
+}
+
+test "resize: every allocation that fails is OutOfMemory and nothing leaks" {
+    let a = @testAllocator()
+    let sizes = [3]Size{
+        Size { width: 4, height: 3 },
+        Size { width: 20, height: 15 },
+        Size { width: 9, height: 7 },
+    }
+    for size in sizes {
+        var call = ResizeCall { src: try noiseImage(a, 9, 7, Layout.Rgba, 3), size: size }
+        defer call.src.deinit(a)
+        let tried = try testing.checkAllocationFailures(ResizeCall, a, resizeAndFree, &mut call)
+        // The same size is one allocation, a copy.
+        if size.width == 9 {
+            @expectEqual(1, tried)
+        } else {
+            @expect(tried > 1)
+        }
+    }
+}

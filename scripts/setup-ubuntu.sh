@@ -2,7 +2,10 @@
 # Installs everything the full Aye suite needs on Ubuntu 24.04 (arm64 or
 # amd64): `cargo build --release`, `cargo test --release` and
 # `scripts/downstream.sh` (the dweller browser; the libcurl, FreeType and
-# SDL2 packages below are for it). Run as root or with sudo access.
+# SDL2 packages below are for it). libturbojpeg is for `encodeJpeg` of
+# kit/image; it, libpng-dev and zlib1g-dev are the C libraries the Zig
+# reference of `thumb` links. libvips-tools (`vips`, `vipsthumbnail`) makes and checks
+# the inputs of the `thumb` comparison (docs/decisions.md, P5). Run as root or with sudo access.
 # Used by the Containerfile (scripts/linux.sh) and by the cloud VM.
 #
 #     sh scripts/setup-ubuntu.sh
@@ -33,7 +36,8 @@ $SUDO apt-get install -y --no-install-recommends \
     ca-certificates curl git gnupg build-essential pkg-config xz-utils \
     clang lld libclang-dev libclang-rt-18-dev \
     libcurl4-openssl-dev libfreetype-dev libsdl2-dev libsqlite3-dev \
-    fonts-dejavu-core python3 apache2-utils wrk golang-go
+    libturbojpeg0-dev libpng-dev zlib1g-dev libvips-tools \
+    fonts-dejavu-core python3 apache2-utils wrk
 
 # wasi-sdk (see the header). /opt/wasi-sdk/resource is its clang
 # resource directory under a name without the clang version.
@@ -67,6 +71,26 @@ if ! [ -x /opt/zig/zig ] || [ "$(/opt/zig/zig version)" != "$ZIG" ]; then
     $SUDO mv "/opt/zig-$arch-linux-$ZIG" /opt/zig
     rm -f /tmp/zig.tar.xz
     $SUDO ln -sf /opt/zig/zig /usr/local/bin/zig
+fi
+
+# Go, for the eval's language comparison: the current stable release
+# from go.dev in /usr/local/go, pinned by version and SHA-256 (from
+# go.dev/dl/?mode=json), go and gofmt in /usr/local/bin. apt's golang-go
+# (1.22) is too old for golang.org/x/image@latest, and an older go with
+# GOTOOLCHAIN=auto downloads a newer toolchain on `go get ...@latest`.
+GO=1.27.4
+if ! [ -x /usr/local/go/bin/go ] || [ "$(/usr/local/go/bin/go env GOVERSION)" != "go$GO" ]; then
+    case "$(uname -m)" in
+    aarch64) arch=arm64 sum=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;;
+    *) arch=amd64 sum=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;;
+    esac
+    curl -fsSL "https://go.dev/dl/go$GO.linux-$arch.tar.gz" -o /tmp/go.tar.gz
+    echo "$sum  /tmp/go.tar.gz" | sha256sum -c -
+    $SUDO rm -rf /usr/local/go
+    $SUDO tar -xzf /tmp/go.tar.gz -C /usr/local
+    rm -f /tmp/go.tar.gz
+    $SUDO ln -sf /usr/local/go/bin/go /usr/local/bin/go
+    $SUDO ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 fi
 
 # Node 22 (apt's nodejs is older).

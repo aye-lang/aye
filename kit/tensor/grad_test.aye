@@ -1,0 +1,614 @@
+import std.math
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+
+// The operands of one checked operation: two params, and labels for
+// crossEntropy.
+struct Operands {
+    a: Param
+    b: Param
+    labels: []u32 = []u32{}
+}
+
+// Builds one step's graph from the operands and gives the checked output.
+let Build = fn(*mut Tape, *mut Operands) TensorError!Var
+
+// Decision 6 (a): central differences of `fdStep` in f32, and a gradient
+// element is wrong when it is off by more than `fdTolerance` of
+// max(1, |analytic|).
+let fdStep: f32 = 0.01
+let fdTolerance: f64 = 0.001
+
+// sum(out * w) in f64; an empty `w` is the 1x1 loss itself.
+fn weightedSum(out: []f32, w: []f32) f64 {
+    if w.len == 0 {
+        return out[0] as f64
+    }
+    var s: f64 = 0.0
+    for i in 0..out.len {
+        s += out[i] as f64 * w[i] as f64
+    }
+    return s
+}
+
+// The loss of one fresh step with the params as they are now.
+fn lossNow(t: *mut Tape, ops: *mut Operands, build: Build, w: []f32) TensorError!f64 {
+    t.reset()
+    let out = try build(t, ops)
+    return weightedSum(out.value(), w)
+}
+
+// The gradient of sum(out * w) for `p` by `backward`, into `into`: one
+// fresh step, `p.grad` zeroed first. An empty `w` takes `Tape.backward` of
+// the 1x1 output; otherwise the output's gradient is seeded with `w`.
+fn analyticGrad(t: *mut Tape, ops: *mut Operands, build: Build, w: []f32, p: *mut Param, into: []mut f32) TensorError!void {
+    for i in 0..p.grad.len {
+        p.grad[i] = 0.0
+    }
+    t.reset()
+    let out = try build(t, ops)
+    if w.len == 0 {
+        try t.backward(out)
+    } else {
+        try backwardFrom(t, out, w)
+    }
+    for i in 0..p.grad.len {
+        into[i] = p.grad[i]
+    }
+}
+
+// The largest |numeric - analytic| / max(1, |analytic|) over the elements
+// of `p`, the numeric gradient by central differences: each value is moved
+// by +-fdStep in place and put back.
+fn worstError(t: *mut Tape, ops: *mut Operands, build: Build, w: []f32, p: *mut Param, analytic: []f32) TensorError!f64 {
+    var worst: f64 = 0.0
+    for i in 0..p.value.len {
+        let keep = p.value[i]
+        let up = keep + fdStep
+        let down = keep - fdStep
+        p.value[i] = up
+        let lossUp = lossNow(t, ops, build, w) catch |e| {
+            p.value[i] = keep
+            return e
+        }
+        p.value[i] = down
+        let lossDown = lossNow(t, ops, build, w) catch |e| {
+            p.value[i] = keep
+            return e
+        }
+        p.value[i] = keep
+        // The step actually taken in f32, not 2 * fdStep.
+        let numeric = (lossUp - lossDown) / (up as f64 - down as f64)
+        let g = analytic[i] as f64
+        var scale = math.abs(g)
+        if scale < 1.0 {
+            scale = 1.0
+        }
+        let err = math.abs(numeric - g) / scale
+        if err > worst {
+            worst = err
+        }
+    }
+    return worst
+}
+
+// The finite-difference check of `p` in `build`'s graph: the worst error
+// of its analytic gradient.
+fn gradError(alloc: Allocator, ops: *mut Operands, build: Build, w: []f32, p: *mut Param) TensorError!f64 {
+    var t = Tape.init(alloc)
+    defer t.deinit()
+    let g = try alloc.alloc(0.0 as f32, p.grad.len)
+    defer alloc.free(g)
+    try analyticGrad(&mut t, ops, build, w, p, g)
+    return worstError(&mut t, ops, build, w, p, g)
+}
+
+// Two params of the given sizes with values uniform in (-1, 1) (wider than
+// Param.init's, so the gradients are not all small).
+fn makeOperands(alloc: Allocator, rng: *mut Rng, ar: usize, ac: usize, br: usize, bc: usize) TensorError!Operands {
+    var a = try Param.init(alloc, ar, ac, rng)
+    errdefer a.deinit(alloc)
+    var b = try Param.init(alloc, br, bc, rng)
+    for i in 0..a.value.len {
+        a.value[i] = rng.uniform(-1.0, 1.0)
+    }
+    for i in 0..b.value.len {
+        b.value[i] = rng.uniform(-1.0, 1.0)
+    }
+    return Operands { a: a, b: b }
+}
+
+// `n` weights uniform in (-1, 1): the fixed random W of the loss.
+fn makeWeights(alloc: Allocator, rng: *mut Rng, n: usize) TensorError![]mut f32 {
+    let w = try alloc.alloc(0.0 as f32, n)
+    for i in 0..n {
+        w[i] = rng.uniform(-1.0, 1.0)
+    }
+    return w
+}
+
+fn buildMatmul(t: *mut Tape, ops: *mut Operands) TensorError!Var {
+    let x = try t.param(&mut ops.a)
+    let y = try t.param(&mut ops.b)
+    return x.matmul(y)
+}
+
+fn buildAddRow(t: *mut Tape, ops: *mut Operands) TensorError!Var {
+    let x = try t.param(&mut ops.a)
+    let r = try t.param(&mut ops.b)
+    return x.addRow(r)
+}
+
+fn buildRelu(t: *mut Tape, ops: *mut Operands) TensorError!Var {
+    let x = try t.param(&mut ops.a)
+    return x.relu()
+}
+
+fn buildCrossEntropy(t: *mut Tape, ops: *mut Operands) TensorError!Var {
+    let x = try t.param(&mut ops.a)
+    return x.crossEntropy(ops.labels)
+}
+
+// `a` twice through one Var: a times a.
+fn buildSquare(t: *mut Tape, ops: *mut Operands) TensorError!Var {
+    let x = try t.param(&mut ops.a)
+    return x.matmul(x)
+}
+
+// `b` twice through two `param` calls: a + b + b.
+fn buildRowTwice(t: *mut Tape, ops: *mut Operands) TensorError!Var {
+    let x = try t.param(&mut ops.a)
+    let r1 = try t.param(&mut ops.b)
+    let r2 = try t.param(&mut ops.b)
+    let y = try x.addRow(r1)
+    return y.addRow(r2)
+}
+
+// The input and the bias of `buildLayers`: global, since `input` does not
+// copy and the data must live until `reset`.
+let layerInput = [12]f32{0.5, -1.0, 0.25, 2.0, 1.0, 0.0, -0.5, 0.75, -2.0, 1.5, 0.125, -0.25}
+let layerBias = [8]f32{0.1, -0.2, 0.3, -0.1, 0.2, 0.05, -0.3, 0.15}
+
+// P6.S4's forward pass with `a` as the first layer's weights and `b` as
+// the second's: input 3x4, relu, crossEntropy; the bias is an input.
+fn buildLayers(t: *mut Tape, ops: *mut Operands) TensorError!Var {
+    let x = try t.input(layerInput[..], 3, 4)
+    let w1 = try t.param(&mut ops.a)
+    let b1 = try t.input(layerBias[..], 1, 8)
+    let w2 = try t.param(&mut ops.b)
+    let z1 = try x.matmul(w1)
+    let a1 = try z1.addRow(b1)
+    let h1 = try a1.relu()
+    let z2 = try h1.matmul(w2)
+    return z2.crossEntropy(ops.labels)
+}
+
+test "backward: matmul's gradients match central differences, both operands" {
+    let a = @testAllocator()
+    var rng = Rng.init(21)
+    var ops = try makeOperands(a, &mut rng, 3, 4, 4, 5)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    let w = try makeWeights(a, &mut rng, 15)
+    defer a.free(w)
+    // The left operand's gradient is G times B transposed (NT), the
+    // right's A transposed times G (TN).
+    @expect(try gradError(a, &mut ops, buildMatmul, w, &mut ops.a) <= fdTolerance)
+    @expect(try gradError(a, &mut ops, buildMatmul, w, &mut ops.b) <= fdTolerance)
+}
+
+test "backward: addRow's gradients match central differences, both operands" {
+    let a = @testAllocator()
+    var rng = Rng.init(22)
+    var ops = try makeOperands(a, &mut rng, 3, 5, 1, 5)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    let w = try makeWeights(a, &mut rng, 15)
+    defer a.free(w)
+    @expect(try gradError(a, &mut ops, buildAddRow, w, &mut ops.a) <= fdTolerance)
+    @expect(try gradError(a, &mut ops, buildAddRow, w, &mut ops.b) <= fdTolerance)
+}
+
+test "backward: relu's gradient matches central differences, inputs 0.1 from 0" {
+    let a = @testAllocator()
+    var rng = Rng.init(23)
+    var ops = try makeOperands(a, &mut rng, 3, 5, 1, 1)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    var negatives: usize = 0
+    for i in 0..ops.a.value.len {
+        let v = rng.uniform(0.1, 1.0)
+        if rng.uniform(0.0, 1.0) < 0.5 {
+            ops.a.value[i] = -v
+            negatives += 1
+        } else {
+            ops.a.value[i] = v
+        }
+    }
+    @expect(negatives > 0 && negatives < 15)
+    let w = try makeWeights(a, &mut rng, 15)
+    defer a.free(w)
+    @expect(try gradError(a, &mut ops, buildRelu, w, &mut ops.a) <= fdTolerance)
+}
+
+test "backward: crossEntropy's gradient matches central differences" {
+    let a = @testAllocator()
+    var rng = Rng.init(24)
+    var ops = try makeOperands(a, &mut rng, 3, 5, 1, 1)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    for i in 0..ops.a.value.len {
+        ops.a.value[i] = rng.uniform(-2.0, 2.0)
+    }
+    let labels = [3]u32{4, 0, 2}
+    ops.labels = labels[..]
+    // A 1x1 output: W is one random weight, then 1 through `Tape.backward`.
+    let w = try makeWeights(a, &mut rng, 1)
+    defer a.free(w)
+    @expect(try gradError(a, &mut ops, buildCrossEntropy, w, &mut ops.a) <= fdTolerance)
+    @expect(try gradError(a, &mut ops, buildCrossEntropy, []f32{}, &mut ops.a) <= fdTolerance)
+}
+
+// The smallest |x| of the relu's input in `buildLayers`: a step of
+// fdStep in a weight moves it by up to 2 * fdStep (the largest |input| is
+// 2), so below that a central difference can straddle the kink.
+fn smallestPreActivation(alloc: Allocator, ops: *mut Operands) TensorError!f32 {
+    var t = Tape.init(alloc)
+    defer t.deinit()
+    let x = try t.input(layerInput[..], 3, 4)
+    let w1 = try t.param(&mut ops.a)
+    let b1 = try t.input(layerBias[..], 1, 8)
+    let z1 = try x.matmul(w1)
+    let a1 = try z1.addRow(b1)
+    var least: f32 = 1e30
+    for v in a1.value() {
+        let m = if v < 0.0 { -v } else { v }
+        if m < least {
+            least = m
+        }
+    }
+    return least
+}
+
+test "backward: a forward pass of two layers matches central differences" {
+    let a = @testAllocator()
+    var rng = Rng.init(33)
+    var ops = try makeOperands(a, &mut rng, 4, 8, 8, 3)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    @expect(try smallestPreActivation(a, &mut ops) >= 0.05)
+    let labels = [3]u32{2, 0, 1}
+    ops.labels = labels[..]
+    @expect(try gradError(a, &mut ops, buildLayers, []f32{}, &mut ops.a) <= fdTolerance)
+    @expect(try gradError(a, &mut ops, buildLayers, []f32{}, &mut ops.b) <= fdTolerance)
+}
+
+test "backward: the check fails a gradient with one sign flipped" {
+    let a = @testAllocator()
+    var rng = Rng.init(21)
+    var ops = try makeOperands(a, &mut rng, 3, 4, 4, 5)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    let w = try makeWeights(a, &mut rng, 15)
+    defer a.free(w)
+    var t = Tape.init(a)
+    defer t.deinit()
+    let g = try a.alloc(0.0 as f32, 12)
+    defer a.free(g)
+    try analyticGrad(&mut t, &mut ops, buildMatmul, w, &mut ops.a, g)
+    @expect(try worstError(&mut t, &mut ops, buildMatmul, w, &mut ops.a, g) <= fdTolerance)
+    // The copy with its largest element's sign flipped.
+    var big: usize = 0
+    for i in 0..g.len {
+        if math.abs(g[i] as f64) > math.abs(g[big] as f64) {
+            big = i
+        }
+    }
+    @expect(math.abs(g[big] as f64) > 0.1)
+    g[big] = -g[big]
+    @expect(try worstError(&mut t, &mut ops, buildMatmul, w, &mut ops.a, g) > fdTolerance)
+}
+
+test "backward: a param used twice gets the sum of both paths" {
+    let a = @testAllocator()
+    var rng = Rng.init(26)
+    var sq = try makeOperands(a, &mut rng, 3, 3, 1, 1)
+    defer sq.a.deinit(a)
+    defer sq.b.deinit(a)
+    let w9 = try makeWeights(a, &mut rng, 9)
+    defer a.free(w9)
+    // One Var used as both operands of a matmul.
+    @expect(try gradError(a, &mut sq, buildSquare, w9, &mut sq.a) <= fdTolerance)
+    var ops = try makeOperands(a, &mut rng, 3, 5, 1, 5)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    let w = try makeWeights(a, &mut rng, 15)
+    defer a.free(w)
+    // One Param recorded twice: its gradient is twice each column's sum of W.
+    @expect(try gradError(a, &mut ops, buildRowTwice, w, &mut ops.b) <= fdTolerance)
+    var t = Tape.init(a)
+    defer t.deinit()
+    let g = try a.alloc(0.0 as f32, 5)
+    defer a.free(g)
+    try analyticGrad(&mut t, &mut ops, buildRowTwice, w, &mut ops.b, g)
+    for j in 0..5 {
+        var s: f32 = 0.0
+        for i in 0..3 {
+            s += w[i * 5 + j]
+        }
+        @expectEqual(s + s, g[j])
+    }
+}
+
+test "kernel: the transposed forms equal matmul of a transposed input" {
+    let a = @testAllocator()
+    var rng = Rng.init(27)
+    let m: usize = 3
+    let k: usize = 4
+    let n: usize = 5
+    // x is m x k, g is m x n, y is k x n; xt and yt their transposes.
+    let x = try makeWeights(a, &mut rng, m * k)
+    defer a.free(x)
+    let g = try makeWeights(a, &mut rng, m * n)
+    defer a.free(g)
+    let y = try makeWeights(a, &mut rng, k * n)
+    defer a.free(y)
+    let xt = try a.alloc(0.0 as f32, k * m)
+    defer a.free(xt)
+    let yt = try a.alloc(0.0 as f32, n * k)
+    defer a.free(yt)
+    for i in 0..m {
+        for j in 0..k {
+            xt[j * m + i] = x[i * k + j]
+        }
+    }
+    for i in 0..k {
+        for j in 0..n {
+            yt[j * k + i] = y[i * n + j]
+        }
+    }
+    var t = Tape.init(a)
+    defer t.deinit()
+    // TN: x transposed times g, k x n.
+    let tn = try a.alloc(0.0 as f32, k * n)
+    defer a.free(tn)
+    matmulAddTN(x, g, tn, m, k, n)
+    let vxt = try t.input(xt, k, m)
+    let vg = try t.input(g, m, n)
+    let want = try vxt.matmul(vg)
+    for i in 0..tn.len {
+        @expectEqual(want.value()[i], tn[i])
+    }
+    // NT: g times y transposed, m x k.
+    let nt = try a.alloc(0.0 as f32, m * k)
+    defer a.free(nt)
+    try matmulAddNT(&mut t, g, y, nt, m, n, k)
+    let vyt = try t.input(yt, n, k)
+    let want2 = try vg.matmul(vyt)
+    for i in 0..nt.len {
+        @expectEqual(want2.value()[i], nt[i])
+    }
+    // Both add into what is there.
+    try matmulAddNT(&mut t, g, y, nt, m, n, k)
+    for i in 0..nt.len {
+        @expectEqual(want2.value()[i] + want2.value()[i], nt[i])
+    }
+}
+
+// Every grad of `p` equal to `v`.
+fn gradIs(p: *Param, v: f32) bool {
+    for x in p.grad {
+        if x != v {
+            return false
+        }
+    }
+    return true
+}
+
+test "backward: Shape for a loss that is not 1x1, grads unchanged" {
+    let a = @testAllocator()
+    var rng = Rng.init(28)
+    var ops = try makeOperands(a, &mut rng, 3, 4, 4, 5)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    for i in 0..ops.a.grad.len {
+        ops.a.grad[i] = 0.5
+    }
+    var t = Tape.init(a)
+    defer t.deinit()
+    let out = try buildMatmul(&mut t, &mut ops)
+    if t.backward(out) {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Shape)
+    }
+    @expect(gradIs(&ops.a, 0.5))
+    @expect(gradIs(&ops.b, 0.0))
+}
+
+test "backward: Invalid for a stale loss or another tape's, grads unchanged" {
+    let a = @testAllocator()
+    var rng = Rng.init(29)
+    var ops = try makeOperands(a, &mut rng, 3, 5, 1, 1)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    let labels = [3]u32{1, 2, 3}
+    ops.labels = labels[..]
+    for i in 0..ops.a.grad.len {
+        ops.a.grad[i] = 0.25
+    }
+    var t = Tape.init(a)
+    defer t.deinit()
+    var other = Tape.init(a)
+    defer other.deinit()
+    let stale = try buildCrossEntropy(&mut t, &mut ops)
+    t.reset()
+    if t.backward(stale) {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Invalid)
+    }
+    // A loss of this step on the same node index is not the stale one's.
+    let fresh = try buildCrossEntropy(&mut t, &mut ops)
+    @expectEqual(stale.node, fresh.node)
+    if t.backward(stale) {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Invalid)
+    }
+    let theirs = try buildCrossEntropy(&mut other, &mut ops)
+    if t.backward(theirs) {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Invalid)
+    }
+    @expect(gradIs(&ops.a, 0.25))
+    // The tape's own loss still works.
+    try t.backward(fresh)
+    @expect(!gradIs(&ops.a, 0.25))
+}
+
+test "backward: a second backward without an optimizer step doubles grad" {
+    let a = @testAllocator()
+    var rng = Rng.init(30)
+    var ops = try makeOperands(a, &mut rng, 4, 8, 8, 3)
+    defer ops.a.deinit(a)
+    defer ops.b.deinit(a)
+    let labels = [3]u32{0, 2, 1}
+    ops.labels = labels[..]
+    var t = Tape.init(a)
+    defer t.deinit()
+    let loss = try buildLayers(&mut t, &mut ops)
+    try t.backward(loss)
+    let once = try a.alloc(0.0 as f32, ops.a.grad.len)
+    defer a.free(once)
+    var nonzero: usize = 0
+    for i in 0..once.len {
+        once[i] = ops.a.grad[i]
+        if once[i] != 0.0 {
+            nonzero += 1
+        }
+    }
+    @expect(nonzero > 0)
+    try t.backward(loss)
+    for i in 0..once.len {
+        @expectEqual(once[i] + once[i], ops.a.grad[i])
+    }
+}
+
+test "backward: a graph without params changes nothing" {
+    let a = @testAllocator()
+    var t = Tape.init(a)
+    defer t.deinit()
+    let xd = [6]f32{1.0, -2.0, 0.5, 3.0, 0.0, -1.0}
+    let labels = [2]u32{0, 2}
+    let x = try t.input(xd[..], 2, 3)
+    let loss = try x.crossEntropy(labels[..])
+    let n = t.nodes.len()
+    try t.backward(loss)
+    @expectEqual(n, t.nodes.len())
+}
+
+// What the whole step under `checkAllocationFailures` counts.
+struct StepRun {
+    runs: usize = 0
+    // backward calls that failed, and those whose error was not
+    // OutOfMemory or that left a param's grad changed.
+    backwardFailed: usize = 0
+    wrongErrors: usize = 0
+    gradTouched: usize = 0
+    // Runs whose backward passed and gave some grad that is not 0.
+    gradsSet: usize = 0
+}
+
+// The forward pass of P6.S4's test, larger, so the step memory takes
+// three chunks and backward's own allocation can fail: input 64x32,
+// 32x128 times, bias 1x128, relu, 128x10 times, crossEntropy; then
+// backward and reset.
+fn wholeStep(alloc: Allocator, run: *mut StepRun) AllocError!void {
+    run.runs += 1
+    var rng = Rng.init(31)
+    var w1 = Param.init(alloc, 32, 128, &mut rng) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    defer w1.deinit(alloc)
+    var b1 = Param.init(alloc, 1, 128, &mut rng) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    defer b1.deinit(alloc)
+    var w2 = Param.init(alloc, 128, 10, &mut rng) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    defer w2.deinit(alloc)
+    let xd = alloc.alloc(0.0 as f32, 64 * 32) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    defer alloc.free(xd)
+    for i in 0..xd.len {
+        xd[i] = rng.uniform(-1.0, 1.0)
+    }
+    let labels = alloc.alloc(0 as u32, 64) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    defer alloc.free(labels)
+    for i in 0..labels.len {
+        labels[i] = (i % 10) as u32
+    }
+    var t = Tape.init(alloc)
+    defer t.deinit()
+    let x = t.input(xd, 64, 32) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    let vw1 = t.param(&mut w1) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    let vb1 = t.param(&mut b1) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    let vw2 = t.param(&mut w2) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    let z1 = x.matmul(vw1) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    let a1 = z1.addRow(vb1) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    let h1 = a1.relu() catch |e| {
+        return AllocError.OutOfMemory
+    }
+    let z2 = h1.matmul(vw2) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    let loss = z2.crossEntropy(labels) catch |e| {
+        return AllocError.OutOfMemory
+    }
+    t.backward(loss) catch |e| {
+        run.backwardFailed += 1
+        if e != TensorError.OutOfMemory {
+            run.wrongErrors += 1
+        }
+        if !gradIs(&w1, 0.0) || !gradIs(&b1, 0.0) || !gradIs(&w2, 0.0) {
+            run.gradTouched += 1
+        }
+        return AllocError.OutOfMemory
+    }
+    if !gradIs(&w1, 0.0) && !gradIs(&b1, 0.0) && !gradIs(&w2, 0.0) {
+        run.gradsSet += 1
+    }
+    t.reset()
+}
+
+test "backward: each allocation of a whole step failing once leaks nothing, grads untouched" {
+    let a = @testAllocator()
+    var run = StepRun {}
+    let tried = try testing.checkAllocationFailures(StepRun, a, wholeStep, &mut run)
+    @expectEqual(tried + 1, run.runs)
+    @expect(run.backwardFailed > 0)
+    @expectEqual(0 as usize, run.wrongErrors)
+    @expectEqual(0 as usize, run.gradTouched)
+    // The run that fails none, and the one whose failed allocation is the
+    // new block at `reset`, which the tape does without.
+    @expectEqual(2 as usize, run.gradsSet)
+}

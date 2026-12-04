@@ -1,0 +1,11 @@
+fn jpegBox(coef: []f32, x0: usize, y0: usize, sx: usize, sy: usize) f32 {
+    var sum: f32 = 0.0
+
+    for y in y0..y0 + sy {
+        for x in x0..x0 + sx {
+            sum += coef[y * 8 + x]
+        }
+    }
+
+    return sum / (sx * sy) as f32
+}

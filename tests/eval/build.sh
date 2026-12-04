@@ -6,7 +6,10 @@
 #   go    go build, in <dir> (a module: go.mod; fast: the same)
 #   rust  cargo build --release, in <dir> (Cargo.toml; the package's one
 #         binary; fast: the same)
-#   zig   zig build-exe -O ReleaseSafe <dir>/main.zig  (fast: ReleaseFast)
+#   zig   zig build-exe -O ReleaseSafe <dir>/main.zig  (fast: ReleaseFast),
+#         then the task's extra flags: the words of $EVAL_TASK/zig.flags
+#         when EVAL_TASK (a tests/eval/<task> directory) is set and has one
+#         (thumb's links the C libraries: -lc -lturbojpeg -lpng16 -lz)
 # cargo builds into a temporary target directory (CARGO_TARGET_DIR, removed
 # after), so <dir> is left as it was. The build's output goes to stdout
 # and stderr; the exit status is the build's.
@@ -47,7 +50,12 @@ print(bins[0] if len(bins) == 1 else "")')
     ;;
 zig)
     if [ -n "$fast" ]; then opt=ReleaseFast; else opt=ReleaseSafe; fi
-    zig build-exe -O "$opt" "$D/main.zig" -femit-bin="$out"
+    flags=
+    if [ -n "${EVAL_TASK:-}" ] && [ -f "$EVAL_TASK/zig.flags" ]; then
+        flags=$(cat "$EVAL_TASK/zig.flags") || exit 1
+    fi
+    # $flags unquoted: one word per flag.
+    zig build-exe -O "$opt" "$D/main.zig" $flags -femit-bin="$out"
     ;;
 *)
     echo "build.sh: unknown language $lang (aye, go, rust, zig)" >&2; exit 2

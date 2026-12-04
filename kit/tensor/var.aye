@@ -1,0 +1,46 @@
+/// A matrix computed in a step, valid until the tape's `reset`. Each operation records itself on the tape for `backward`.
+pub struct Var {
+    // The tape, this matrix's node on it, and the step (the tape's count
+    // of `reset`s) it was made in.
+    tape: *mut Tape
+    node: usize
+    step: u64
+
+    /// `self` (m x k) times `other` (k x n), m x n. Shape if the inner sizes differ.
+    pub fn matmul(self: Self, other: Var) TensorError!Var {
+        return opMatmul(self, other)
+    }
+
+    /// `self` (m x n) plus the 1 x n `row` added to each of its rows (a layer's bias). Shape otherwise.
+    pub fn addRow(self: Self, row: Var) TensorError!Var {
+        return opAddRow(self, row)
+    }
+
+    /// max(x, 0) of each element; the gradient at 0 is 0.
+    pub fn relu(self: Self) TensorError!Var {
+        return opRelu(self)
+    }
+
+    /// Mean softmax cross-entropy of the rows of `self` (logits) against `labels`, 1 x 1. Shape if `labels.len != rows`, Invalid if a label >= cols.
+    pub fn crossEntropy(self: Self, labels: []u32) TensorError!Var {
+        return opCrossEntropy(self, labels)
+    }
+
+    /// The values, row by row, valid until the tape's `reset`; read only (empty for a Var from before the last reset).
+    pub fn value(self: Self) []f32 {
+        let n = nodeOf(self) catch return []f32{}
+        return n.value
+    }
+
+    /// The number of rows.
+    pub fn rows(self: Self) usize {
+        let n = nodeOf(self) catch return 0
+        return n.rows
+    }
+
+    /// The number of columns.
+    pub fn cols(self: Self) usize {
+        let n = nodeOf(self) catch return 0
+        return n.cols
+    }
+}

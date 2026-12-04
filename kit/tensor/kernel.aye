@@ -1,0 +1,96 @@
+struct ColumnBlock {
+    low: simd[8]f32
+    high: simd[8]f32
+
+    fn load(values: []f32, i: usize) Self {
+        return Self { low: loadLanes(values, i), high: loadLanes(values, i + 8) }
+    }
+
+    fn zero() Self {
+        let z = @splat(simd[8]f32, 0.0)
+        return Self { low: z, high: z }
+    }
+
+    fn accumulate(self: *mut Self, x: f32, right: ColumnBlock) {
+        let lanes = @splat(simd[8]f32, x)
+        self.low += lanes * right.low
+        self.high += lanes * right.high
+    }
+
+    fn addInto(self: Self, values: []mut f32, i: usize) {
+        for lane in 0..8 {
+            values[i + lane] += self.low[lane]
+            values[i + 8 + lane] += self.high[lane]
+        }
+    }
+}
+
+fn loadLanes(values: []f32, i: usize) simd[8]f32 {
+    return simd[8]f32{
+        values[i], values[i + 1], values[i + 2], values[i + 3],
+        values[i + 4], values[i + 5], values[i + 6], values[i + 7],
+    }
+}
+
+fn blockedAdd(a: []f32, b: []f32, out: []mut f32, m: usize, k: usize, n: usize, rowStride: usize, innerStride: usize) {
+    let rowEnd = m - m % 4
+    let colEnd = n - n % 16
+    var i: usize = 0
+    while i < rowEnd {
+        var j: usize = 0
+        while j < colEnd {
+            let base = i * n + j
+            var row0 = ColumnBlock.zero()
+            var row1 = ColumnBlock.zero()
+            var row2 = ColumnBlock.zero()
+            var row3 = ColumnBlock.zero()
+            for p in 0..k {
+                let left = i * rowStride + p * innerStride
+                let right = ColumnBlock.load(b, p * n + j)
+                row0.accumulate(a[left], right)
+                row1.accumulate(a[left + rowStride], right)
+                row2.accumulate(a[left + 2 * rowStride], right)
+                row3.accumulate(a[left + 3 * rowStride], right)
+            }
+            row0.addInto(out, base)
+            row1.addInto(out, base + n)
+            row2.addInto(out, base + 2 * n)
+            row3.addInto(out, base + 3 * n)
+            j += 16
+        }
+        i += 4
+    }
+    for r in 0..m {
+        let first = if r < rowEnd { colEnd } else { 0 }
+        if first < n {
+            for c in first..n {
+                var sum: f32 = 0.0
+                for p in 0..k {
+                    sum += a[r * rowStride + p * innerStride] * b[p * n + c]
+                }
+                out[r * n + c] += sum
+            }
+        }
+    }
+}
+
+fn matmulKernel(a: []f32, b: []f32, out: []mut f32, m: usize, k: usize, n: usize) {
+    for j in 0..out.len {
+        out[j] = 0.0
+    }
+    blockedAdd(a, b, out, m, k, n, k, 1)
+}
+
+fn matmulAddTN(a: []f32, g: []f32, out: []mut f32, m: usize, k: usize, n: usize) {
+    blockedAdd(a, g, out, k, m, n, 1, k)
+}
+
+fn matmulAddNT(t: *mut Tape, g: []f32, b: []f32, out: []mut f32, m: usize, n: usize, k: usize) TensorError!void {
+    let transposed = try stepFloats(t, b.len)
+    for i in 0..k {
+        for j in 0..n {
+            transposed[j * k + i] = b[i * n + j]
+        }
+    }
+    blockedAdd(g, transposed, out, m, n, k, n, 1)
+}

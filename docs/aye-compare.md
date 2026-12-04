@@ -244,3 +244,270 @@ rustup, Zig 0.17.1 pinned there).
   libraries (Rust's standard library) over one that compiles its standard library on first use (Go,
   Zig); an incremental rebuild is not measured.
 - **Three runs.** Medians of three 15 s runs; the runs are in the JSON so the spread is visible.
+
+## The media domain (K2, `thumb`)
+
+The task is `tests/eval/thumb`: `thumb IN OUT MAXSIDE` reads a JPEG or PNG, turns a JPEG upright by
+its EXIF orientation, resizes it so its longer side is MAXSIDE and writes JPEG (quality 85) or PNG
+(decision 7 of `docs/decisions.md`, "The image package (P5)"). Each language's program is written by
+a fresh agent and judged by `tests/eval/thumb/check.sh`. Results (P5.S11) follow the method.
+
+### Method
+
+One command measures one program, or the incumbent tool:
+
+```
+scripts/bench/compare.sh thumb <aye|go|rust|zig> <dir>
+scripts/bench/compare.sh thumb vips -
+```
+
+The task argument comes first; without it the task is `rest_json` and the server method above holds
+unchanged. Progress goes to stderr and one line of JSON to stdout. Steps:
+
+1. **Packages and build.** As for the server (steps 1 and 2 above), with the same build lines: Aye
+   in fast mode (`aye build --mode fast`), the others optimized (`go build`, `cargo build
+   --release`, `zig build-exe -O ReleaseFast`); Zig's line also links the C libraries of the task's
+   `zig.flags` (`-lc -lturbojpeg -lpng16 -lz`), which `tests/eval/build.sh` reads through
+   `EVAL_TASK`, as `check.sh` sets it. `build` in the JSON is the build line, `mode` is `fast`,
+   `optimized` or `n/a (a tool)`. `libvips` is measured as `vipsthumbnail IN -s 256 -o OUT[Q=85]`
+   (what a user reaches for): no build (`build_s` 0, `packages` 0).
+2. **Inputs.** `tests/eval/thumb/make-inputs.sh` writes the inputs and references once per run of
+   the script into a temporary directory. Measured are the good inputs at MAXSIDE 256 (the lines of
+   `ref/sizes.txt` with 256): `photo.jpg` 4000x3000, `prog.jpg` (progressive), `portrait.jpg`
+   3000x4000 4:4:4, `gray.jpg`, `odd.jpg` 1001x777, `turned.jpg` (EXIF orientation 6), `shot.png`
+   2560x1600 RGBA, `small.png` 120x90 (enlarged), `gray.png`. The bad inputs and `small.png` to 512
+   are `check.sh`'s, not timed.
+3. **Five timed passes.** Each pass runs the program once on every input, one run at a time, with
+   nothing else running. A small C helper (built by the script) forks and execs each run and reads
+   its wall time (monotonic clock, fork to `wait4`) and its peak resident set (`ru_maxrss` of
+   `wait4`); the helper, not Python, is the parent, so the measuring process's own memory does not
+   count. `wall_s` is the median over the five passes of the summed wall time of a pass, and
+   `runs_wall_s` the five sums. Per input, `inputs.<name>.wall_s` is its median and
+   `peak_rss_kb` its maximum over the passes; `peak_rss_jpeg_kb` and `peak_rss_png_kb` are the
+   maxima over the `.jpg` and over the `.png` inputs.
+4. **Outputs.** The outputs of the last pass: `out_bytes` per input and summed per format
+   (`out_bytes_jpeg`, `out_bytes_png`), and `check`: `ok`, or what failed, by `check.sh`'s rules
+   (exit 0, the exact size, then `tests/eval/thumb/compare.sh` against the lanczos3 reference within
+   `check.sh`'s `TOL_MEAN` and `TOL_MAX`; an added opaque alpha band is left out). A program that
+   fails an input still gets its line: `passed` counts the inputs that are `ok`, `failed` names the
+   others, and its times still include them. A fast program that writes a wrong picture shows here.
+5. **Binary.** `binary_bytes` is the executable after `strip`; `libs` the shared libraries `ldd`
+   lists beyond glibc's own (`libc`, `libm`, `libpthread`, `libdl`, `librt`, `libutil`,
+   `libresolv`, the loader): the Aye program links `libturbojpeg`, Zig's links `libturbojpeg`,
+   `libpng16` and `libz`, Go's is static, Rust's needs `libgcc_s`. For `vips` they are those of
+   `vipsthumbnail` (libvips and its dependencies); `binary_bytes` is then only the small
+   `vipsthumbnail` executable, and the size of libvips is the installed size of the
+   `libvips42t64` package (`dpkg-query -W -f '${Installed-Size}' libvips42t64`, in KiB).
+   `cores` is `nproc` of the machine.
+
+The JSON line has `task`, `lang`, `build`, `mode`, `wall_s`, `runs_wall_s`, `inputs`,
+`peak_rss_jpeg_kb`, `peak_rss_png_kb`, `out_bytes_jpeg`, `out_bytes_png`, `passed`, `failed`,
+`binary_bytes`, `libs`, `build_s`, `packages` and `cores`. Tools: `vips`, `vipsheader` and
+`vipsthumbnail` from `libvips-tools` (8.15.1 on Ubuntu 24.04), `cc` for the helper, installed by
+`scripts/setup-ubuntu.sh`.
+
+### Results (2026-12-04, P5.S11)
+
+Twelve agent runs, three per language, each once and none rerun:
+`python3 scripts/eval.py --lang <lang> --runs 3 --jobs 3 --timeout 480 --keep --tasks thumb` for
+`aye`, `go`, `rust` and `zig` (model `sonnet`, at most 30 turns; their rows are in
+`docs/aye-eval.md`; transcripts `target/eval/20261204-025023/` aye, `-025126/` go, `-025233/`
+rust, `-025442/` zig, not in git). Then, in the same session, one at a time with nothing else
+running: `scripts/bench/compare.sh thumb <lang> <dir>` on each of the twelve work directories (all
+twelve build), `compare.sh thumb vips -`, and the four reference solutions. Aye compiler and kit:
+`kit-image` at `c810175`. The 12 runs cost 1.75 USD; a probe before them (can a Zig agent read
+`/usr/include`?) cost 0.02 USD and changed `tests/eval/thumb/readable.zig` (commit `c810175`).
+
+#### Table: the agents' programs (K2, media domain)
+
+Passes: runs that pass the whole of `check.sh` (14 cases). Good inputs: runs whose nine good inputs
+at 256 all pass (by `check.sh` in the eval, and again by `compare.sh` on its own outputs); a run
+that fails only the rule that a truncated JPEG is an error is counted here, and its speed and memory
+are valid. Turns, input tokens and cost: medians of the three runs. The other columns: medians over
+the runs whose good inputs pass (here all twelve) of `compare.sh`'s numbers; wall is the median of
+five passes over the nine inputs, peaks in KB, output bytes of the nine outputs summed per format.
+
+| Lang | Passes | Good inputs | Turns | Input tokens | Cost (USD) | Wall of the set (s) | JPEG peak (KB) | PNG peak (KB) | Stripped (bytes) | Libraries beyond libc | Build (s) | Packages | JPEG out (bytes) | PNG out (bytes) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| aye | 3 of 3 | 3 of 3 | 10 | 187,341 | 0.16 | 1.302 | 123,292 | 62,808 | 96,672 | libturbojpeg | 1.69 | 0 | 49,115 | 230,684 |
+| go | 3 of 3 | 3 of 3 | 5 | 47,533 | 0.09 | 2.354 | 135,568 | 60,176 | 2,115,736 | none | 4.32 | 3 | 50,127 | 173,342 |
+| rust | 2 of 3 | 3 of 3 | 6 | 44,489 | 0.07 | 1.013 | 101,648 | 56,100 | 1,065,984 | libgcc_s | 15.17 | 20 | 72,089 | 238,674 |
+| zig | 3 of 3 | 3 of 3 | 13 | 119,078 | 0.25 | 1.016 | 87,080 | 39,744 | 21,896 | libpng16, libturbojpeg, libz | 4.30 | 0 | 50,471 | 167,600 |
+| libvips | n/a (a tool) | 9 of 9 inputs | n/a (a tool) | n/a (a tool) | n/a (a tool) | 0.686 | 77,292 | 46,788 | 23,896 (+ libvips 3,228 KiB) | 103 (libvips and its dependencies) | n/a (a tool) | n/a (a tool) | 50,947 | 276,302 |
+
+Per program (wall: median of the five passes, then the five; every program passed 9 of 9 good
+inputs in `compare.sh`):
+
+| Program | Wall (s) | JPEG peak (KB) | PNG peak (KB) | Stripped (bytes) | Libraries beyond libc | Build (s) | Packages | JPEG out | PNG out | Good inputs | Passes (s) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| aye run 1 | 1.302 | 123,292 | 62,808 | 100,776 | libturbojpeg | 1.69 | 0 | 49,115 | 230,684 | 9 of 9 | 1.436 / 1.302 / 1.237 / 1.366 / 1.300 |
+| aye run 2 | 0.724 | 39,640 | 62,788 | 92,576 | libturbojpeg | 1.81 | 0 | 48,987 | 230,684 | 9 of 9 | 0.749 / 0.724 / 0.724 / 0.694 / 0.731 |
+| aye run 3 | 1.463 | 123,336 | 62,812 | 96,672 | libturbojpeg | 1.48 | 0 | 49,115 | 230,684 | 9 of 9 | 1.471 / 1.301 / 1.532 / 1.394 / 1.463 |
+| go run 1 | 1.846 | 118,220 | 49,712 | 2,115,736 | none | 4.74 | 3 | 50,050 | 170,306 | 9 of 9 | 1.845 / 1.967 / 1.831 / 1.846 / 1.937 |
+| go run 2 | 2.417 | 135,568 | 60,176 | 2,033,720 | none | 4.32 | 0 | 50,321 | 173,342 | 9 of 9 | 2.542 / 2.425 / 2.417 / 2.369 / 2.402 |
+| go run 3 | 2.354 | 141,172 | 65,012 | 2,119,800 | none | 4.21 | 3 | 50,127 | 182,005 | 9 of 9 | 2.442 / 2.318 / 2.437 / 2.323 / 2.354 |
+| rust run 1 | 0.989 | 101,512 | 56,088 | 1,065,984 | libgcc_s | 14.44 | 20 | 72,089 | 238,674 | 9 of 9 | 0.949 / 0.996 / 0.989 / 1.039 / 0.974 |
+| rust run 2 | 1.298 | 124,440 | 72,124 | 1,018,992 | libgcc_s | 15.17 | 20 | 72,089 | 238,674 | 9 of 9 | 1.298 / 1.334 / 1.270 / 1.286 / 1.304 |
+| rust run 3 | 1.013 | 101,648 | 56,100 | 1,070,120 | libgcc_s | 15.82 | 20 | 72,089 | 238,674 | 9 of 9 | 1.032 / 1.003 / 1.130 / 0.991 / 1.013 |
+| zig run 1 | 1.016 | 87,080 | 39,564 | 18,744 | libpng16, libturbojpeg, libz | 4.8 | 0 | 50,470 | 167,601 | 9 of 9 | 1.016 / 1.063 / 1.118 / 1.002 / 0.988 |
+| zig run 2 | 0.947 | 75,316 | 39,992 | 24,808 | libpng16, libturbojpeg, libz | 4.08 | 0 | 50,478 | 167,511 | 9 of 9 | 0.947 / 0.904 / 0.968 / 0.905 / 0.953 |
+| zig run 3 | 1.074 | 89,216 | 39,744 | 21,896 | libpng16, libturbojpeg, libz | 4.3 | 0 | 50,471 | 167,600 | 9 of 9 | 0.974 / 1.100 / 1.074 / 1.088 / 1.043 |
+| libvips (`vipsthumbnail`) | 0.686 | 77,292 | 46,788 | 23,896 | 103 (libvips and its dependencies) | 0.0 | 0 | 50,947 | 276,302 | 9 of 9 | 0.685 / 0.686 / 0.684 / 0.689 / 0.744 |
+
+#### Table: the reference solutions (written by hand, not by an evaluated agent)
+
+The four `tests/eval/thumb/solution.<lang>` of P5.S8 and P5.S9, measured in the same session.
+
+| Program | Wall (s) | JPEG peak (KB) | PNG peak (KB) | Stripped (bytes) | Libraries beyond libc | Build (s) | Packages | JPEG out | PNG out | Good inputs | Passes (s) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| aye reference | 0.727 | 39,680 | 62,804 | 96,672 | libturbojpeg | 1.66 | 0 | 48,987 | 230,684 | 9 of 9 | 0.743 / 0.724 / 0.727 / 0.703 / 0.732 |
+| go reference | 2.045 | 118,192 | 49,840 | 2,120,472 | none | 4.75 | 2 | 49,624 | 176,046 | 9 of 9 | 2.110 / 1.954 / 2.062 / 1.986 / 2.045 |
+| rust reference | 1.117 | 89,880 | 40,164 | 1,090,792 | libgcc_s | 13.98 | 20 | 71,026 | 178,123 | 9 of 9 | 1.091 / 1.091 / 1.117 / 1.149 / 1.143 |
+| zig reference | 0.499 | 41,100 | 40,260 | 531,656 | libpng16, libturbojpeg, libz | 16.65 | 0 | 49,949 | 153,589 | 9 of 9 | 0.553 / 0.493 / 0.489 / 0.499 / 0.499 |
+
+#### Decision 6's expected peak against the measured one
+
+Decision 6 expected the Aye program to peak at about 10 MB on the baseline JPEGs, 41 MB on the
+progressive one and 63 MB on the 2560x1600 PNG, with `decodeScaled`. Measured (KB):
+
+| Aye program | decode call | `photo.jpg` (baseline) | `portrait.jpg` (baseline 4:4:4) | `prog.jpg` (progressive) | `shot.png` |
+|---|---|---|---|---|---|
+| expected (decision 6) | `decodeScaled` | about 10,000 | about 10,000 | about 41,000 | about 63,000 |
+| reference | `decodeScaled` | 8,976 | 14,392 | 39,680 | 62,804 |
+| agent run 2 | `decodeScaled` | 8,972 | 14,392 | 39,640 | 62,788 |
+| agent run 1 | `decode` | 104,496 | 123,292 | 103,620 | 62,808 |
+| agent run 3 | `decode` | 104,504 | 123,336 | 103,668 | 62,812 |
+
+The expectation holds where the low-memory path is taken (`portrait.jpg`, 4:4:4, is 14 MB, not
+10). One Aye agent of three took it. With `decode`, the JPEG peak is 11.6 times higher on
+`photo.jpg` and 2.6 times higher on `prog.jpg`. The PNG peak is the same whichever call: the PNG is
+decoded whole in both.
+
+#### What the numbers show
+
+- **Correct programs: all languages wrote one.** Aye 3 of 3, Go 3 of 3, Zig 3 of 3, Rust 2 of 3.
+  All twelve runs pass the nine good inputs. The one failure is Rust run 3's `cut.jpg`: the
+  `image` crate decodes a truncated JPEG with no error.
+- **Aye is behind Rust and Zig on speed, because two of three Aye agents called `decode`.** Median
+  wall of the set: Aye 1.302 s, Rust 1.013 s, Zig 1.016 s. Aye is 28% slower than both, and 45%
+  faster than Go (2.354 s). The Aye run that called `decodeScaled` (run 2) took 0.724 s: the fastest
+  agent program, 24% below the fastest Zig run (0.947 s), and 6% from `vipsthumbnail` (0.686 s;
+  noise). Runs 1 and 3 (`decode`) took 1.302 s and 1.463 s.
+- **Aye's JPEG peak is the second largest, for the same reason.** Medians: Go 135,568 KB, Aye
+  123,292, Rust 101,648, Zig 87,080, libvips 77,292. Run 2's 39,640 KB is the smallest JPEG peak of
+  all sixteen programs, below the Zig reference's 41,100 and half of libvips's. No Zig agent used
+  TurboJPEG's scaled decode, which the Zig reference uses (agents 75,316 to 89,216 KB, reference
+  41,100). Go's `image/jpeg` and Rust's `image` have no scaled decode.
+- **Aye's PNG peak is the largest in every Aye run: 62,808 KB.** Zig's is 39,744 (Aye +58%) and
+  libvips's 46,788 (+34%). Rust's 56,100 (+12%) and Go's 60,176 (+4%) are within noise. It is the
+  kit's whole-image `decodePng` (decision 6 expected 63 MB). The agent cannot avoid it.
+- **Aye writes 33% to 38% more PNG bytes than Go and Zig.** Aye 230,684 against Zig 167,600 and Go
+  173,342. It is dweller's fixed-Huffman encoder, the same in all three runs and in the reference.
+  The Rust agents wrote more (238,674): they wrote the gray input as color (`gray.png` 71,413 bytes,
+  23,994 in the Rust reference). libvips wrote the most (276,302). JPEG bytes are about 50 KB for
+  every program except Rust's (72,089, +47%: the `image` crate's encoder at quality 85).
+- **Aye's binary is small and builds fastest.** It is 96,672 bytes stripped, linking only
+  libturbojpeg, and builds in 1.69 s. The Zig agents' programs are smaller (21,896): every codec is
+  in the three C libraries they link. Go's are 2.1 MB, Rust's 1.07 MB with 20 crates; Rust builds in
+  15.17 s, Go and Zig in about 4.3 s.
+- **An Aye run costs twice a Go or Rust run, and less than a Zig run.** Medians: Aye 0.16 USD, 10
+  turns, 187,341 input tokens; Go 0.09 USD, 5 turns, 47,533; Rust 0.07, 6, 44,489; Zig 0.25, 13,
+  119,078. Aye's input tokens are four times Go's: every Aye run read `aye spec` and two to four
+  `aye doc` or `aye spec` pages before writing (P3.S7's finding, unchanged).
+- **The EXIF fix of cdd8d7e worked.** None of the three Aye runs wrote EXIF code; all passed
+  `turned.jpg`. The P5.S9b pilot, before the fix, wrote 110 lines of EXIF code and failed. Go and
+  Zig agents wrote EXIF parsing by hand in all six runs and got it right; Rust used the crate's
+  `orientation()` and `apply_orientation`.
+
+#### What they do not show
+
+- **Whether one Aye agent in three taking `decodeScaled` is the rate.** Three runs cannot say. The
+  Aye row's speed and JPEG memory turn on this one choice (0.724 s and 39,640 KB against 1.3 s and
+  123 MB). With three runs the median is the `decode` program.
+- **Differences under about 10%; on this VM, even under 20% within one Aye run.** P5.S10 measured 5%
+  to 8.5% between passes. Here the spread of the five passes ((max-min)/min) was 16.1% and 17.8% for
+  Aye runs 1 and 3, 13% to 14% for two Zig runs, Rust run 3 and the Zig reference, and 5% to 9.5%
+  for the rest. So 28% (Aye against Rust and Zig) is a lead; Aye's PNG peak against Go's (4%) and
+  Rust's (12%) is not called one. Memory and bytes vary far less than time (bytes are exact).
+- **Picture quality beyond the check.** Every output is within `check.sh`'s tolerance of the
+  lanczos3 reference. No program was compared on sharpness or ringing. The kit's filter is a
+  triangle; the Zig and Go-2 agents wrote Lanczos-3 by hand; Go 1 and 3 used `x/image/draw`'s
+  CatmullRom; Rust used `image`'s Lanczos3.
+- **That the agents tested their programs.** No agent had a sample image (the prompt gives none,
+  and none had a tool to make one). Each ran only the missing-file example, or nothing. A failure
+  that only shows on a picture is found by the check alone.
+- **Larger or other inputs.** Nine inputs at 256. `fit` on a `decodeScaled` image can differ from
+  `fit` on the full size by one pixel. For example, 1000x501 to 256 gives 256x128 at full size and
+  256x129 after a 1/2 decode, because the kit rounds a scaled side up. The Aye reference and run 2 do
+  this. No input of the check hits it (4000x3000, 3000x4000, 1001x777 and the turned 3000x4000 give
+  the same size both ways). Aye run 3 avoided `decodeScaled` for exactly this reason (below).
+
+#### Runs that failed a case
+
+- **rust run 3:** `FAIL cut.jpg: exit 0 (want 1)` (the other 13 cases ok). The program decodes with
+  `image` 0.25.10's `ImageReader`, which returns the truncated JPEG with the lost part gray and no
+  error. Runs 1 and 2 (and the reference) check for the EOI marker (`FF D9`) before decoding; run 3
+  did not. Its closing message claims "a ... truncated ... input prints one line on stderr": it
+  assumed the crate rejects truncation. It ran no image to see otherwise.
+
+#### The three Aye runs, from their transcripts
+
+| | run 1 | run 2 | run 3 |
+|---|---|---|---|
+| Result | pass, 9 turns, 0.16 USD | pass, 10 turns, 0.15 USD | pass, 14 turns, 0.16 USD |
+| Shell commands, in order | `aye spec`; `aye doc --signatures image`; `aye spec std.fs`; `aye doc --signatures std.os std.text std.path`; `cat > main.aye <<EOF` (refused: only `aye` commands); `aye check main.aye` (ok); `aye run main.aye -- missing.jpg out.jpg 256` (exit 1, as wanted) | `aye spec`; `aye doc --signatures image`; `aye doc --signatures std.fs std.os std.mem`; `aye doc --signatures std.heap std.text`; `aye check main.aye` (ok); `aye run main.aye -- missing.jpg out.jpg 256` | `aye spec`; `aye doc --signatures image`; `aye spec std.fs`; `aye spec std.os`; `aye doc --signatures std.text`; `aye check main.aye` (E0045, E0006); `aye check main.aye` (ok); `aye check main.aye` (ok); `aye run main.aye -- missing.jpg out.jpg 256` |
+| Program | 110 lines | 164 lines | 129 lines |
+| Kit functions | `decode`, `fit`, `resize`, `convert` (twice), `encodeJpeg`, `encodePng` | `sniff`, `decodeScaled`, `fit`, `resize`, `convert`, `encodeJpeg`, `encodePng` | `sniff`, `decode`, `fit`, `resize`, `convert`, `encodeJpeg`, `encodePng` |
+| `decode` or `decodeScaled` | `decode` | `decodeScaled(alloc, data, side)` | `decode` (it first wrote `decodeScaled`, then changed it in its last edit) |
+| Own EXIF handling | none | none | none (its summary: "the `image` library, which applies EXIF orientation") |
+| Alpha | scans every 4th byte of the Rgba pixels; opaque: `convert` to Rgb | the same | the same (`hasAlpha`, checking `layout` first) |
+| Compiler errors | none | none | E0045 `var line: [256]u8 = [_]u8{0, ..}` (Zig's `[_]` in a repeat literal, which needs its length; the unused line was deleted); E0006 `defer if conv \|*cv\| { cv.deinit(alloc) }` (a pointer capture `\|*v\|`, which Aye does not have; rewritten without the optional) |
+| Guessed wrong about the kit | nothing seen | nothing seen | nothing wrong. It dropped `decodeScaled` because "the rounded size comes from the original dimensions", which is right (above): the API has no way to get the full size before the scaled decode. |
+
+All three read `aye doc --signatures image` as their second command. None read the kit's source.
+
+#### The three Zig runs: how they got their C declarations
+
+The probe before the runs found that a `Read(//usr/include/turbojpeg.h)` rule is refused under
+`--restricted`. `readable.zig` now lists `/usr/include`, added with `--add-dir` (commit `c810175`).
+All three agents then read the headers with Grep, which counts as a std read.
+
+- **run 1** (13 turns, 2 std reads): it first wrote `@cImport` (not in Zig 0.17.1: "invalid builtin
+  function"), with one Grep of `turbojpeg.h` before. After the error it ran one Grep of `png.h` (the
+  `png_image` struct and its four functions) and wrote 20 `extern` declarations. Two header reads;
+  the turbojpeg declarations follow its one Grep. It passed.
+- **run 2** (7 turns, 3 std reads): one Grep of `turbojpeg.h`, one of `png.h`, one of
+  `std/start.zig`, then `extern` declarations from the start; it built the first time. Two header
+  reads. It passed.
+- **run 3** (14 turns, 6 std reads): three reads of the std (`process.zig`, `process/Args.zig`),
+  one Grep of `png.h`, then `@cImport`, which failed. Then one Grep and one Read of `png.h`'s
+  `png_image` struct and 21 `extern` declarations. It wrote the turbojpeg ones from memory (no
+  read of `turbojpeg.h`). Three header reads. It passed.
+
+No failure comes from the declarations: all three pass every case. Two of three first tried
+`@cImport`, which cost one build each. The footer does not say Zig 0.17 has none.
+
+#### Caveats
+
+- Three runs per language. One choice (`decodeScaled` or not) moves Aye's row by 1.8 times in
+  time and 3 times in JPEG memory.
+- One VM, 4 shared cores. The passes of one program varied by up to 17.8% here (above).
+- The task asks for EXIF orientation. The kit and Rust's `image` crate do it for the caller (the
+  crate with two calls). The Go and Zig programs parse EXIF by hand (all six did).
+- The rule that a truncated JPEG is an error is stricter than the Rust `image` crate and libvips:
+  both decode a truncated JPEG and fill the rest. `compare.sh` runs only the good inputs, so the
+  libvips row is not judged on it. A run that fails only this rule is in the "good inputs" column.
+- The Aye program links libturbojpeg dynamically, for JPEG encode only. JPEG and PNG decode, resize
+  and PNG encode are the kit's Aye code. The Zig programs link libturbojpeg, libpng and zlib for all
+  four codecs; Go's and Rust's are their own code, linked statically.
+- libvips's size: `vipsthumbnail` is 23,896 bytes. The library is the `libvips42t64` package,
+  3,228 KiB installed (8.15.1, `dpkg-query`), with 103 shared libraries in its `ldd`.
+- **One Aye pilot run came before these runs and is not counted.** In P5.S9b (`5c1b223`) one Aye
+  run failed `turned.jpg`: the doc line of `decode` did not say that EXIF is applied, so it turned
+  the picture a second time. The doc line was then corrected (`cdd8d7e`), and the three measured
+  runs are after that correction.
+- The probe and fix of `readable.zig` (`c810175`) came before the Zig runs. No Zig run was made
+  without it.
+- `--lang rust` first stopped with "no std source ... (rustup component add rust-src)": this
+  container's rustup predates the setup, which adds rust-src only when it installs rustup. It was
+  added before the Rust runs. No agent had started.
