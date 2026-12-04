@@ -45,7 +45,7 @@ fn recordInput(t: *mut Tape, data: []f32, rows: usize, cols: usize) TensorError!
     return record(t, TapeNode { op: Op.Input, rows: rows, cols: cols, value: data })
 }
 
-fn recordParam(t: *mut Tape, p: *mut Param) TensorError!Var {
+fn parameterElements(p: *Param) TensorError!usize {
     if p.rows == 0 || p.cols == 0 {
         return TensorError.Invalid
     }
@@ -53,6 +53,11 @@ fn recordParam(t: *mut Tape, p: *mut Param) TensorError!Var {
     if p.value.len != n || p.grad.len != n {
         return TensorError.Shape
     }
+    return n
+}
+
+fn recordParam(t: *mut Tape, p: *mut Param) TensorError!Var {
+    _ = try parameterElements(p)
     return record(t, TapeNode { op: Op.Param, rows: p.rows, cols: p.cols, value: p.value, param: p })
 }
 

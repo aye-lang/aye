@@ -18,13 +18,11 @@ pub struct Adam {
         let limit = ~(0 as usize) / 8
         var total: usize = 0
         for p in params {
-            if p.value.len != p.grad.len {
-                return TensorError.Shape
-            }
-            if p.value.len > limit - total {
+            let size = try parameterElements(p)
+            if size > limit - total {
                 return TensorError.OutOfMemory
             }
-            total += p.value.len
+            total += size
         }
         let moments = try alloc.alloc(0.0 as f32, 2 * total)
         return Adam { alloc: alloc, params: params, moments: moments, lr: lr }
