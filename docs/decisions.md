@@ -1010,3 +1010,244 @@ dweller's PNG encoder (`browser/paint/png.aye` `encodePng`) on a 250x188 thumbna
 - macOS: whether `brew install jpeg-turbo` is keg-only on the CI image (then pkg-config needs `$(brew --prefix jpeg-turbo)/lib/pkgconfig` and `@cimport` its include directory), and whether TurboJPEG 3's header marks the 2.x functions deprecated (warnings in the generated C). P5.S6 settles it on the macOS job, which runs only while the repository is public.
 - Why `aye cimport png.h` leaves out `png_image_write_to_memory` with no note (`src/cimport/generate.rs`, `Gen::function` has a `seen` set and notes for every skip it knows). Not needed by P5.
 - The release's per-package archive (point 1) is P7's to build; until then a URL dependency on `image` is not possible.
+
+## The tensor package (P6)
+
+P6.S1 design, 2026-12-04, for criteria K5 (a small network trained with reverse-mode autodiff, written with the kit, working and measured) and K2 (the backprop domain's comparison: Aye, Go, Rust, Zig, and PyTorch on CPU) of `docs/plans/kit.md`. Points 1 to 10 were set by the main session; each was checked against the code of aye-lang/aye at `932e4ab` (#49, origin/main) and by measurement, and where the code or a number says something else, the point says so and decides. Points 11 to 15 are decided here. The cards of P6 in `docs/plans/kit.md` build it on branch `kit-tensor`.
+
+Every number below names the command that made it. The measuring programs are not in the tree: they were written in `/tmp/p6/` of the design session (`gen.py`, `ref.py`, `ref_u.py`, `acc.py`, `torch_train.py`, `gradcheck.py`, `measure.py`, `mm/mm.aye`, `arena/a.aye`, `read/r.aye`, `read/f.aye`, `api/`), and the cards that need one say what to write again. Machine: the cloud VM, Ubuntu 24.04 x86-64, 4 vCPUs (Intel Xeon @ 2.10 GHz, AVX-512 and AVX-VNNI in `lscpu`; OpenBLAS calls the core `Cooperlake`), 15 GB. Times and peak RSS come from `python3 /tmp/p6/measure.py CMD` (wall clock and `getrusage(RUSAGE_CHILDREN).ru_maxrss`; `/usr/bin/time` is not installed). The VM is shared, so repeated runs moved by up to 20%; where it matters a range of runs is given.
+
+**What Aye has for numeric code** (aye-lang/aye `932e4ab`):
+
+| What | Where | What it means for the package |
+|---|---|---|
+| Arithmetic operators on numbers and `simd[N]T` only | `aye spec simd`; decisions, "Syntax" | tensor operations are calls: `x.matmul(w)` (point 4) |
+| `simd[N]T`: `+ - * /` per lane, `@splat`, `@reduceAdd`, `@select`, `v[i]` | `aye spec simd`; `src/cgen.rs`, the vector `typedef` (about line 2558): `vector_size(4 * N)`, `aligned(min(size, 16))` | no load from or store to a slice: a vector is built from its lanes (`simd[8]f32{s[i], s[i + 1], ...}`) and stored lane by lane. clang turns the eight reads into one unaligned load (`vmovups`, 55 of them in the kernel below) |
+| Optimization flags | `src/driver.rs` `Mode::Fast => &["-O2"]` (`Mode::Safe` `-O2 -g`) | no `-march`: the baseline x86-64 target (SSE2). A `simd[8]f32` is two SSE registers, and every function taking or returning one prints clang's `-Wpsabi` warning ("AVX vector argument ... without 'avx' enabled changes the ABI"): 7 warnings for `/tmp/p6/mm/mm.aye` on `aye build --mode fast` |
+| No fused multiply-add | `src/cgen.rs` emits each subexpression into a temporary (`t3 = (a_0 * b_1);` then the add, from `aye emit-c` of `return a * b + c`) | clang's default `-ffp-contract=on` contracts only inside one C expression, so even with `--cflags "-march=x86-64-v3"` the kernel has `vmulps` and `vaddps`, no `vfmadd` (`objdump -d`). Bit-identical float results on x86-64 and arm64 for `+ - *`, at a speed cost |
+| Casts | `aye spec conversions`: no implicit conversion; float to int truncates and panics when it does not fit; a float literal is `f64` without context | `alloc.alloc(0.0 as f32, n)`, `x as f32` everywhere f32 meets `std.math` |
+| `std.math` | `std/math/math.aye`: `exp`, `log`, `sqrt` are `pub extern fn ...(x: f64) f64` (libm); `minOf`/`maxOf`/`clampOf` `where T: Integer` | no f32 functions and no `where T: Float`: softmax is `math.exp((z - top) as f64) as f32` per element; f32 and f64 code cannot share a generic |
+| Generics | `aye spec generics`: `comptime T: type`, `where T: Integer`, `where T: Hash` | a `Tensor(T)` over f32 and f64 is not expressible (no float constraint); version 1 is f32 only, which point 2 wants anyway |
+| Slices | `aye spec 7`: bounds-checked in debug and safe, no 2-D view or strided slice | every row is `i * cols + j` by hand (as P5 found: decision 12 of the image package, "rows as slices") |
+| `std.heap.Arena` | `aye_arena_alloc` and `aye_arena_reset` in `src/cgen.rs` (C runtime, about line 774): chunks of `max(4096, size)` from the backing allocator; `reset` frees every chunk but the first | measured below: after `reset`, a step that allocates 32 tensors of more than 4 KB asks the backing allocator 31 times per step (point 3) |
+| Custom allocators | `aye spec memory`: a struct with `alloc(size, align) ?[*]u8` and `free`; `align` at most 16 | the package can own its step memory (point 3); vectors are aligned to 16 at most, which unaligned loads do not mind |
+| Threads | `std/thread/thread.aye`: `spawn(T, f, arg)`, `spawnWithStack`, `Thread.join`; `std.sync`: `Mutex`, `Channel(T)`, `Atomic(T)`; `std.os.cpuCount()` | no pool, no parallel-for; allocators are not thread-safe (decisions, "Threads (M10)") (point 10) |
+| Random numbers | `std/crypto/crypto.aye` `randomBytes` only | no seeded generator in std: the package has its own (`Rng`, point 4) |
+| Failing allocations | `std/testing/testing.aye`: `FailingAllocator` (line 53), `checkAllocationFailures` (line 176): fails allocation 0, 1, 2, ... of `f(alloc, ctx)` until a run succeeds, each run must free everything, and names the allocation and the missing `errdefer` | point 6's loop over a training step is one call; no hand-written `Failing` struct as P5 needed |
+| Reading text | `std.text.parseFloat` (f64), `split`; `std/fs/fs.aye` `File.readAll` (line 59) starts at 4096 bytes and doubles | measured below: `readFile` of the 10.5 MB training file peaks at 28 MB RSS (old and new buffer live during a doubling) |
+| `@cimport` of a BLAS | `aye cimport cblas.h --link openblas`: `cblas_sgemm(Order: c_uint, TransA: c_uint, ..., A: ?*f32, ...)`, `openblas_set_num_threads` | callable; a slice goes in as `@ptrCast(*f32, a.ptr)` (a `[*]f32` is not a `?*f32`) |
+
+**What dweller does with floats** (aye-lang/dweller `b3f80e4`, read only): `grep -rn -w simd browser/` finds nothing; `simd` is not used anywhere in the browser. `f32` appears on 136 lines and `f64` on 2,861 (`grep -rn -E '\bf32\b' browser/ | wc -l`). The f32 code is buffers (audio in `browser/audio/fx.aye`, WebGL texels in `browser/engine/webgl-*.aye`); the hot loops compute in f64 and store with `as f32` (`biquad` in `browser/audio/fx.aye`: `let y = (c[0] * x + ... - c[4] * fx.y2[k]) as f32`; that file has 49 `as` in 867 lines). Nothing there is a matrix multiply, an autodiff or an optimizer, so **nothing is copied from dweller** in P6.
+
+**What the image package recorded about numeric code** (origin/kit-image): `kit/image/FROM.md` lists what was copied and changed (no numeric findings). Commit d6c575b (P5.S2): 225 `as` in 2,777 lines of copied decoder code, 8.1 per 100 lines; the worst lines are a big-endian read of four casts (`png.aye:211`), `jpegI16(blk[0] as i32 | ((1 as i32) << band.al as i32))` (`jpeg.aye:597`), and five casts per PNG Paeth step. Commit 50627c2 (P5.S4): `resize.aye` and `convert.aye` 8.9 `as` per 100 lines; `resize` was written in fixed point, not f32, because "clang contracts float a*b+c into FMA ... so f32 sums could differ by one between x86-64 and arm64" (the table above shows cgen's temporaries prevent that contraction today, so the fear did not hold, but a later cgen change could bring it back: risk R3); safe mode 1.5 to 2.1 times fast mode from bounds checks; a top-level name blocks a local of the same name in every file (gap 26), hence prefixes. Commit f95c6b3 (P5.S5): encoder sizes, no numeric finding. The simd measurement of P5's decision 12 was not done (P5.S4: "the fixed-point loop would want simd[4]u32"). P6 is the first kit code with f32 in its hot loop.
+
+**How `thumb` checks a program in any language** (`tests/eval/thumb/check.sh` on origin/kit-image): it builds `<dir>` with `tests/eval/build.sh <lang>`, makes the inputs at check time with `make-inputs.sh` into a `mktemp -d` directory (vips with fixed seeds, so the repository carries no pictures), runs the program under `timeout 60` on each, and judges only files and exit codes, by measures that do not depend on the library that made them (sizes, bands, a mean and a largest difference against a reference); each failure is one line `FAIL <input>: <measure>`; `check.sh - vips` runs the incumbent through the same checks. `train` copies that shape (point 7).
+
+**Measurements behind the points.**
+
+The K2 task's data (point 7): `python3 /tmp/p6/gen.py data` (Python 3.13 stdlib) writes 50,000 training rows and 10,000 test rows of 32 features in [-1, 1] with 3 decimals, labelled 0 to 9 by a fixed random teacher network (32 to 24 ReLU to 10, class offsets balanced on a calibration sample): 5.0 s, 13.9 MB peak; `train.txt` 10,500,327 bytes, `test.txt` 2,080,427 bytes; two runs give the same SHA-256 (`3d4cb8aaf8e6a79e...`, `726da24bb3e9722f...`). Test classes 891 to 1,129 of 10,000 each (`sort test-labels.txt | uniq -c`).
+
+Accuracy on the test set (`python3 /tmp/p6/ref.py data out.txt <variant> <hidden> <epochs> <opt>` then `python3 /tmp/p6/acc.py out.txt data/test-labels.txt`; MLP 32-H-H-10, ReLU, batch 64, softmax cross-entropy; `ref.py` initializes He-normal, `ref_u.py` PyTorch's uniform +-1/sqrt(fan in)):
+
+| Program | Accuracy | Train wall (1 thread) | Peak RSS |
+|---|---|---|---|
+| NumPy MLP H=128, Adam 1e-3, 10 epochs, He init, seeds 1, 2, 3 | 0.8520, 0.8571, 0.8725 | 2.98 to 3.11 s (`OPENBLAS_NUM_THREADS=1`) | 63,628 KB |
+| the same with 4 threads | 0.8520 | 3.27 s (user 12.6 s) | 68,676 KB |
+| NumPy, PyTorch's init (`ref_u.py`), seeds 1, 2 | 0.9074, 0.9106 | 3.0 to 3.7 s | |
+| NumPy, PyTorch's init, 3 epochs only | 0.8141 | | |
+| NumPy H=64, SGD momentum 0.9, lr 0.05 | 0.8527 | | |
+| NumPy H=128, SGD momentum 0.9, lr 0.05 (He) | 0.8419 | | |
+| NumPy H=256, 20 epochs (He) | 0.8610 (train loss 0.073: overfits) | 20.9 s | |
+| **broken: linear softmax** (no hidden layer), 10 and 30 epochs | **0.6139, 0.6146** | | |
+| **broken: no learning** (lr 0) | **0.1004** | | |
+| **broken: gradient sign flipped** | **0.1037** | | |
+| **broken: labels shifted** by one row | **0.1110** | | |
+| PyTorch 2.15.0+cpu, `torch_train.py` (same MLP, Adam 1e-3, 10 epochs), seeds 1, 2, 3 | 0.9191, 0.9164, 0.9173 | 12.1 s wall, 1 thread (`OMP_NUM_THREADS=1`); 8.6 s with 4 (user 26.6 s) | 455,128 KB (1 thread), 435,488 KB (4) |
+
+The matrix multiplies of one training step of that MLP at batch 64 (forward 64x32·32x128, 64x128·128x128, 64x128·128x10; weight gradients as Aᵀ·G: 128x64·64x10, 128x64·64x128, 32x64·64x128; input gradients as G·Wᵀ: 64x10·10x128, 64x128·128x128), 2,000 steps (`/tmp/p6/mm/mm <kernel> 2000`, built with `aye build mm.aye --mode fast` unless said; the eight products give the same checksum in every kernel):
+
+| Kernel | Lines | 2,000 steps | GFLOP/s | 7,820 steps (the K2 run) |
+|---|---|---|---|---|
+| plain triple loop, `naive` (i, j, then the dot over k) | about 15 | 7.45 s | 2.1 | about 29 s |
+| the same, `--mode safe` | | 10.06 s | 1.6 | |
+| loop order for the compiler, `loopy` (inner loop over contiguous j; Aᵀ·B too; G·Wᵀ a dot of two rows) | about 30 | 1.99 s | 7.9 | about 7.8 s |
+| `simd[8]f32`, 4 rows x 8 columns in registers, `vec` | about 75 | 0.72 to 0.87 s (4 runs) | 18 to 22 | about 3.1 s |
+| `simd[8]f32`, 4 x 16 in registers, G·Wᵀ through a transposed copy, `blocked` | about 95 | 0.80 to 0.88 s (3 runs) | 18 to 19.5 | about 3.3 s |
+| `blocked`, `--cflags "-march=x86-64-v3"` (AVX2, no FMA: see above) | | 0.45 to 0.65 s | 24 to 35 | |
+| `blocked`, `--mode safe` | | 1.48 s | 10.6 | |
+| `cblas_sgemm`, OpenBLAS 0.3.26 (Ubuntu `libopenblas-dev`, `DYNAMIC_ARCH`, pthreads), 1 thread (`OPENBLAS_NUM_THREADS=1`) | about 8 | 0.18 to 0.22 s (4 runs) | 71 to 86 | about 0.8 s |
+| the same, 4 threads | | 0.24 to 0.25 s | 64 | |
+
+With 4 threads OpenBLAS is slower than with one at these sizes (the matrices are at most 128x128). Stripped binary of the benchmark: 26,968 bytes with OpenBLAS linked, 26,960 without (`strip`, `ls -l`); with it, `ldd` adds `libopenblas.so.0` (37,555,760 bytes, `/usr/lib/x86_64-linux-gnu/openblas-pthread/libopenblasp-r0.3.26.so`) and `libgfortran.so.5` (3,263,912 bytes); `libopenblas.a` is in the package for a static link.
+
+Memory of a step (`/tmp/p6/arena/a.aye`, `aye run --mode fast`: an `Arena` over a counting allocator, 24 allocations of 64x128 f32 and 8 of 64x10 per step, `reset` after each): **32 backing allocations in step 0, 31 in step 1 and 31 in step 2**. Reading the training file (`/tmp/p6/read/r.aye`: `readFile`, `split`, `parseInt`, `parseFloat` into 1.6 million f32, fast mode): 0.167 s, 28,308 KB peak; `readFile` alone (`/tmp/p6/read/f.aye`) 28,276 KB, so the doubling of `readAll`, not the parse, sets the peak.
+
+Gradient checks in f32 (`python3 /tmp/p6/gradcheck.py`: central differences against the analytic gradients of `matmul` (both operands), `addRow`, `relu` (inputs kept 0.1 away from 0) and `crossEntropy`, on 3x4, 4x5, 3x5 operands): worst `|numeric - analytic| / max(1, |analytic|)` = 4.4e-05 at eps 1e-2, 4.2e-04 at 1e-3, 5.6e-03 at 1e-4 (f32 rounding grows as eps shrinks); one gradient element with its sign flipped shows 0.196.
+
+PyTorch install (point 8): `python3 -m venv venv; timeout 600 venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch numpy` succeeded in 10 s; `du -sh`: `site-packages/torch` 747 MB, `numpy` 30 MB plus `numpy.libs` 27 MB.
+
+### The ten points given
+
+1. **One package, `kit/tensor/` (`name = "tensor"`), std only by default, in the aye repository like `kit/image/`.** Holds, for the reasons the image package's point 1 found (`pkg::resolve` in `src/pkg.rs` takes a path dependency anywhere; `aye doc --signatures tensor` from an app with the dependency prints it, as `/tmp/p6/api/app` did with the draft of point 4; `aye test kit/tensor` makes it a root). Std only holds too: the kernel of point 5 is Aye. `tensor` needs no other kit package. The URL half (P7's per-package archive, `aye-kit-tensor-<version>.tar.gz`) is the same open item as for `image`. One thing differs from P5: `tests/kit.rs` exists only on `kit-image`, not on `main`; P6.S2 adds a `tensor_units` test to it if P5 has merged, else creates it with that test only (a later merge of the other branch then takes both tests).
+
+2. **Version 1: dense f32 tensors on the CPU, reverse-mode autodiff on a tape, the operations and one optimizer needed to train an MLP classifier.** Holds, narrowed: **rank 2 only** (a batch of rows; a bias is 1 x n), because every operation the MLP needs is a matrix operation and a rank-4 shape would put `n, c, h, w` into every doc line for nothing the K2 task uses. The operations: `matmul`, `addRow` (a bias added to each row: the only broadcasting), `relu`, `crossEntropy` (softmax and mean negative log-likelihood fused, numerically stable by subtracting the row maximum, the gradient `softmax - onehot` divided by the batch), and outside the tape `argmaxRows` for predictions. **The optimizer is Adam** (beta1 0.9, beta2 0.999, eps 1e-8, bias-corrected): at the usual learning rate (1e-3) it reached 0.8520 where SGD with momentum at a learning rate tuned once (0.05) reached 0.8419, and an agent does not have to tune it; its two moments cost 2 x 22,026 floats (176 KB) for this MLP. SGD with momentum is not in version 1 (one optimizer is fewer names). **The default initialization is PyTorch's** (uniform in +-1/sqrt(fan in), biases too): on this data it gave 0.9074 and 0.9106 against He-normal's 0.8520 to 0.8725 (table above), and it is what the PyTorch row uses. **Convolution is not in version 1.** Cost estimate: a `conv2d` by im2col over the existing matmul is about 150 lines forward and backward, plus pooling or striding, plus finite-difference checks (2 cards), but it needs rank-4 shapes through every operation and doc line (1 card), and a K2 task on image-like data (a second generator, its own linear-model and broken-variant thresholds: 2 cards): about 5 cards, 2.5 hours, for a task the MLP slice does not need. It is decided after P6.S12's measurement, with the API's first agent runs in hand. Not in version 1, as given: GPU, f64, other broadcasting, saving models; also not: dropout, batch norm, other activations or losses.
+
+3. **Memory is part of the product.** Holds as a goal; **the means change: not `std.heap.Arena`.** Its `reset` keeps only the first chunk (`aye_arena_reset` in `src/cgen.rs`), and a chunk is `max(4096, size)`, so a step whose tensors are larger than 4 KB goes back to the general allocator for every tensor after the first: 31 allocations per step in the measurement above, 7,820 steps x 31 = about 242,000 `malloc`/`free` pairs in the K2 run. Decided: **the `Tape` owns its step memory**: one block from the caller's allocator, bump-allocated during a step; when a step needs more, it takes overflow blocks from the same allocator, and the next `reset` frees them all and replaces the block by one of the high-water size. From the second step of a steady loop on, a step makes **no allocation** (P6.S3's test counts them with a counting allocator, as `a.aye` did). The node list is a `List` kept across steps (`clear`, not `deinit`, at `reset`). Proposed for std, not done here: an `Arena.reset` that keeps its capacity (as Zig's `reset(.retain_capacity)`), a backlog entry. The rest holds: params own their storage (`Param.init(alloc, ...)`, `deinit(alloc)`); no global state (the kernel's transposed copy of point 5 is tape memory, not a global as in the benchmark); explicit allocator on every function that allocates; errors are values; shapes are checked at the call and a mismatch is `TensorError.Shape` with nothing recorded, never a panic or an out-of-bounds read (P6.S8 has a test per operation). One more rule: a `Var` carries the tape's step number, and any operation on a `Var` from before the last `reset` returns `Invalid` (its `value()` is an empty slice), so a stale handle cannot read reused memory.
+   **Expected peak RSS of the Aye `train` program on the K2 task: about 30 MB.** Reading `train.txt` whole with `readFile` and parsing it peaks at 28.3 MB (measured, `r.aye`; the file is 10.5 MB, the parsed 50,000 x 32 f32 are 6.4 MB and the labels 0.2 MB, and `readAll`'s doubling holds 8 and 16 MB at once); the file is freed before `test.txt` is read (2.1 MB text, 1.3 MB parsed, inside the freed space); params, gradients and Adam's moments are 4 x 88 KB; the tape of a batch-64 step about 0.4 MB (about 12 tensors of 64 x 128 f32 at 32 KB, forward and backward); predictions in batches of 1,000 rows add about 1.5 MB of tape once. The table beside it: NumPy 64 MB, PyTorch 455 MB. A program that reads line by line instead of `readFile` would be about 12 MB lower; that is the agent's choice, and P6.S13 reports what the agents did.
+
+4. **The API is for agents: few names, and each first doc line says what a caller must know.** Draft below; it compiles (`/tmp/p6/api/tensor/tensor.aye` with stub bodies; `aye check` and `aye run` of `/tmp/p6/api/app/main.aye`, a path dependency on it, passed, and `aye doc --signatures tensor` from the app prints exactly these lines). Seven top-level names and twenty-one methods (the image package has fifteen names with `deinit`).
+
+   ```
+   /// OutOfMemory: an allocator failed, nothing leaks. Shape: the operands' sizes do not fit (the call does nothing). Invalid: a label or size out of range, or a Var from before the last reset.
+   pub error TensorError { OutOfMemory, Shape, Invalid }
+
+   /// A deterministic random source (PCG32): the same seed gives the same numbers on every machine.
+   pub struct Rng {
+       /// A generator whose sequence depends only on `seed`.
+       pub fn init(seed: u64) Rng
+       /// A float uniform in [lo, hi).
+       pub fn uniform(self: *mut Self, lo: f32, hi: f32) f32
+       /// Puts `items` in a random order, in place (Fisher-Yates); allocates nothing.
+       pub fn shuffle(self: *mut Self, items: []mut u32)
+   }
+
+   /// A trainable matrix of `rows` x `cols` f32 with its gradient; owns both. Free with `p.deinit(alloc)`.
+   pub struct Param {
+       rows: usize
+       cols: usize
+       /// Row by row, `rows * cols` values: read and write it freely between steps.
+       value: []mut f32
+       /// Summed by every `backward` since the last optimizer step, which zeroes it.
+       grad: []mut f32
+       /// Values uniform in +-1/sqrt(rows) (PyTorch's default for a layer of `rows` inputs), gradient 0. Invalid if a side is 0.
+       pub fn init(alloc: Allocator, rows: usize, cols: usize, rng: *mut Rng) TensorError!Param
+       /// Frees the value and the gradient with the allocator that made them.
+       pub fn deinit(self: *mut Self, alloc: Allocator)
+   }
+
+   /// One training step's graph and every intermediate: memory grows to the largest step, then `reset` reuses it. Free with `deinit`.
+   pub struct Tape {
+       /// An empty tape; it allocates from `alloc` only while a step is larger than every earlier one.
+       pub fn init(alloc: Allocator) Tape
+       /// Forgets the graph; every `Var` and `value()` slice of the step is invalid after it. Keeps the memory.
+       pub fn reset(self: *mut Self)
+       /// Frees all the tape's memory; params are not touched.
+       pub fn deinit(self: *mut Self)
+       /// `data` as a `rows` x `cols` constant of this step, not copied: it must not change until `reset`. Shape if `data.len != rows * cols`.
+       pub fn input(self: *mut Self, data: []f32, rows: usize, cols: usize) TensorError!Var
+       /// `p` as a variable of this step; `backward` adds its gradient into `p.grad`.
+       pub fn param(self: *mut Self, p: *mut Param) TensorError!Var
+       /// Gradients of the 1x1 `loss` with respect to every `param` of the step, added into their `grad`. Shape if `loss` is not 1x1.
+       pub fn backward(self: *mut Self, loss: Var) TensorError!void
+   }
+
+   /// A matrix computed in a step, valid until the tape's `reset`. Each operation records itself on the tape for `backward`.
+   pub struct Var {
+       /// `self` (m x k) times `other` (k x n), m x n. Shape if the inner sizes differ.
+       pub fn matmul(self: Self, other: Var) TensorError!Var
+       /// `self` (m x n) plus the 1 x n `row` added to each of its rows (a layer's bias). Shape otherwise.
+       pub fn addRow(self: Self, row: Var) TensorError!Var
+       /// max(x, 0) of each element; the gradient at 0 is 0.
+       pub fn relu(self: Self) TensorError!Var
+       /// Mean softmax cross-entropy of the rows of `self` (logits) against `labels`, 1 x 1. Shape if `labels.len != rows`, Invalid if a label >= cols.
+       pub fn crossEntropy(self: Self, labels: []u32) TensorError!Var
+       /// The values, row by row, valid until the tape's `reset`; read only (empty for a Var from before the last reset).
+       pub fn value(self: Self) []f32
+       /// The number of rows.
+       pub fn rows(self: Self) usize
+       /// The number of columns.
+       pub fn cols(self: Self) usize
+   }
+
+   /// Adam (Kingma and Ba; beta1 0.9, beta2 0.999, eps 1e-8) over `params`; owns its moments. Free with `deinit`.
+   pub struct Adam {
+       /// Moments for each of `params` (not copied: they must outlive the optimizer). `lr` 1e-3 is the usual start.
+       pub fn init(alloc: Allocator, params: []*mut Param, lr: f32) TensorError!Adam
+       /// One update of every param from its `grad`, then zeroes the grads.
+       pub fn step(self: *mut Self)
+       /// Frees the moments; the params are not touched.
+       pub fn deinit(self: *mut Self)
+   }
+
+   /// For each row of `logits` (`rows` x `cols`), the index of its largest value, into `out`. Shape if `out.len != rows` or `logits.len != rows * cols`.
+   pub fn argmaxRows(logits: []f32, rows: usize, cols: usize, out: []mut u32) TensorError!void
+   ```
+
+   What is and is not done for the caller, each said in a first line: who frees (`Param`, `Tape`, `Adam`: `deinit`; a `Var` is never freed, the tape is), when gradients are zeroed (by `Adam.step`, so a step without it sums), that `input` does not copy, that `Var`s die at `reset`. Rejected: a `Model` or `Layer` type (`Linear` with `forward`): it would hide the tape and the parameters from the agent, add names, and every framework spells it differently; a sticky error on the tape (operations that return a `Var` always and report the first error at `backward`): fewer `try`, but the error would point at `backward`, not at the line with the wrong shape, against "shapes are checked at the call"; `Var` as an index without the tape pointer (`t.matmul(a, b)`): it reads worse and allows a `Var` of one tape on another.
+
+   **The training step in the draft API** (`/tmp/p6/api/app/main.aye`, `aye check .` passes):
+
+   ```
+   fn trainStep(t: *mut Tape, m: *mut Mlp, x: []f32, labels: []u32, batch: usize, inputs: usize) TensorError!f32 {
+       let xb = try t.input(x, batch, inputs)
+       let w1 = try t.param(&mut m.w1)
+       let b1 = try t.param(&mut m.b1)
+       let w2 = try t.param(&mut m.w2)
+       let b2 = try t.param(&mut m.b2)
+       let w3 = try t.param(&mut m.w3)
+       let b3 = try t.param(&mut m.b3)
+       let z1 = try xb.matmul(w1)
+       let h1 = try (try z1.addRow(b1)).relu()
+       let z2 = try h1.matmul(w2)
+       let h2 = try (try z2.addRow(b2)).relu()
+       let logits = try (try h2.matmul(w3)).addRow(b3)
+       let loss = try logits.crossEntropy(labels)
+       try t.backward(loss)
+       return loss.value()[0]
+   }
+   // the loop: opt.step() and t.reset() after each call; the struct Mlp holds six Params, each freed with defer.
+   ```
+
+   Judged: it reads in order and every allocation and failure is visible, but it is 16 lines where PyTorch's is 5 (`opt.zero_grad(); loss = lossf(model(X[idx]), y[idx]); loss.backward(); opt.step()` plus the model's definition), and a layer written on one line is `try (try (try x.matmul(w1)).addRow(b1)).relu()`. The friction is recorded (point 14, obstacle 1), not fixed: no language change is proposed here. The package's module comment shows the one-operation-per-line style, so an agent copies that.
+
+5. **The kernel.** Measured above. **Decided: the package's own Aye kernel by default, no BLAS in version 1;** this changes the direction's default ("a domain starts on a proven C library") for this domain, on the numbers: on the K2 task's sizes the Aye `simd[8]f32` kernel reaches 18 to 22 GFLOP/s (about 3.1 to 3.3 s of matrix multiplies for the whole run) against OpenBLAS's 71 to 86 (about 0.8 s), a gap of about 2.5 s on a run that NumPy finishes in 3.0 s and PyTorch in 12.1 s; what OpenBLAS costs is a 37.5 MB shared library plus 3.3 MB of `libgfortran` beside a binary of 27 KB, a second library on macOS (Accelerate, or Homebrew's keg-only `openblas`, not checked here), and threads that are slower than one at these sizes (64 against 78 GFLOP/s). The kernel: `blocked` above (4 x 16 outputs in eight `simd[8]f32`, Aᵀ·B by strides, A·Bᵀ through a transposed copy in tape memory, a scalar tail), with the plain loop-order kernel kept as the test oracle; P6.S7 writes it. The loop-order kernel alone (7.9 GFLOP/s, about 7.8 s) would lose to NumPy by more than the whole NumPy run. What it does not buy: `-march` (the default target is SSE2; `-march=x86-64-v3` gives 24 to 35 GFLOP/s, but a kit cannot choose the user's target, and Aye has no per-function target or runtime dispatch, obstacle 3) and FMA (cgen's temporaries, above). **OpenBLAS stays a measured option:** the conditional card P6.S13b adds `@linkOptional("openblas")` (`cblas_sgemm` when installed, the Aye kernel otherwise, `--no-link openblas` to compare) only if P6.S13 finds matrix multiply more than half of the Aye `train` time and the Aye row behind Go or Rust on time. Rejected: `@link("openblas")` always (a dependency for every user of the package for 2.5 s on this task); writing a GEMM with packing and cache blocking (the 128 x 128 matrices fit in L1 and L2 already; it would be measured first).
+
+6. **Gradients are checked, not trusted.** Holds; the numbers are decided from the f32 measurement above. (a) **Finite differences for every operation** on the tape (`matmul` for both operands and in the three forms the kernel has, `addRow` for both, `relu` with inputs at least 0.1 from 0, `crossEntropy`): the loss is `sum(out * W)` with a fixed random `W` (built from `addRow`, `matmul` and `crossEntropy` themselves would make the check depend on what it checks, so the test sums in Aye), central differences with eps 1e-2 in f32, tolerance 1e-3 of `max(1, |analytic|)`: 23 times above the f32 noise measured (4.4e-05) and 196 times below one wrong sign (0.196). Each check also runs on the `blocked` kernel at sizes with tails (5 x 7 x 3, 4 x 16 x 9, 13 x 17 x 31). (b) **A fixed-seed training run** in the package's tests: data made by `Rng` in the test (two interleaved spirals, 512 points, 2-16-16-2, 300 steps of Adam at 1e-2), whose loss at step 300 is recorded at P6.S6 and must be met within 1% (not bit-exact: `exp` and `log` are libm's, which differ between glibc and macOS; risk R3), and whose training accuracy must be at least 0.95. (c) **The failing-allocator loop over one training step**: `std.testing.checkAllocationFailures` over `init` of the params, the tape and Adam, two `trainStep`s with `Adam.step` and `reset` between them (the second step on a grown tape), and every `deinit`, so each allocation fails once and nothing leaks (the wrapper turns `Shape` and `Invalid` into a test failure, since `f` returns `AllocError!void`). That a grown tape allocates nothing is P6.S3's counting test, not this loop, which gives each run a fresh allocator.
+
+7. **The K2 task, `train`.** Decided as measured above. `train TRAIN TEST OUT` reads TRAIN (a header line `rows features classes`, then one line per row: the label, then the features, separated by one space) and TEST (the same header, rows without labels), trains, and writes OUT: one predicted label per line, in TEST's order. On a malformed file it prints a line on stderr, exits 1 and writes no OUT. Text, not binary: a reader is a few lines in every language (numpy `loadtxt`, Go `strings.Fields` and `strconv.ParseFloat`, Rust `split_whitespace` and `parse`, Zig `std.mem.tokenizeScalar` and `std.fmt.parseFloat`, Aye `text.split` and `text.parseFloat`, 25 lines in `r.aye` with the error handling) and it parses in 0.17 s in Aye, under a tenth of the run. **The data**: made at check time by `tests/eval/train/gen.py` (Python 3 standard library only: `random.Random` with a fixed seed is Mersenne Twister, specified and the same on every platform, and the labels are computed from the written 3-decimal values with only `+`, `*` and `max`, which IEEE doubles do the same everywhere; no NumPy, whose BLAS sums may differ by machine), 50,000 training rows and 10,000 test rows of 32 features, 10 balanced classes, labelled by a fixed random teacher network (32-24-10, ReLU). Test labels go to a file the program does not see. The teacher is narrower than the student (24 against 128), so the student can learn it, and nonlinear, so a linear model cannot: 0.6139 (10 epochs) and 0.6146 (30). **The threshold: accuracy at least 0.80** on the test set. A correct MLP passed with margin in every run (0.8141 at 3 epochs, 0.8419 to 0.8725 with other choices of optimizer, width and init, 0.9074 to 0.9191 with PyTorch's init); the broken variants failed by far (linear 0.61, no learning 0.10, sign flipped 0.10, labels shifted 0.11). **The time limit: 60 s** wall for the whole `train` run under `timeout`: the slowest correct way measured (plain triple loops, about 29 s of multiplies) passes; NumPy takes 3.0 s, PyTorch 12.1 s. The check (`tests/eval/train/check.sh <dir> [lang]`, as `thumb`'s): build, `gen.py` into a temporary directory (5 s), run, then exit 0, OUT with exactly 10,000 lines of an integer 0 to 9, accuracy at least 0.80 (`compare.py` or an `awk` line), each failure one line `FAIL <measure>`; bad inputs: a truncated `train.txt` (half its bytes), a row with a feature `x`, a header that promises more rows than there are, and a missing file, each exit 1 with no OUT and no signal. `check.sh - pytorch` and `check.sh - numpy` run the two hand-written scripts through the same checks.
+   Rejected: MNIST or another public dataset (a download, a licence, and it is in every model's training data, so an agent might recall hyperparameters rather than find them); a binary file format (easier to read wrong in some languages, and not "a few lines" in all); regression (accuracy is a clearer pass line than a loss level); a time limit tight enough to require BLAS (the slice measures the language and kit, not who links OpenBLAS).
+
+8. **What is measured.** As P5's decision 9, by `scripts/bench/compare.sh train <lang> <dir>`: pass rate, turns and cost from `scripts/eval.py`; the median wall time of three runs of the whole `train` program on one generated set (the generator is not timed); peak RSS (`getrusage` of the child); the test accuracy (so a fast program that barely passes is visible); stripped binary size and the shared libraries beyond libc (`ldd`); build seconds; third-party packages. **PyTorch** is a row of its own, as libvips was: `torch_train.py` (the 30-line script above; written by hand, not by an agent; agent columns `n/a (written by hand)`), run with `OMP_NUM_THREADS=1` and with all cores, two lines in the table; its size in the caveats as the installed `torch` (747 MB in `site-packages`, CPU wheel 2.15.0 from `download.pytorch.org/whl/cpu`) plus NumPy (57 MB) and the Python runtime. It installs in 10 s here, so the NumPy-only fallback is not needed; **NumPy** (`ref_u.py`, also by hand) gets a row too, since it is what a Python user without PyTorch writes and it was faster than PyTorch here (3.0 s against 12.1 s at batch 64: PyTorch's per-operation cost dominates matrices this small). The setup does not install PyTorch globally: P6.S11 makes a virtual environment in the bench script's work directory, pinned to the version above.
+
+9. **What each agent may use.** As in P3 and P5: the same model, a fresh agent, `--runs 3`, the other languages may read their standard library. **Go:** the standard library and modules; `gonum.org/v1/gonum/mat` (pure Go, its own GEMM) is what a Go user reaches for and is allowed; cgo is not used by the reference. **Rust:** crates pinned in `Cargo.lock`: `ndarray` (with its pure-Rust `matrixmultiply`), `candle-core` or `burn` with their CPU backends are allowed; crates that download or link libtorch (`tch`) are not, since libtorch is PyTorch and has its own row. **Zig:** the standard library, and `@cImport` of `cblas.h` with `-lopenblas` (the task's `zig.flags`, as `thumb`'s C libraries), since Zig's standard library has no BLAS and a Zig user would link one. **Aye:** the package as a path dependency (`aye.toml.in` with `tensor = { path = "{kit}/tensor" }`), the prompt names `aye doc --signatures tensor std.fs std.text std.os`; `aye spec` as in every task. **Where it is unfair:** to Aye's disadvantage, Zig may link OpenBLAS (about 4 times Aye's kernel on these sizes) and Go's gonum and Rust's ndarray are mature kernels with AVX2 dispatch where Aye's build is SSE2; to Aye's advantage, the Aye agent gets a package designed for exactly this task (an MLP, Adam, cross-entropy) and its doc lines, while the Go and Rust agents must choose among libraries or write backprop by hand, and the Zig agent writes it by hand. The table says both under it.
+
+10. **Threads.** std offers `std.thread.spawn`/`join`, `Mutex`, `Channel`, `Atomic` and `os.cpuCount()`, no pool and no parallel loop; allocators are not thread-safe. **Version 1 trains on one thread.** Measured reason beyond simplicity: at batch 64 and 128-wide layers, OpenBLAS's 4 threads were slower than one (0.24 s against 0.18 to 0.22 s per 2,000 steps), NumPy with 4 threads slower than with one (3.27 s against 2.98 s), and PyTorch with 4 threads 1.4 times faster than with one for 2.3 times the CPU time; a thread pool in the package would buy little on the K2 task. **The table stays honest** by a CPU-time column beside wall time (`ru_utime + ru_stime` of the child) for every row, by the PyTorch and NumPy rows at one thread and at all cores, and by saying in the caveats when an agent's program uses threads (Go's gonum does not by default; Rust's `ndarray` does not unless `rayon` is on).
+
+### Decided here
+
+11. **Test data and fixtures.** None in the repository, as for `thumb`'s inputs: the package's tests make their data with `Rng` (spirals for the training run, random matrices for the checks and the kernel's comparison), so they need no `testdata/` directory and no fixture path (the P5 problem of a test not knowing its directory does not arise). Recorded numbers live in the test source: the first eight `Rng` outputs of seed 1 (so a change to the generator shows), the training run's step-300 loss, and the kernel's results on three odd sizes are compared with the plain kernel, not recorded. The K2 task's data come from `gen.py` at check time; `gen.py` prints the SHA-256 of what it wrote, and `check.sh` compares it with the one recorded in the script, so a Python whose `random` changed is caught as `FAIL generator`, not as a mysterious accuracy.
+12. **What is copied from dweller: nothing.** dweller has no `simd`, no matrix code, no optimizer and no seeded generator (above); its f32 audio loops compute in f64, which the tensor package does not want in its kernel. No `FROM.md`.
+13. **Risks, each with the card that retires it.**
+    - R1, the step's memory: a tape that does not reach zero allocations per step, or keeps too much after a large prediction batch. P6.S3 (the counting test: 0 allocations from the second step; a reset after a larger step keeps one block of the high-water size).
+    - R2, the kernel's speed: the `blocked` numbers above come from a benchmark, not the package's call path (shape checks, tape bookkeeping, the transposed copy). P6.S7 measures the package's `matmul` on the same eight products and writes the GFLOP/s in its commit; P6.S13 splits the `train` run's time and decides P6.S13b.
+    - R3, the recorded loss on other machines: libm's `exp`/`log` differ between glibc and macOS, and a future cgen that contracts `a * b + c` into FMA would change bits. P6.S6 checks within 1% and the macOS job runs it before the merge (P6.S14).
+    - R4, the generator: 5 s of pure Python per check, and Python 3 on every machine that checks (Linux and the macOS job have it; `scripts/eval.py` is Python already). P6.S9 measures the check's total time and keeps the SHA-256 guard (point 11).
+    - R5, agents misusing the API: a `Var` kept across `reset`, forgetting `Adam.step` (gradients sum), `input` data changed during a step. P6.S8 (a stale `Var` gives `Invalid`, tested) and P6.S12's runs (the error codes and failures each run met, as P5 records them).
+    - R6, `readFile`'s doubling: 28 MB for a 10.5 MB file. Not the package's; P6.S13 reports it with the peak against the expected 30 MB, and a std change (read to the size `fstat` gives) is proposed there if the agents' programs read whole files.
+    - R7, test time: the training run and the finite-difference checks in `aye test`'s debug mode. P6.S6 keeps the run under 2 s in debug (300 steps of a 2-16-16-2 network) and says the time in its commit.
+14. **Where Aye the language is the obstacle** (to measure in P6.S13, not to change here; the main session files gap entries on the numbers):
+    1. *Operators only on numbers and `simd`, and `try` on every operation.* A layer on one line is
+       ```
+       let h1 = try (try (try xb.matmul(w1)).addRow(b1)).relu()
+       ```
+       where Python writes `h1 = relu(x @ w1 + b1)`. The parentheses are forced because `try` applies to the whole expression after it and a method cannot be called on an error union: written as an agent would first write it, `return try xb.matmul(w1).addRow(b1)` is `error[E0061]: unhandled error: \`tensor.Var.matmul\` returns \`tensor.TensorError!tensor.Var\`` (`aye check` of the draft app). Measure: the lines of the agents' training steps against the PyTorch script's, and the compile errors on `try` (E0006 and type errors) in the K2 runs.
+    2. *f32 arithmetic without f32 math or a float constraint.* Softmax in the package is
+       ```
+       let e = math.exp((row[j] - top) as f64) as f32
+       sum += e
+       ```
+       two casts per element because `std.math` is f64 only (`std/math/math.aye`), and a literal fill is `alloc.alloc(0.0 as f32, n)`; an f64 gradient check would need a second copy of every operation, since `where T: Float` does not exist. Measure: `as` per 100 lines of `kit/tensor` (P5 measured 8.1 and 8.9 for pixel code) and the cost of the f64 round trip in `crossEntropy` against `expf` from `@cimport("math.h")`.
+    3. *SIMD from slices.* There is no load or store between a slice and a vector, so the kernel has
+       ```
+       fn load8(s: []f32, i: usize) simd[8]f32 {
+           return simd[8]f32{s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], s[i + 6], s[i + 7]}
+       }
+       ```
+       and a store of eight lines; the build targets baseline x86-64 (SSE2) with no way to ask for more per function or to dispatch at run time, so `simd[8]f32` is two SSE registers and prints `-Wpsabi` warnings; and cgen's temporaries rule out FMA. The measured cost: 18 to 22 GFLOP/s at the default target, 24 to 35 with `-march=x86-64-v3`, 71 to 86 for OpenBLAS's runtime-dispatched kernel. Passing a slice to C is `@ptrCast(*f32, a.ptr)`: `a.ptr` alone is `error[E0023]: mismatched types: expected \`?*f32\`, found \`[*]f32\`` (`aye check` of the benchmark with the cast removed). Measure in P6.S13: the kernel's share of the run, and the warnings an agent sees on `aye build` of a program that uses the package.
+15. **Smaller findings for the backlog** (not obstacles to the slice): std has no seeded random generator (`Rng` lives in the package; a second kit package needing one makes it a std candidate); `Arena.reset` does not keep its capacity (point 3); `readAll` peaks at about 2.7 times the file (point 3).
+
+### Open questions the code could not settle
+
+- macOS: whether the package's kernel is as fast relative to the competitors on arm64 (`simd[8]f32` is two NEON registers; no measurement here), and the recorded loss there (R3). The macOS job is the only arm64 machine the cards reach.
+- Whether the Go and Rust agents will pick gonum and ndarray or write loops; the fairness paragraph of point 9 is a prediction until P6.S12's runs.
+- Whether P5's `tests/kit.rs` and `scripts/eval.py` changes merge before `kit-tensor` branches: P6.S2 and P6.S9 are written for both orders, but the later merge of the two branches will touch the same files (`tests/kit.rs`, `scripts/eval.py`, `scripts/bench/compare.sh`, `scripts/setup-ubuntu.sh`).
