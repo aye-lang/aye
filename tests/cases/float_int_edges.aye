@@ -3,7 +3,7 @@
 // time from a variable, which must agree. The rejected ones are in
 // tests/errors/float_int_edges.aye and the `float_int_*` panic cases.
 let I64_MIN = -9223372036854775808.0
-let I64_TOP = 9223372036854774784.0 // the largest f64 below 2^63
+let I64_TOP = 9223372036854774784.0  // the largest f64 below 2^63
 let U64_TOP = 18446744073709549568.0 // the largest f64 below 2^64
 let I32_LO = -2147483648.9
 let I32_HI = 2147483647.9
@@ -12,7 +12,7 @@ let U8_LO = -0.5
 let U32_LO = -0.9999
 let U8_HI = 255.9
 let F32_I64_MIN = -9223372036854775808.0 as f32
-let F32_I64_TOP = 9223371487098961920.0 as f32 // 2^63 - 2^39
+let F32_I64_TOP = 9223371487098961920.0 as f32  // 2^63 - 2^39
 let F32_U64_TOP = 18446742974197923840.0 as f32 // 2^64 - 2^40
 let F32_I32_MIN = -2147483648.0 as f32
 let F32_I32_TOP = 2147483520.0 as f32 // 2^31 - 128; 2^31 - 1 is no f32
