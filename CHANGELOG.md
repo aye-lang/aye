@@ -76,6 +76,11 @@ may still change between minor versions.
   `@cimport("time.h")` sat in two directories did not build (E0096 for
   every function whose prototype names a struct), with or without
   dependencies. Headers that differ stay two modules.
+- `&&` and `||` short-circuit in a global's initializer too, so `let x =
+  false && (1 / 0 == 0)` is `false` instead of E0089.
+- A float converts to an integer exactly when its value truncated toward
+  zero fits: `-9223372036854775808.0 as i64` no longer fails as a constant
+  (E0089) or panics at run time in debug and safe mode.
 
 ### Tools
 
@@ -83,6 +88,13 @@ may still change between minor versions.
   indentation and snippets for `.aye`, and the `aye lsp` language server
   (errors, quick fixes, formatting, hover, go to definition). Releases
   attach it as `aye-vscode-<version>.vsix`.
+- `aye test --filter` no longer reports success when a module in scope
+  does not compile: the module fails with its diagnostics, whatever the
+  filter (`--module` still scopes).
+- With `--json`, `aye check` and `aye test` print their JSON document when
+  the command line fails (a missing path, an unknown `--target` or
+  `--module`, a bad flag): one diagnostic at line 0 of the path given,
+  with no `code` unless the failure has one (E0117).
 
 ## [0.1.0] - 2026-10-15
 

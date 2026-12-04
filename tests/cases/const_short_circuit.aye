@@ -1,0 +1,27 @@
+// `&&` and `||` short-circuit in a global's initializer as they do at run
+// time: the right operand is not computed when the left one decides.
+let ZERO: i64 = 0
+let AND_FALSE = false && (1 / 0 == 0)
+let OR_TRUE = true || (1 / 0 == 0)
+let AND_CHAIN = false && (1 / ZERO == 0) && (2 / ZERO == 0)
+let OR_CHAIN = true || (1 / ZERO == 0) || (2 / ZERO == 0)
+let NESTED = (false && (1 / 0 == 0)) || true
+let NESTED_OR = (true || (1 / 0 == 0)) && !(false && (1 / 0 == 0))
+
+fn safe_ratio_above(n: i64, limit: i64) bool {
+    return n != 0 && 100 / n > limit
+}
+
+let RATIO_ZERO = safe_ratio_above(0, 5)
+let RATIO_TEN = safe_ratio_above(10, 5)
+
+pub fn main() {
+    @println(AND_FALSE)
+    @println(OR_TRUE)
+    @println(AND_CHAIN)
+    @println(OR_CHAIN)
+    @println(NESTED)
+    @println(NESTED_OR)
+    @println(RATIO_ZERO)
+    @println(RATIO_TEN)
+}

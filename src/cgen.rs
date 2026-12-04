@@ -2211,6 +2211,19 @@ fn c_int_of(v: i128, it: IntTy) -> String {
 }
 
 /// A float constant of type `ft`.
+/// C for "the float `v` converts to `it`": `IntTy::float_bounds`, the rule
+/// of constant evaluation, as two comparisons in `double` (an `f32` widens
+/// exactly, and every bound is exact in `double`).
+fn float_fits_c(v: &str, it: IntTy, l: Layout) -> String {
+    let (lo, closed, hi) = it.float_bounds(l);
+    let op = if closed { ">=" } else { ">" };
+    format!(
+        "(double){v} {op} {} && (double){v} < {}",
+        c_float(lo),
+        c_float(hi)
+    )
+}
+
 fn c_float_of(v: f64, ft: FloatTy) -> String {
     match ft {
         FloatTy::F32 => format!("((float){})", c_float(v)),
@@ -3123,17 +3136,7 @@ impl Gen {
                         }
                     }
                     (Type::Float(_), Type::Int(ti)) => {
-                        let lo = if ti.signed() {
-                            ti.min(self.layout) as f64 - 1.0
-                        } else {
-                            -1.0
-                        };
-                        let hi = ti.max(self.layout) as f64 + 1.0;
-                        let cond = format!(
-                            "!((double){v} > {} && (double){v} < {})",
-                            c_float(lo),
-                            c_float(hi)
-                        );
+                        let cond = format!("!({})", float_fits_c(&v, *ti, self.layout));
                         out.push(panic(cond, *span, "float to integer cast out of range"));
                     }
                     _ => {}
@@ -3815,5 +3818,141 @@ mod tests {
         assert_eq!(h, c[..parts.funcs[0].0]);
         assert!(!units.concat().contains("static inline"));
         assert_eq!(units.len(), 4);
+    }
+}
+
+/// `x as T` of a float `x`: constant evaluation (`IntTy::float_fits`) and the
+/// run-time check that `float_fits_c` emits agree on every edge, from `f64`
+/// and from `f32`.
+#[cfg(test)]
+mod float_to_int_tests {
+    use super::*;
+    use FloatTy::{F32, F64};
+    use IntTy::*;
+
+    const P63: f64 = 9223372036854775808.0;
+    const P64: f64 = 18446744073709551616.0;
+
+    /// (target, source type, value, converts). An `f32` value is exact in
+    /// `f32`: the next one below 2^31 is 2^31 - 128, below 2^63 it is
+    /// 2^63 - 2^39; `2^31 - 1` is not an `f32` (it rounds to 2^31).
+    fn table() -> Vec<(IntTy, FloatTy, f64, bool)> {
+        let mut t = vec![
+            (I64, F64, -P63, true),
+            (I64, F64, -P63 - 2048.0, false),
+            (I64, F64, P63, false),
+            (I64, F64, P63 - 1024.0, true),
+            (I64, F32, -P63, true),
+            (I64, F32, -P63 - 2f64.powi(40), false),
+            (I64, F32, P63, false),
+            (I64, F32, P63 - 2f64.powi(39), true),
+            (I32, F64, -2147483648.0, true),
+            (I32, F64, -2147483648.9, true),
+            (I32, F64, -2147483649.0, false),
+            (I32, F64, 2147483647.9, true),
+            (I32, F64, 2147483648.0, false),
+            (I32, F32, -2147483648.0, true),
+            (I32, F32, -2147483904.0, false),
+            (I32, F32, 2147483520.0, true),
+            (I32, F32, 2147483648.0, false),
+            (U64, F64, P64, false),
+            (U64, F64, P64 - 2048.0, true),
+            (U64, F32, P64, false),
+            (U64, F32, P64 - 2f64.powi(40), true),
+            (U32, F64, 4294967295.9, true),
+            (U32, F64, 4294967296.0, false),
+            (U32, F32, 4294967040.0, true),
+            (U32, F32, 4294967296.0, false),
+            (U8, F64, -0.5, true),
+            (U8, F64, -0.9999, true),
+            (U8, F64, 255.9, true),
+            (U8, F64, 256.0, false),
+            (U32, F64, -0.9999, true),
+            (Isize, F64, -P63, true),
+            (Isize, F64, -P63 - 2048.0, false),
+            (Usize, F64, P64, false),
+        ];
+        // The small widths at their edges, from both sources (all exact in `f32`).
+        for (it, lo, hi) in [
+            (I8, -128.0, 127.0),
+            (I16, -32768.0, 32767.0),
+            (U8, 0.0, 255.0),
+            (U16, 0.0, 65535.0),
+            (U32, 0.0, 0.0),
+            (U64, 0.0, 0.0),
+        ] {
+            for ft in [F64, F32] {
+                t.push((it, ft, lo - 0.5, true));
+                t.push((it, ft, lo - 1.0, false));
+                if hi > 0.0 {
+                    t.push((it, ft, hi + 0.5, true));
+                    t.push((it, ft, hi + 1.0, false));
+                }
+            }
+        }
+        for it in [I8, I16, I32, I64, U8, U16, U32, U64] {
+            for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                t.push((it, F64, x, false));
+                t.push((it, F32, x, false));
+            }
+        }
+        t
+    }
+
+    fn c_lit(x: f64) -> String {
+        if x.is_nan() {
+            "NAN".into()
+        } else if x.is_infinite() {
+            (if x > 0.0 { "INFINITY" } else { "-INFINITY" }).into()
+        } else {
+            c_float(x)
+        }
+    }
+
+    #[test]
+    fn constant_evaluation_follows_the_table() {
+        for (it, ft, x, ok) in table() {
+            if ft == F32 && !x.is_nan() {
+                assert_eq!(x as f32 as f64, x, "{x} is not an f32");
+            }
+            assert_eq!(it.float_fits(Layout::LP64, x), ok, "{x} as {}", it.name());
+        }
+    }
+
+    /// The emitted check, compiled with clang and run: the same answers.
+    #[test]
+    fn the_run_time_check_agrees_with_constant_evaluation() {
+        let t = table();
+        let mut c = String::from("#include <math.h>\n#include <stdio.h>\nint main(void) {\n");
+        for (i, (it, ft, x, _)) in t.iter().enumerate() {
+            let (cty, v) = match ft {
+                F64 => ("double", c_lit(*x)),
+                F32 => ("float", format!("(float){}", c_lit(*x))),
+            };
+            c.push_str(&format!(
+                "    {{ volatile {cty} v{i} = {v}; {cty} x = v{i}; putchar(({}) ? '1' : '0'); }}\n",
+                float_fits_c("x", *it, Layout::LP64)
+            ));
+        }
+        c.push_str("    putchar('\\n');\n    return 0;\n}\n");
+        let dir = std::env::temp_dir().join(format!("aye-f2i-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, exe) = (dir.join("t.c"), dir.join("t"));
+        std::fs::write(&src, &c).unwrap();
+        let st = std::process::Command::new("clang")
+            .args(["-O2", "-o"])
+            .arg(&exe)
+            .arg(&src)
+            .status()
+            .expect("clang");
+        assert!(st.success(), "clang failed on {}", src.display());
+        let out = std::process::Command::new(&exe).output().unwrap();
+        let got = String::from_utf8(out.stdout).unwrap();
+        let got: Vec<char> = got.trim().chars().collect();
+        assert_eq!(got.len(), t.len());
+        for ((it, ft, x, ok), g) in t.iter().zip(got) {
+            assert_eq!(g == '1', *ok, "{x} ({ft:?}) as {} at run time", it.name());
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

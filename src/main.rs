@@ -234,6 +234,80 @@ fn missing_path(cmd: &str, path: &str) -> Option<String> {
     ))
 }
 
+/// The arguments of `cmd` that take a value (`--target x86_64-linux`), so
+/// that a `--json` in a value's place is not taken for the flag.
+fn takes_value(cmd: &str, flag: &str) -> bool {
+    match flag {
+        "--mode" => true,
+        "--target" => matches!(cmd, "build" | "run" | "test" | "emit-c" | "check"),
+        "--filter" | "--time-limit" | "-j" | "--module" => cmd == "test",
+        "--cflags" | "--no-link" => matches!(cmd, "build" | "run" | "test"),
+        "-o" => cmd == "build",
+        _ => false,
+    }
+}
+
+/// A `check` or `test` command line with `--json` on it, wherever it
+/// stands: a failure before the command's own output is then printed as its
+/// `--json` document too (see `JsonFailure::print`).
+struct JsonFailure {
+    cmd: String,
+    /// The path given (`.` when none), as the document's `file`.
+    file: String,
+}
+
+impl JsonFailure {
+    /// Looks at the raw command line, so that it works when parsing it
+    /// fails, and when `--json` comes after the argument that fails.
+    fn of(argv: &[String]) -> Option<JsonFailure> {
+        let cmd = argv.first()?;
+        if cmd != "check" && cmd != "test" {
+            return None;
+        }
+        let (mut json, mut file) = (false, None);
+        let mut it = argv[1..].iter();
+        while let Some(a) = it.next() {
+            if a == "--json" {
+                json = true;
+            } else if takes_value(cmd, a) {
+                it.next();
+            } else if file.is_none() && !a.starts_with('-') {
+                file = Some(a.clone());
+            }
+        }
+        json.then(|| JsonFailure {
+            cmd: cmd.clone(),
+            file: file.unwrap_or_else(|| ".".to_string()),
+        })
+    }
+
+    /// Prints the command's `--json` document with one diagnostic, at line
+    /// 0 and column 0 of the path given, since it has no place in a source
+    /// file; `code` is left out when the failure has none.
+    fn print(&self, code: Option<codes::Code>, msg: &str) {
+        println!("{}", json_failure(&self.cmd, &self.file, code, msg));
+    }
+}
+
+/// The `--json` document of `aye check` (`cmd` "check") or `aye test` for a
+/// failure that has no place in a source file (see `JsonFailure::print`).
+fn json_failure(cmd: &str, file: &str, code: Option<codes::Code>, msg: &str) -> String {
+    let file = diag::json_str(file);
+    let code = code
+        .map(|c| format!(r#""code":"{c}","#))
+        .unwrap_or_default();
+    let d = format!(
+        r#"{{"severity":"error",{code}"file":{file},"line":0,"col":0,"message":{},"fixes":[]}}"#,
+        diag::json_str(msg)
+    );
+    let tests = if cmd == "test" {
+        r#","tests":[],"passed":0,"failed":0"#
+    } else {
+        ""
+    };
+    format!(r#"{{"file":{file},"diagnostics":[{d}]{tests}}}"#)
+}
+
 fn main() -> ExitCode {
     #[cfg(unix)]
     restore_sigpipe();
@@ -279,10 +353,17 @@ fn main() -> ExitCode {
             }
         };
     }
+    let json = JsonFailure::of(&argv);
+    let fail = |code: Option<codes::Code>, msg: &str| {
+        if let Some(j) = &json {
+            j.print(code, msg);
+        }
+    };
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
             eprintln!("aye: {e}\n{USAGE}");
+            fail(None, &e);
             return ExitCode::from(2);
         }
     };
@@ -297,12 +378,14 @@ fn main() -> ExitCode {
         Some(Ok(t)) => t,
         Some(Err(e)) => {
             eprintln!("error[{}]: {e}", codes::E0117);
+            fail(Some(codes::E0117), &e);
             return ExitCode::FAILURE;
         }
         None => driver::host_target(),
     };
     if let Some(e) = missing_path(&args.cmd, &args.file) {
         eprintln!("{e}");
+        fail(None, e.strip_prefix("error: ").unwrap_or(&e));
         return ExitCode::FAILURE;
     }
     if args.cmd == "test" {
@@ -312,6 +395,7 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => {
             eprintln!("aye: {e}");
+            fail(None, &e);
             return ExitCode::FAILURE;
         }
     };
@@ -813,6 +897,9 @@ fn test(args: &Args, target: &'static driver::Target) -> ExitCode {
         }
         Err(driver::TestError::Run(e)) => {
             eprintln!("aye: {e}");
+            if args.json {
+                println!("{}", json_failure("test", &args.file, None, &e));
+            }
             return ExitCode::FAILURE;
         }
     };

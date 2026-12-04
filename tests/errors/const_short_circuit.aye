@@ -1,0 +1,13 @@
+// The right operand of `&&` and `||` is computed when the left one does
+// not decide the result, and is type-checked always.
+let AND_TRUE = true && (1 / 0 == 0)
+let OR_FALSE = false || (1 / 0 == 0)
+let CHAIN = true && true && (1 / 0 == 0)
+let TYPED = false && 1
+
+pub fn main() {
+    @println(AND_TRUE)
+    @println(OR_FALSE)
+    @println(CHAIN)
+    @println(TYPED)
+}

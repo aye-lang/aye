@@ -1,0 +1,29 @@
+// The first floats past each edge do not convert, as constants; the ones
+// just inside are in tests/cases/float_int_edges.aye.
+let I64_BELOW = -9223372036854777856.0 as i64 // the f64 below -2^63
+let I64_P63 = 9223372036854775808.0 as i64
+let U64_P64 = 18446744073709551616.0 as u64
+let I32_BELOW = -2147483649.0 as i32
+let I32_P31 = 2147483648.0 as i32
+let U32_P32 = 4294967296.0 as u32
+let I16_BELOW = -32769.0 as i16
+let I16_P15 = 32768.0 as i16
+let I8_BELOW = -129.0 as i8
+let I8_P7 = 128.0 as i8
+let U8_NEG = -1.0 as u8
+let U8_P8 = 256.0 as u8
+let U16_P16 = 65536.0 as u16
+let U32_NEG = -1.0 as u32
+let U64_NEG = -1.0 as u64
+let ISIZE_BELOW = -9223372036854777856.0 as isize
+let USIZE_P64 = 18446744073709551616.0 as usize
+let F32_I64_BELOW = -9223373136366403584.0 as f32 as i64 // 2^63 + 2^40
+let F32_I64_P63 = 9223372036854775808.0 as f32 as i64
+let F32_U64_P64 = 18446744073709551616.0 as f32 as u64
+let F32_I32_BELOW = -2147483904.0 as f32 as i32 // 2^31 + 256
+let F32_I32_P31 = 2147483648.0 as f32 as i32
+let F32_I32_MAX = 2147483647.0 as f32 as i32 // rounds to 2^31
+let F32_U8_NEG = -1.0 as f32 as u8
+let F32_U8_P8 = 256.0 as f32 as u8
+
+pub fn main() {}
