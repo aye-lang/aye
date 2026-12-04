@@ -143,3 +143,117 @@ test "encodePng: every allocation that fails is OutOfMemory and nothing leaks" {
         @expect(tried > 1)
     }
 }
+
+// The photo fixture in `layout`, alpha 255 for Rgba.
+fn photoIn(a: Allocator, layout: Layout) !Image {
+    let data = try readFixture(a, "encode/photo_300x200.png")
+    defer a.free(data)
+    var photo = try decode(a, data)
+    defer photo.deinit(a)
+    return convert(a, &photo, layout)
+}
+
+// The size of `encodePng(src)` in bytes.
+fn encodedSize(a: Allocator, src: *Image) !usize {
+    let file = try encodePng(a, src)
+    defer a.free(file)
+    return file.len
+}
+
+test "encodePng: row filters make the photo small" {
+    let a = @testAllocator()
+    // With filter 0 on every row (P5.S5) the photo took 170,653 bytes
+    // as Rgb, 201,730 as Rgba and 58,219 as Gray. With row filters:
+    // 103,649, 111,673 and 52,061. The deflate part's short hash chain
+    // (16) keeps them above zlib level 6's 93,809 and 99,146.
+    var rgb = try photoIn(a, Layout.Rgb)
+    defer rgb.deinit(a)
+    @expect(try encodedSize(a, &rgb) <= 104000)
+    var rgba = try photoIn(a, Layout.Rgba)
+    defer rgba.deinit(a)
+    @expect(try encodedSize(a, &rgba) <= 112000)
+    var gray = try photoIn(a, Layout.Gray)
+    defer gray.deinit(a)
+    @expect(try encodedSize(a, &gray) <= 58219)
+}
+
+// The filter byte of each row of `file` (one IDAT chunk, as encodePng
+// writes), read by inflating the IDAT with the package's inflate.
+fn rowFilters(a: Allocator, file: []u8, height: usize) ![]mut u8 {
+    var pos: usize = 8
+    while pos + 12 <= file.len {
+        let len = (file[pos] as usize << 24) | (file[pos + 1] as usize << 16) | (file[pos + 2] as usize << 8) | file[pos + 3] as usize
+        if std.mem.eql(file[pos + 4..pos + 8], "IDAT") {
+            let raw = try inflateZlib(a, file[pos + 8..pos + 8 + len])
+            defer a.free(raw)
+            let row = raw.len / height
+            let filters = try a.alloc(0 as u8, height)
+            for y in 0..height {
+                filters[y] = raw[y * row]
+            }
+            return filters
+        }
+        pos += len + 12
+    }
+    return ImageError.Invalid
+}
+
+// A 16x6 picture in `layout` whose rows 0, 1, 2, 3 and 5 libpng's
+// heuristic writes with Average, None, Sub, Up and Paeth: row 0 halves
+// from 128 pixel by pixel (no row above), row 1 is 0, rows 2 and 3 are
+// 100, and rows 4 and 5 have vertical stripes on the left half and
+// horizontal stripes on the right.
+fn filterPicture(a: Allocator, layout: Layout) !Image {
+    let bpp = channels(layout)
+    let width: usize = 16
+    let pixels = try a.alloc(0 as u8, width * 6 * bpp)
+    for x in 0..width {
+        for ch in 0..bpp {
+            var v: usize = 0
+            if x < 8 {
+                v = 128 >> x
+            }
+            pixels[x * bpp + ch] = v as u8
+            pixels[(2 * width + x) * bpp + ch] = 100
+            pixels[(3 * width + x) * bpp + ch] = 100
+            for y in 4..6 {
+                var s = (y * 90 + ch * 41 + 17) % 256
+                if x < 8 {
+                    s = (x * 73 + ch * 29 + 31) % 256
+                }
+                pixels[(y * width + x) * bpp + ch] = s as u8
+            }
+        }
+    }
+    return Image { width: width, height: 6, layout: layout, pixels: pixels }
+}
+
+test "encodePng: each of the five row filters is written and read back" {
+    let a = @testAllocator()
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for layout in layouts {
+        var src = try filterPicture(a, layout)
+        defer src.deinit(a)
+        let file = try encodePng(a, &src)
+        defer a.free(file)
+        let filters = try rowFilters(a, file, 6)
+        defer a.free(filters)
+        @expectEqual(3, filters[0])
+        @expectEqual(0, filters[1])
+        @expectEqual(1, filters[2])
+        @expectEqual(2, filters[3])
+        @expectEqual(4, filters[5])
+        @expect(try roundTrips(a, &src))
+    }
+}
+
+test "encodePng: the same image gives the same bytes every time" {
+    let a = @testAllocator()
+    var src = try photoIn(a, Layout.Rgba)
+    defer src.deinit(a)
+    let first = try encodePng(a, &src)
+    defer a.free(first)
+    let second = try encodePng(a, &src)
+    defer a.free(second)
+    @expect(std.mem.eql(first, second))
+}

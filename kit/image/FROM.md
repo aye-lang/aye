@@ -146,3 +146,19 @@ clone has that commit at HEAD) with these changes and no other:
   `adler32`, the decoder's.
 - The test "crc32 and adler32" moved, unchanged in its assertions, into
   `png-encode_test.aye` as "encodePng: crc32 and adler32".
+
+## Changes in P5.S5b (row filters)
+
+`encodePng` no longer writes filter 0 on every row: each row gets the
+filter (None, Sub, Up, Average, Paeth) whose filtered bytes, taken as
+signed, have the smallest sum of magnitudes (libpng's heuristic; a tie
+goes to the lowest filter number). dweller's encoder has no row
+filters. Changed in `png-encode.aye`:
+
+- the loop that builds the rows chooses the filter and writes the
+  filtered bytes; the new private `pngFilterByte` computes one filtered
+  byte and calls the decoder's `pngPaeth` (`png.aye`);
+- the header comment and the doc comment of `encodePng` describe the
+  filters and the size against libpng.
+
+The deflate part (`zlib` and its helpers) is unchanged.

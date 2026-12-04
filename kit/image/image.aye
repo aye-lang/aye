@@ -1,7 +1,8 @@
 // image: decode PNG, JPEG and GIF into an `Image` (a JPEG scaled down at
-// decode for a thumbnail), and the size of a thumbnail (`fit`). Every
-// function takes the allocator, returns errors as values and keeps no
-// global state; bad bytes are `ImageError.Invalid`, never a panic.
+// decode for a thumbnail), the size of a thumbnail (`fit`), `resize`,
+// `convert` between layouts, and `encodePng`. Every function takes the
+// allocator, returns errors as values and keeps no global state; bad
+// bytes are `ImageError.Invalid`, never a panic.
 
 import std
 import std.mem.Allocator
