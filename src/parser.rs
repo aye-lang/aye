@@ -253,6 +253,7 @@ impl Parser {
                     self.bump();
                     let decl = match self.peek() {
                         Tok::Kw(Kw::Let | Kw::Var) => self.span().col == 1,
+                        Tok::Ident(n) if n == "const" => self.span().col == 1,
                         Tok::Kw(k) => matches!(
                             k,
                             Kw::Fn
@@ -345,6 +346,15 @@ impl Parser {
                 }
             }
             Tok::Kw(k) if is_unsupported_kw(k) => Err(not_supported(k, self.span())),
+            Tok::Ident(n) if n == "const"
+                && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
+                && matches!(self.toks.get(self.pos + 2).map(|t| &t.tok), Some(Tok::Colon | Tok::Assign)) =>
+            {
+                let token = &self.toks[self.pos];
+                Err(Error::new(E0006, token.span, "`const` cannot start a declaration")
+                    .ending(token.end)
+                    .fix("declare a constant with `let`", token.span, token.end, "let"))
+            }
             Tok::Ident(n) if n == "union" && matches!(self.toks.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Ident(_))) => {
                 Err(Error::new(E0006, self.span(), "a union is declared `extern union Name { ... }` (a C union); a tagged union is an `enum`"))
             }
@@ -2364,6 +2374,21 @@ mod tests {
         assert!(parse_src("fn f() {\n if x |v| {\n }\n while (a | b) != 0 {\n }\n}").is_ok());
         let e = parse_src("fn f() {\n if a | b == 0 {\n }\n}").unwrap_err();
         assert!(e.msg.contains("starts a capture"), "{}", e.msg);
+    }
+
+    #[test]
+    fn const_declaration_has_an_exact_let_fix() {
+        let src = "pub const answer: i64 = 42";
+        let error = parse_src(src).unwrap_err().with_file(&["x.aye".into()]);
+        assert_eq!(error.code, E0006);
+        assert!(
+            error
+                .render()
+                .contains("help: declare a constant with `let`")
+        );
+        let (fixed, edits) = crate::driver::apply_fixes(src, &[error]);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(fixed, "pub let answer: i64 = 42");
     }
 
     #[test]
