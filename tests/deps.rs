@@ -244,6 +244,30 @@ fn nested_run_shares_one_package_json() {
 }
 
 #[test]
+fn dependency_test_files_are_only_loaded_when_testing_the_package_itself() {
+    let n = Nested::new("dependency-test-files");
+    for package in ["web", "json"] {
+        n.write(
+            &format!("{package}/broken_test.aye"),
+            "fn testValue() i64 {\n    return missing\n}\n\ntest \"value\" {\n    @expectEqual(1, testValue())\n}\n",
+        );
+    }
+
+    let (out, err, code) = n.aye(&["build"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (out, err, code) = n.aye(&["test"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("1 passed; 0 failed"), "{out}");
+
+    for package in ["web", "json"] {
+        let (out, err, code) = n.aye_in(package, &["test"]);
+        assert_eq!(code, Some(1), "{out}{err}");
+        assert!(err.contains("broken_test.aye:2:"), "{out}{err}");
+        assert!(err.contains("missing"), "{out}{err}");
+    }
+}
+
+#[test]
 fn nested_app_cannot_import_a_key_of_web() {
     let n = Nested::new("util");
     n.write(
