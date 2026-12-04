@@ -21,7 +21,8 @@ test "an image whose pixels or coefficients pass the decode cap is refused from 
 
     defer a.free(progressive)
 
-    @expect(headerSize(wide) == null)
+    // Over the cap from the header alone: Unsupported, as `decode` says.
+    @expect(std.text.eql(dimensionsResult(wide), "unsupported"))
     @expect(isRefused(a, wide))
     @expect(isRefused(a, progressive))
 }
@@ -56,10 +57,12 @@ test "a JPEG past the decode cap decodes at a scale that fits" {
 
     defer bmp.deinit(a)
 
-    let size = headerSize(data) orelse [2]usize{0, 0}
+    // The one place `dimensions` and `decode` differ: the full size
+    // against the size of the scale that fits the cap.
+    let size = try dimensions(data)
 
     @expect(bmp.width == 3162 && bmp.height == 3162)
-    @expect(size[0] == 6324 && size[1] == 6324)
+    @expect(size.width == 6324 && size.height == 6324)
     @expect(bmp.pixels[0] == 128 && bmp.pixels[3] == 255)
 }
 
@@ -69,6 +72,9 @@ test "an image whose bitmap fits but whose working buffers pass the decode cap i
 
     defer a.free(deep)
 
-    @expect(headerSize(deep) != null)
+    // The header is fine: its size, though `decode` refuses the pixels.
+    let size = try dimensions(deep)
+
+    @expect(size.width > 0)
     @expect(isRefused(a, deep))
 }

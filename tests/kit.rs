@@ -112,7 +112,7 @@ fn image_bad_inputs_asan() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success()
-            && stdout.contains("2 passed; 0 failed;")
+            && stdout.contains("3 passed; 0 failed;")
             && !stdout.contains("Sanitizer")
             && !stderr.contains("Sanitizer"),
         "the bad-input tests with AddressSanitizer failed:\n{stdout}{stderr}"
@@ -194,8 +194,8 @@ fn image_path_dependency() {
 }
 
 /// The public names of the image package (decision 5's draft, as far as
-/// P5.S6 builds it): the start of each declaration as `aye doc
-/// --signatures` prints it.
+/// P5.S6 builds it, with `dimensions` and `thumbnail` of P5.S11b): the
+/// start of each declaration as `aye doc --signatures` prints it.
 const IMAGE_API: &[&str] = &[
     "pub enum Layout {",
     "pub fn channels(layout: Layout) usize",
@@ -207,6 +207,8 @@ const IMAGE_API: &[&str] = &[
     "pub fn sniff(data: []u8) Format",
     "pub fn decode(alloc: Allocator, data: []u8) ImageError!Image",
     "pub fn decodeScaled(alloc: Allocator, data: []u8, max_side: usize) ImageError!Image",
+    "pub fn dimensions(data: []u8) ImageError!Size",
+    "pub fn thumbnail(alloc: Allocator, data: []u8, max_side: usize) ImageError!Image",
     "pub fn fit(size: Size, max_side: usize) Size",
     "pub fn resize(alloc: Allocator, src: *Image, size: Size) ImageError!Image",
     "pub fn convert(alloc: Allocator, src: *Image, layout: Layout) ImageError!Image",

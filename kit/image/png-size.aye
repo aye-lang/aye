@@ -1,9 +1,28 @@
 import std
 
-fn pngSize(data: []u8) ?[2]usize {
-    if data.len < 24 || !std.mem.eql(data[..8], PNG_SIGNATURE) || pngBe32(data, 8) != 13 || !std.mem.eql(data[12..16], "IHDR") {
-        return null
+// The size in a PNG's IHDR, which must be the first chunk and whole, with
+// the checks `decodePng` makes of it (`pngReadHeader`).
+fn pngSize(data: []u8) ImageError!Size {
+    if data.len < 33 || !std.mem.eql(data[..8], PNG_SIGNATURE) || pngBe32(data, 8) != 13 || !std.mem.eql(data[12..16], "IHDR") {
+        return ImageError.Invalid
     }
 
-    return checkedSize(pngBe32(data, 16) as usize, pngBe32(data, 20) as usize)
+    var hd = PngHeader {
+        width: 0,
+        height: 0,
+        depth: 0,
+        color: 0,
+        channels: 0,
+        interlaced: false,
+        palette: @zeroed([1024]u8),
+        palette_len: 0,
+        has_key: false,
+        key_r: 0,
+        key_g: 0,
+        key_b: 0,
+    }
+
+    try pngReadHeader(&mut hd, data[16..29])
+
+    return Size { width: hd.width, height: hd.height }
 }

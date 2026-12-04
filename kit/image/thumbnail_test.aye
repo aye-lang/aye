@@ -1,0 +1,381 @@
+// Tests of `thumbnail` (P5.S11b): its size is exactly
+// `fit(dimensions(data), max_side)` at every `max_side` (around each
+// change of the JPEG scale, and enlarging), its pixels are close to
+// `resize(decode(data), that size)`, its layout is the tightest that
+// holds the source, it holds far less than `decode`, and every failing
+// allocation is OutOfMemory with nothing leaked.
+import std
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+import std.testing.FailingAllocator
+
+// The tolerance of `thumbnail` against `resize(decode)`, per channel
+// byte: the mean and the largest absolute difference. The two differ by
+// design: a scaled JPEG decode takes the mean of each 2x2, 4x4 or 8x8
+// box, then `resize` filters that. Measured (P5.S11b, 180 cases of the
+// fixture sweep and 15 of the 1000x501 photo): where the thumbnail's
+// shorter side is 16 pixels or more, mean at most 1.42 and max 30 on
+// the fixtures, mean 0.77 and max 50 on the photo (to 250, decoded at
+// 1/4: edges); below 16 pixels, on fixtures of 11x6 to 40x30, mean up to
+// 23.1 and max 64 (a box of an 11x6 picture at 1/8 reaches past its
+// edge into the encoder's padding).
+let THUMB_TOL_MEAN: f64 = 2.0
+let THUMB_TOL_MAX: usize = 64
+let THUMB_TOL_MEAN_TINY: f64 = 32.0
+let THUMB_TOL_MAX_TINY: usize = 80
+// Below this shorter side a thumbnail is judged by the TINY tolerance.
+let THUMB_TINY_SIDE: usize = 16
+
+// The worst differences seen over a sweep, where the shorter side is at
+// least THUMB_TINY_SIDE.
+struct ThumbWorst {
+    mean: f64 = 0.0
+    max: usize = 0
+    checked: usize = 0
+}
+
+// The tightest of Gray, Rgb and Rgba that holds the Rgba image `img`
+// without loss, by a scan of its pixels.
+fn tightestLayout(img: *Image) Layout {
+    var opaque = true
+    var gray = true
+    var i: usize = 0
+    while i < img.pixels.len {
+        let p = img.pixels[i..i + 4]
+        if p[3] != 255 {
+            opaque = false
+        }
+        if p[0] != p[1] || p[1] != p[2] {
+            gray = false
+        }
+        i += 4
+    }
+    if !opaque {
+        return Layout.Rgba
+    }
+    if gray {
+        return Layout.Gray
+    }
+    return Layout.Rgb
+}
+
+// `thumbnail(data, max_side)` against `resize(decode(data), fit(...))`:
+// the size exactly, the layout, and the differences into `worst`. False
+// (with the case printed) when the size or layout is wrong or a
+// difference is past the tolerance.
+fn thumbMatches(a: Allocator, name: []u8, data: []u8, max_side: usize, worst: *mut ThumbWorst) !bool {
+    let size = fit(try dimensions(data), max_side)
+    var thumb = try thumbnail(a, data, max_side)
+    defer thumb.deinit(a)
+    var full = try decode(a, data)
+    defer full.deinit(a)
+    var want = try resize(a, &full, size)
+    defer want.deinit(a)
+    var got = try convert(a, &thumb, Layout.Rgba)
+    defer got.deinit(a)
+    var ok = thumb.width == size.width && thumb.height == size.height
+    ok = ok && thumb.layout == tightestLayout(&full)
+    var sum: u64 = 0
+    var max: usize = 0
+    if ok {
+        for i in 0..got.pixels.len {
+            var d: usize = 0
+            if got.pixels[i] > want.pixels[i] {
+                d = (got.pixels[i] - want.pixels[i]) as usize
+            } else {
+                d = (want.pixels[i] - got.pixels[i]) as usize
+            }
+            sum += d as u64
+            if d > max {
+                max = d
+            }
+        }
+    }
+    let mean = sum as f64 / got.pixels.len as f64
+    worst.checked += 1
+    var tol_mean = THUMB_TOL_MEAN
+    var tol_max = THUMB_TOL_MAX
+    if size.width < THUMB_TINY_SIDE || size.height < THUMB_TINY_SIDE {
+        tol_mean = THUMB_TOL_MEAN_TINY
+        tol_max = THUMB_TOL_MAX_TINY
+    } else {
+        if mean > worst.mean {
+            worst.mean = mean
+        }
+        if max > worst.max {
+            worst.max = max
+        }
+    }
+    ok = ok && mean <= tol_mean && max <= tol_max
+    if !ok {
+        @print(name)
+        @print(" to ")
+        @print(max_side)
+        @print(": got ")
+        @print(thumb.width)
+        @print("x")
+        @print(thumb.height)
+        @print(", want ")
+        @print(size.width)
+        @print("x")
+        @print(size.height)
+        @print(", mean ")
+        @print(mean)
+        @print(", max ")
+        @println(max)
+    }
+    return ok
+}
+
+// The sweep of `max_side` for a longer side of `longer`: 1, 2, each side
+// of the point where the JPEG scale changes (the rounded-up 1/8, 1/4,
+// 1/2 of `longer`, one below, at and one above), the size itself and
+// one each side of it, and an enlargement.
+fn thumbSweep(a: Allocator, name: []u8, data: []u8, worst: *mut ThumbWorst) !usize {
+    let full = try dimensions(data)
+    var longer = full.width
+    if full.height > longer {
+        longer = full.height
+    }
+    var sides = [16]usize{0, ..}
+    var n: usize = 0
+    sides[0] = 1
+    sides[1] = 2
+    n = 2
+    for d in [3]usize{8, 4, 2} {
+        let at = (longer + d - 1) / d
+        sides[n] = at - 1
+        sides[n + 1] = at
+        sides[n + 2] = at + 1
+        n += 3
+    }
+    sides[n] = longer - 1
+    sides[n + 1] = longer
+    sides[n + 2] = longer + 1
+    sides[n + 3] = longer * 2 + 3
+    n += 4
+    var failed: usize = 0
+    for side in sides[..n] {
+        if side == 0 {
+            continue
+        }
+        if !(try thumbMatches(a, name, data, side, worst)) {
+            failed += 1
+        }
+    }
+    return failed
+}
+
+let THUMB_FIXTURES = [12][]u8{
+    "jpeg_444_q95.jpg",
+    "jpeg_prog_big.jpg",
+    "jpeg_prog_420.jpg",
+    "jpeg_420_optimized.jpg",
+    "jpeg_gray_q90.jpg",
+    "jpeg_exif_6.jpg",
+    "jpeg_exif_5.jpg",
+    "png_pil_rgba.png",
+    "png_pil_rgb.png",
+    "png_pil_l.png",
+    "gif_pil_plain.gif",
+    "gif_pil_transparent.gif",
+}
+
+test "thumbnail: the size of fit(dimensions), the pixels of resize(decode), over a sweep of max_side" {
+    let a = @testAllocator()
+    var worst = ThumbWorst {}
+    var failed: usize = 0
+    for name in THUMB_FIXTURES {
+        let data = try readFixture(a, name)
+        defer a.free(data)
+        failed += try thumbSweep(a, name, data, &mut worst)
+    }
+    @print("thumbnail sweep: cases ")
+    @print(worst.checked)
+    @print(", worst mean ")
+    @print(worst.mean)
+    @print(", worst max ")
+    @print(worst.max)
+    @println(" (shorter side 16 or more)")
+    @expectEqual(0, failed)
+    @expect(worst.checked > 150)
+}
+
+test "thumbnail: the layout is the tightest that holds the source" {
+    let a = @testAllocator()
+    let names = [4][]u8{"jpeg_gray_q90.jpg", "png_pil_l.png", "png_pil_rgb.png", "png_pil_rgba.png"}
+    let want = [4]Layout{Layout.Gray, Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for i in 0..4 {
+        let data = try readFixture(a, names[i])
+        defer a.free(data)
+        var thumb = try thumbnail(a, data, 16)
+        defer thumb.deinit(a)
+        @expect(thumb.layout == want[i])
+        @expectEqual(thumb.width * thumb.height * channels(want[i]), thumb.pixels.len)
+    }
+}
+
+// The error `thumbnail` gives, or null.
+fn thumbError(a: Allocator, data: []u8, max_side: usize) ?ImageError {
+    var img = thumbnail(a, data, max_side) catch |e| {
+        return e
+    }
+    img.deinit(a)
+    return null
+}
+
+test "thumbnail: max_side 0 is Invalid; the errors of the header are dimensions's" {
+    let a = @testAllocator()
+    let data = try readFixture(a, "jpeg_444_q95.jpg")
+    defer a.free(data)
+    @expect(thumbError(a, data, 0) == ImageError.Invalid)
+    @expect(thumbError(a, "hello", 16) == ImageError.Unsupported)
+    @expect(thumbError(a, data[..data.len / 2], 16) == ImageError.Invalid)
+    @expect(thumbError(a, data, 16) == null)
+}
+
+// The photo fixture resized to `width` x `height` and saved as a JPEG at
+// quality 90 (4:2:0) by `encodeJpeg`: a picture whose size the test
+// chooses. Needs libturbojpeg.
+fn photoJpeg(a: Allocator, width: usize, height: usize) ![]mut u8 {
+    let png = try readFixture(a, "encode/photo_300x200.png")
+    defer a.free(png)
+    var photo = try decode(a, png)
+    defer photo.deinit(a)
+    var big = try resize(a, &photo, Size { width: width, height: height })
+    defer big.deinit(a)
+    var rgb = try convert(a, &big, Layout.Rgb)
+    defer rgb.deinit(a)
+    return encodeJpeg(a, &rgb, 90)
+}
+
+test "thumbnail: a 1000x501 JPEG to 256 is 256x128, though a 1/2 decode is 500x251" {
+    if !@hasLink("libturbojpeg") {
+        @println("skipped: no libturbojpeg")
+        return
+    }
+    let a = @testAllocator()
+    let data = try photoJpeg(a, 1000, 501)
+    defer a.free(data)
+    var scaled = try decodeScaled(a, data, 256)
+    defer scaled.deinit(a)
+    // fit of the scaled image is off by one: the defect thumbnail fixes.
+    @expect(scaled.width == 500 && scaled.height == 251)
+    let off = fit(Size { width: scaled.width, height: scaled.height }, 256)
+    @expect(off.width == 256 && off.height == 129)
+    var thumb = try thumbnail(a, data, 256)
+    defer thumb.deinit(a)
+    @expect(thumb.width == 256 && thumb.height == 128)
+    @expect(thumb.layout == Layout.Rgb)
+    var worst = ThumbWorst {}
+    @expectEqual(0, try thumbSweep(a, "photo 1000x501", data, &mut worst))
+    @print("thumbnail sweep of the 1000x501 photo: worst mean ")
+    @print(worst.mean)
+    @print(", worst max ")
+    @println(worst.max)
+}
+
+// What one call holds at its peak, under the peak-measuring
+// `BoundAllocator` of bad_test.aye (no limit); nothing may leak.
+struct PeakCall {
+    data: []u8
+    max_side: usize
+    // 0: decode, 1: decodeScaled, 2: thumbnail.
+    kind: usize
+    out_bytes: usize = 0
+}
+
+fn peakOf(a: Allocator, call: *mut PeakCall) !usize {
+    var fa = FailingAllocator.init(a, null)
+    defer fa.deinit()
+    var ba = BoundAllocator { inner: &mut fa, limit: 1 << 40 }
+    let alloc = ba.allocator()
+    var img = Image { width: 0, height: 0, layout: Layout.Rgba, pixels: []mut u8{} }
+    if call.kind == 0 {
+        img = try decode(alloc, call.data)
+    } else if call.kind == 1 {
+        img = try decodeScaled(alloc, call.data, call.max_side)
+    } else {
+        img = try thumbnail(alloc, call.data, call.max_side)
+    }
+    call.out_bytes = img.pixels.len
+    img.deinit(alloc)
+    @expectEqual(0, fa.liveCount())
+    @expectEqual(0, fa.badFrees())
+    return ba.peak
+}
+
+test "thumbnail: a JPEG at 1/8 holds no more than decodeScaled and the thumbnail, far less than decode" {
+    if !@hasLink("libturbojpeg") {
+        @println("skipped: no libturbojpeg")
+        return
+    }
+    let a = @testAllocator()
+    // 2400x1600 to 200: decoded at 1/8, 300x200.
+    let data = try photoJpeg(a, 2400, 1600)
+    defer a.free(data)
+    var call = PeakCall { data: data, max_side: 200, kind: 0 }
+    let full = try peakOf(a, &mut call)
+    call.kind = 1
+    let scaled = try peakOf(a, &mut call)
+    @expectEqual(300 * 200 * 4, call.out_bytes)
+    call.kind = 2
+    let thumb = try peakOf(a, &mut call)
+    @expectEqual(200 * 133 * 3, call.out_bytes)
+    @print("peak bytes: decode ")
+    @print(full)
+    @print(", decodeScaled at 1/8 ")
+    @print(scaled)
+    @print(", thumbnail ")
+    @print(thumb)
+    @print(" (output ")
+    @print(call.out_bytes)
+    @println(")")
+    // Measured: decode 32,640,000 bytes, decodeScaled 600,000, thumbnail
+    // 600,000 (the scaled decode's own peak; the conversion to Rgb and
+    // the resize hold less), output 79,800: decode holds 54 times more.
+    @expect(thumb <= scaled + call.out_bytes)
+    @expect(thumb * 40 < full)
+}
+
+// The arguments of one `thumbnail` call, for `checkAllocationFailures`.
+struct ThumbCall {
+    data: []mut u8
+    max_side: usize
+}
+
+// `thumbnail` as `checkAllocationFailures` calls it: the image is freed,
+// and any error but OutOfMemory fails the test.
+fn thumbAndFree(alloc: Allocator, call: *mut ThumbCall) AllocError!void {
+    var img = thumbnail(alloc, call.data, call.max_side) catch |e| {
+        if e == ImageError.OutOfMemory {
+            return AllocError.OutOfMemory
+        }
+        @println(errorName(e))
+        @expect(false)
+        return
+    }
+    img.deinit(alloc)
+}
+
+// Every allocation point of `thumbnail(name, max_side)` fails in turn,
+// with nothing left allocated after it; returns how many there were.
+fn thumbOomPoints(a: Allocator, name: []u8, max_side: usize) !usize {
+    var call = ThumbCall { data: try readFixture(a, name), max_side: max_side }
+    defer a.free(call.data)
+    return testing.checkAllocationFailures(ThumbCall, a, thumbAndFree, &mut call)
+}
+
+test "thumbnail: every allocation that fails is OutOfMemory and nothing leaks" {
+    let a = @testAllocator()
+    // JPEG at 1/2 (decode, resize, convert to Rgb), progressive at 1/4,
+    // a gray JPEG at its own size (no resize, convert to Gray), PNG with
+    // alpha (no convert), opaque PNG, GIF.
+    let names = [6][]u8{"jpeg_444_q95.jpg", "jpeg_prog_big.jpg", "jpeg_gray_q90.jpg", "png_pil_rgba.png", "png_pil_rgb.png", "gif_pil_plain.gif"}
+    let sides = [6]usize{17, 20, 40, 16, 16, 9}
+    for i in 0..6 {
+        let points = try thumbOomPoints(a, names[i], sides[i])
+        @expect(points >= 3)
+    }
+}

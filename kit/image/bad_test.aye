@@ -67,12 +67,14 @@ struct BadRun {
 // coefficients 8, image 4, interleaved samples or the turned copy 4).
 fn decodeBound(data: []u8) usize {
     var bound = MAX_DECODED_BYTES + 4 * data.len + BOUND_SLACK
-    if headerSize(data) |wh| {
-        let padded = (wh[0] + 31) / 32 * 32 * ((wh[1] + 31) / 32 * 32)
+    if dimensions(data) |wh| {
+        let padded = (wh.width + 31) / 32 * 32 * ((wh.height + 31) / 32 * 32)
         let by_header = 20 * padded + 4 * data.len + BOUND_SLACK
         if by_header < bound {
             bound = by_header
         }
+    } else |e| {
+        // Refused from the header: the cap's bound.
     }
     return bound
 }
@@ -271,4 +273,61 @@ test "EXIF orientation: the turned copy stays within what jpegScale counts" {
     let gray6 = try withExifOf(a, rgb, gray)
     defer a.free(gray6)
     try expectPeakCounted(a, "jpeg_gray_q90.jpg with orientation 6", gray6)
+}
+
+// `dimensions` over the bad corpus: for each file the error its manifest
+// line names, or a size (the header is sound and `decode` fails later, on
+// the body, or decodes): never another error, never a panic. Where the
+// manifest says a size, it is that size. Each file's class is printed.
+test "bad inputs: dimensions gives the manifest's error or the size" {
+    let a = @testAllocator()
+    let manifest = try readFixture(a, "bad/manifest.txt")
+    defer a.free(manifest)
+    var lines = std.text.split(manifest, "\n")
+    var files: usize = 0
+    var same: usize = 0
+    var sized: usize = 0
+    var wrong: usize = 0
+    while lines.next() |line| {
+        if line.len == 0 || line[0] == '#' {
+            continue
+        }
+        var fields = std.text.split(line, " ")
+        let name = fields.next() orelse ""
+        let want = fields.next() orelse ""
+        var path = std.text.Builder.init(a)
+        defer path.deinit()
+        try path.append(BAD_DIR)
+        try path.append(name)
+        let data = try readFixture(a, path.bytes())
+        defer a.free(data)
+        files += 1
+        @print(name)
+        if dimensions(data) |size| {
+            var text = std.text.Builder.init(a)
+            defer text.deinit()
+            try text.appendUint(size.width as u64)
+            try text.append("x")
+            try text.appendUint(size.height as u64)
+            @print(": size ")
+            @print(text.bytes())
+            @print(", decode ")
+            @println(want)
+            let want_size = want.len > 0 && want[0] >= '0' && want[0] <= '9'
+            if want_size && !std.mem.eql(text.bytes(), want) {
+                wrong += 1
+            }
+            sized += 1
+        } else |e| {
+            @print(": ")
+            @println(badResultName(e))
+            if !std.mem.eql(badResultName(e), want) {
+                wrong += 1
+            }
+            same += 1
+        }
+    }
+    @expectEqual(0, wrong)
+    @expectEqual(36, files)
+    @expectEqual(36, same + sized)
 }

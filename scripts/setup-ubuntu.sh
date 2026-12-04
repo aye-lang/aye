@@ -111,6 +111,11 @@ if ! command -v cargo >/dev/null 2>&1; then
     for t in cargo rustc rustup; do
         $SUDO ln -sf "$CARGO_HOME/bin/$t" "/usr/local/bin/$t"
     done
+elif command -v rustup >/dev/null 2>&1; then
+    # Rust was there already (a cloud VM's own rustup): rust-src all the
+    # same, which the Rust agents of `scripts/eval.py --lang rust` need.
+    # It is the rustup of whoever runs this script.
+    rustup component add rust-src
 fi
 
 $SUDO apt-get clean

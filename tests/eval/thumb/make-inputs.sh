@@ -12,6 +12,8 @@
 #   gray.jpg      1600x1200 one component
 #   odd.jpg       1001x777 with restart markers (sides not multiples of 8)
 #   turned.jpg    1600x1200 stored, EXIF orientation 6: shown 1200x1600
+#   wide.jpg      1000x501 baseline 4:2:0: to 256 it is 256x128, but a
+#                 decode at 1/2 is 500x251, whose fit is 256x129
 #   shot.png      2560x1600 RGBA (alpha from a worley field)
 #   small.png     120x90 RGB (enlarged)
 #   gray.png      640x480 gray
@@ -87,6 +89,8 @@ vips jpegsave "$W/turned.v" "$W/turned.jpg" --Q 88 --keep none
     printf '\000\001\001\022\000\003\000\000\000\001\000\006\000\000\000\000\000\000'
     tail -c +3 "$W/turned.jpg"
 } >"$D/turned.jpg"
+picture "$W/wide.v" 1000 501 90 3
+vips jpegsave "$W/wide.v" "$D/wide.jpg" --Q 88 --subsample-mode on --keep none
 picture "$W/shot.v" 2560 1600 60 3
 vips worley "$W/w.v" 2560 1600 --cell-size 256 --seed 64
 vips linear "$W/w.v" "$W/alpha.v" 1.2 0 --uchar
@@ -146,7 +150,7 @@ reference() {
     echo "$1 $2 $fw $fh $bands" >>"$D/ref/sizes.txt"
 }
 
-for name in photo.jpg prog.jpg portrait.jpg gray.jpg odd.jpg turned.jpg shot.png small.png gray.png; do
+for name in photo.jpg prog.jpg portrait.jpg gray.jpg odd.jpg turned.jpg wide.jpg shot.png small.png gray.png; do
     reference "$name" 256
 done
 reference small.png 512

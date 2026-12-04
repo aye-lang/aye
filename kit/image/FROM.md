@@ -218,3 +218,32 @@ same order. Changed:
   jpegScale counts": `jpeg_exif_6.jpg`, and `jpeg_gray_q90.jpg` with that
   file's APP1 put in. Before: 912 bytes peak against 846 counted (RGB),
   then, with the frees only, 9,600 against 7,280 (gray).
+
+## Changes in P5.S11b (`dimensions` and `thumbnail`)
+
+P5.S11 measured that the API made the plain way the heavy one (two of
+three Aye agents called `decode`), and that `fit` of a `decodeScaled`
+image can be a pixel off (1000x501 to 256). Changed:
+
+- `header-size.aye`: the private `headerSize(data) ?[2]usize` becomes
+  the public `dimensions(data) ImageError!Size`, with the error `decode`
+  gives for the header instead of null.
+- `png-size.aye`: `pngSize` reads the IHDR with `pngReadHeader` (bit
+  depth and color type checked as `decodePng` checks them) and needs the
+  whole first chunk.
+- `gif-size.aye`: `gifSize` returns `checkSize`'s error.
+- `jpeg-size.aye`: `jpegSize` walks the markers as `decodeJpegScaled`
+  does, to EOI, skipping entropy-coded data (0xFF 0x00 and restart
+  markers), so an EXIF APP1 after the frame header turns the size as it
+  turns the image; it was read only before SOF. A second frame header,
+  or a scan before the frame, is Invalid; no scan is Invalid.
+- `jpeg-frame-size.aye`: `jpegFrameSize` makes `jpegFrame`'s checks in
+  its order (12-bit, 2 components, height 0 for DNL are Unsupported;
+  sampling factors, short body are Invalid); the orientation is applied
+  by `jpegSize`.
+- `checked-size.aye` (`checkedSize`) is removed: nothing calls it.
+- `thumbnail.aye` (new): `thumbnail` and `thumbnailLayout`.
+- `image.aye`: the first doc lines of `decode` and `decodeScaled`.
+- Tests: `header-size_test.aye` tests `dimensions`; `decode-cap_test.aye`
+  and `bad_test.aye` call it where they called `headerSize`;
+  `thumbnail_test.aye` (new).

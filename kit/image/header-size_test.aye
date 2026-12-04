@@ -1,6 +1,8 @@
 import std
 
-test "the size in an image's header is the size it decodes to" {
+// Every fixture of manifest.txt that `decode` decodes (PNG, JPEG with
+// each EXIF orientation, GIF): `dimensions` gives the size of the image.
+test "dimensions: the size `decode` gives, for every good fixture" {
     let a = @testAllocator()
     let manifest = try readFixture(a, "manifest.txt")
 
@@ -8,6 +10,8 @@ test "the size in an image's header is the size it decodes to" {
 
     var lines = std.text.split(manifest, "\n")
     var checked: usize = 0
+    var exif: usize = 0
+    var wrong: usize = 0
 
     while lines.next() |line| {
         var fields = std.text.split(line, " ")
@@ -27,11 +31,85 @@ test "the size in an image's header is the size it decodes to" {
 
         defer bmp.deinit(a)
 
-        let size = headerSize(data) orelse [2]usize{0, 0}
+        let size = dimensions(data) catch |e| {
+            @print(name)
+            @print(": dimensions gave ")
+            @println(errorName(e))
+            wrong += 1
+            continue
+        }
 
-        @expect(size[0] == bmp.width && size[1] == bmp.height)
+        if size.width != bmp.width || size.height != bmp.height {
+            @print(name)
+            @println(": dimensions is not the decoded size")
+            wrong += 1
+        }
+
+        if std.text.startsWith(name, "jpeg_exif_") {
+            exif += 1
+        }
+
         checked += 1
     }
 
+    @expectEqual(0, wrong)
+    @expectEqual(8, exif)
     @expect(checked > 110)
+}
+
+// What `dimensions` gives for `data`: its error's name, or "ok".
+fn dimensionsResult(data: []u8) []u8 {
+    let size = dimensions(data) catch |e| {
+        return errorName(e)
+    }
+
+    return "ok"
+}
+
+test "dimensions: an EXIF orientation after the frame header still turns the size" {
+    // jpeg_exif_6.jpg (11x6 stored, 6x11 shown) with its APP1 moved after
+    // the SOF0 segment: `decode` reads it there too.
+    let a = @testAllocator()
+    let data = try readFixture(a, "jpeg_exif_6.jpg")
+
+    defer a.free(data)
+
+    var app1: usize = 2
+    while data[app1 + 1] != 0xE1 {
+        app1 += 2 + ((data[app1 + 2] as usize << 8) | data[app1 + 3] as usize)
+    }
+    let app1_len = 2 + ((data[app1 + 2] as usize << 8) | data[app1 + 3] as usize)
+    var sof: usize = 2
+    while data[sof + 1] != 0xC0 {
+        sof += 2 + ((data[sof + 2] as usize << 8) | data[sof + 3] as usize)
+    }
+    let sof_end = sof + 2 + ((data[sof + 2] as usize << 8) | data[sof + 3] as usize)
+    var moved = std.text.Builder.init(a)
+
+    defer moved.deinit()
+
+    // SOI, the segments before APP1, those between it and SOF0's end,
+    // APP1, the rest.
+    try moved.append(data[..app1])
+    try moved.append(data[app1 + app1_len..sof_end])
+    try moved.append(data[app1..app1 + app1_len])
+    try moved.append(data[sof_end..])
+    @expect(app1 < sof)
+
+    let bmp = try decode(a, moved.bytes())
+
+    defer bmp.deinit(a)
+
+    let size = try dimensions(moved.bytes())
+
+    @expect(bmp.width == 6 && bmp.height == 11)
+    @expect(size.width == 6 && size.height == 11)
+}
+
+test "dimensions: unknown bytes are Unsupported, a cut header Invalid" {
+    @expect(std.text.eql(dimensionsResult(""), "unsupported"))
+    @expect(std.text.eql(dimensionsResult("hello"), "unsupported"))
+    @expect(std.text.eql(dimensionsResult("\x89PNG\r\n\x1A\n"), "invalid"))
+    @expect(std.text.eql(dimensionsResult("GIF89a"), "invalid"))
+    @expect(std.text.eql(dimensionsResult("\xFF\xD8\xFF\xE0\x00"), "invalid"))
 }

@@ -16,18 +16,6 @@ fn imageError(e: image.ImageError) []u8 {
     }
 }
 
-// True when every pixel of an Rgba image has alpha 255.
-fn opaque(img: *image.Image) bool {
-    var i: usize = 3
-    while i < img.pixels.len {
-        if img.pixels[i] != 255 {
-            return false
-        }
-        i += 4
-    }
-    return true
-}
-
 fn run(alloc: Allocator) !i32 {
     let args = try std.os.args(alloc)
     defer alloc.free(args)
@@ -52,34 +40,16 @@ fn run(alloc: Allocator) !i32 {
     }
     defer alloc.free(data)
 
-    var src = image.decodeScaled(alloc, data, max_side as usize) catch |e| {
-        return fail(imageError(e))
-    }
-    defer src.deinit(alloc)
-    // Drop an alpha channel that is all 255, so an opaque input does not
-    // gain an alpha band in a PNG (encodeJpeg would take it either way).
-    var flat = src
-    var converted = false
-    if opaque(&src) {
-        flat = image.convert(alloc, &src, image.Layout.Rgb) catch |e| {
-            return fail(imageError(e))
-        }
-        converted = true
-    } else if jpeg {
-        return fail("IN has transparency, which JPEG cannot hold")
-    }
-    defer if converted {
-        flat.deinit(alloc)
-    }
-
-    let size = image.fit(image.Size { width: src.width, height: src.height }, max_side as usize)
-    var small = image.resize(alloc, &flat, size) catch |e| {
+    // The thumbnail at the exact size, in Gray, Rgb or Rgba as the input
+    // needs: an opaque input has no alpha band.
+    var small = image.thumbnail(alloc, data, max_side as usize) catch |e| {
         return fail(imageError(e))
     }
     defer small.deinit(alloc)
 
     var bytes: []mut u8 = []mut u8{}
     if jpeg {
+        // Unsupported here: IN has transparency, which JPEG cannot hold.
         bytes = image.encodeJpeg(alloc, &small, 85) catch |e| {
             return fail(imageError(e))
         }
