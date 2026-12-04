@@ -1,0 +1,117 @@
+@link("sqlite3")
+
+import std.heap.Arena
+import std.http
+import std.http.Header
+import std.http.Request
+import std.http.Response
+import std.json
+import std.mem.Allocator
+import std.sync.Mutex
+import std.text
+import std.text.Builder
+
+let c = @cimport("sqlite3.h")
+
+let JSON_HEADERS = [_]Header{Header { name: "Content-Type", value: "application/json" }}
+let METHOD_HEADERS = [_]Header{
+    Header { name: "Content-Type", value: "application/json" },
+    Header { name: "Allow", value: "GET, PUT" },
+}
+
+error StoreError { Database }
+
+struct Store {
+    db: *mut c.sqlite3
+    lock: Mutex
+
+    fn open(path: [*]u8) StoreError!Store {
+        var db: ?*mut c.sqlite3 = null
+        let code = c.sqlite3_open(path, &mut db)
+        let connection = db orelse return StoreError.Database
+        errdefer c.sqlite3_close(connection)
+        if code != c.SQLITE_OK {
+            return StoreError.Database
+        }
+        let schema = "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value INTEGER NOT NULL); INSERT OR IGNORE INTO settings(id,value) VALUES(1,0)"
+        if c.sqlite3_exec(connection, schema.ptr, null, null, null) != c.SQLITE_OK {
+            return StoreError.Database
+        }
+        return Store { db: connection, lock: Mutex.init() }
+    }
+
+    fn close(self: *mut Self) {
+        self.lock.deinit()
+        c.sqlite3_close(self.db)
+    }
+
+    fn value(self: *mut Self, update: ?i64) StoreError!i64 {
+        self.lock.lock()
+        defer self.lock.unlock()
+        let sql = if update != null { "INSERT INTO settings(id,value) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value" } else { "SELECT value FROM settings WHERE id=1" }
+        var statement: ?*mut c.sqlite3_stmt = null
+        if c.sqlite3_prepare_v2(self.db, sql.ptr, -1, &mut statement, null) != c.SQLITE_OK {
+            return StoreError.Database
+        }
+        let query = statement orelse return StoreError.Database
+        defer c.sqlite3_finalize(query)
+        if update |number| {
+            if c.sqlite3_bind_int64(query, 1, number) != c.SQLITE_OK || c.sqlite3_step(query) != c.SQLITE_DONE {
+                return StoreError.Database
+            }
+            return number
+        }
+        if c.sqlite3_step(query) != c.SQLITE_ROW {
+            return StoreError.Database
+        }
+        return c.sqlite3_column_int64(query, 0)
+    }
+}
+
+fn route(store: *mut Store, req: *Request, res: *mut Response, alloc: Allocator) !void {
+    res.headers = JSON_HEADERS[..]
+    if !text.eql(http.pathOf(req.target), "/value") {
+        res.status = 404
+        res.body = "{\"error\":\"not found\"}"
+        return
+    }
+    var update: ?i64 = null
+    if text.eql(req.method, "PUT") {
+        var arena = Arena.init(alloc)
+        defer arena.deinit()
+        var input = json.parse(&mut arena, req.body) catch |e| {
+            if e == json.ParseError.OutOfMemory {
+                return e
+            }
+            res.status = 400
+            res.body = "{\"error\":\"expected an integer value\"}"
+            return
+        }
+        if input.get("value") |entry| {
+            update = entry.asInt()
+        }
+        if update == null {
+            res.status = 400
+            res.body = "{\"error\":\"expected an integer value\"}"
+            return
+        }
+    } else if !text.eql(req.method, "GET") {
+        res.headers = METHOD_HEADERS[..]
+        res.status = 405
+        res.body = "{\"error\":\"method not allowed\"}"
+        return
+    }
+    let stored = try store.value(update)
+    var output = Builder.init(alloc)
+    try output.append("{\"value\":")
+    try output.appendInt(stored)
+    try output.append("}")
+    res.body = output.bytes()
+}
+
+fn handle(store: *mut Store, req: *Request, res: *mut Response, alloc: Allocator) {
+    route(store, req, res, alloc) catch |e| {
+        res.status = 500
+        res.body = "{\"error\":\"internal\"}"
+    }
+}

@@ -1,0 +1,47 @@
+import std.heap.Arena
+import std.heap.General
+import std.http
+import std.http.Header
+import std.http.Response
+import std.mem.Allocator
+import std.text
+import std.text.Builder
+import std.time
+
+error BenchmarkError { WrongAnswer }
+
+fn request(store: *mut Store, alloc: Allocator, wire: []u8) !void {
+    var arena = Arena.init(alloc)
+    defer arena.deinit()
+    let scratch = arena.allocator()
+    var parsed = try http.parse(scratch, wire, http.defaultLimits())
+    defer parsed.request.deinit()
+    var res = Response { status: 200, headers: []Header{}, body: "" }
+    handle(store, &parsed.request, &mut res, scratch)
+    if res.status != 200 || !text.eql(res.body, "{\"value\":42}") {
+        return BenchmarkError.WrongAnswer
+    }
+    var bytes = Builder.init(scratch)
+    try http.writeResponse(&mut bytes, res)
+    if !text.endsWith(bytes.bytes(), res.body) {
+        return BenchmarkError.WrongAnswer
+    }
+}
+
+pub fn main() !void {
+    var heap = General.init()
+    defer heap.deinit()
+    let alloc = heap.allocator()
+    {
+        var writer = try Store.open("bench.sqlite".ptr)
+        defer writer.close()
+        try request(&mut writer, alloc, "PUT /value HTTP/1.1\r\nHost: localhost\r\nContent-Length: 12\r\n\r\n{\"value\":42}")
+    }
+    var reader = try Store.open("bench.sqlite".ptr)
+    defer reader.close()
+    let start = time.monotonicMs()
+    for _ in 0..10000 {
+        try request(&mut reader, alloc, "GET /value HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    }
+    @println(time.monotonicMs() - start)
+}

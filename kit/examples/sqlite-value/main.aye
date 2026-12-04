@@ -1,0 +1,33 @@
+import std
+import std.heap.General
+import std.http
+import std.text
+import std.text.Builder
+
+error UsageError { Arguments }
+
+pub fn main() !void {
+    var heap = General.init()
+    defer heap.deinit()
+    let alloc = heap.allocator()
+    let args = try std.os.args(alloc)
+    defer alloc.free(args)
+    if args.len != 3 {
+        std.log.err("usage: sqlite-value <database> <port>")
+        return UsageError.Arguments
+    }
+    let port = try text.parseInt(args[2])
+    if port < 0 || port > 65535 {
+        return UsageError.Arguments
+    }
+    var store = try Store.open(args[1].ptr)
+    defer store.close()
+    var server = try http.listen(Store, "127.0.0.1", port as u16, &mut store, handle)
+    std.os.onStop()
+    var line = Builder.init(alloc)
+    defer line.deinit()
+    try line.appendUint(server.port() as u64)
+    try line.append("\n")
+    try std.fs.stdout().write(line.bytes())
+    try server.run(alloc)
+}
