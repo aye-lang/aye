@@ -53,6 +53,8 @@ may still change between minor versions.
 
 ### Compiler
 
+- The compiler skips `*_test.aye` files in dependencies. Running
+  `aye test` on the dependency itself still checks and runs those files.
 - A panic, a leak report, an error trace or a failed `@expect` in the
   2049th or a later file of a program names its file again. The file's
   index shared an `int` with the line and overflowed it, so the report

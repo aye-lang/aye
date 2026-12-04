@@ -834,6 +834,9 @@ impl Loader<'_> {
                     let mut paths: Vec<_> = entries
                         .filter_map(|e| e.ok().map(|e| e.path()))
                         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "aye"))
+                        .filter(|p| {
+                            !dep || !p.as_os_str().as_encoded_bytes().ends_with(b"_test.aye")
+                        })
                         .collect();
                     paths.sort();
                     let mut files = Vec::new();
