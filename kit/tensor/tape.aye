@@ -39,6 +39,11 @@ pub struct Tape {
         return recordParam(self, p)
     }
 
+    /// Gradients of the 1x1 `loss` with respect to every `param` of the step, added into their `grad`. Shape if `loss` is not 1x1.
+    pub fn backward(self: *mut Self, loss: Var) TensorError!void {
+        return backwardLoss(self, loss)
+    }
+
     // The allocator of the step's tensors: memory valid until `reset`,
     // whose `free` does nothing.
     fn stepAllocator(self: *mut Self) Allocator {

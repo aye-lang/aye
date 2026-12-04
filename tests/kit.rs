@@ -296,6 +296,8 @@ const TENSOR_API: &[&str] = &[
     // P6.S4: `Var` and the forward operations.
     "pub fn input(self: *mut Self, data: []f32, rows: usize, cols: usize) TensorError!Var",
     "pub fn param(self: *mut Self, p: *mut Param) TensorError!Var",
+    // P6.S5: `backward`.
+    "pub fn backward(self: *mut Self, loss: Var) TensorError!void",
     "pub struct Var {",
     "pub fn matmul(self: Self, other: Var) TensorError!Var",
     "pub fn addRow(self: Self, row: Var) TensorError!Var",

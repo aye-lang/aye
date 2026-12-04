@@ -16,3 +16,36 @@ fn matmulKernel(a: []f32, b: []f32, out: []mut f32, m: usize, k: usize, n: usize
         }
     }
 }
+
+// `out` (k x n) += `a` transposed times `g`, for `a` m x k and `g` m x n:
+// the gradient of a matmul's right operand, the inner loop over
+// contiguous columns of `g` and `out`.
+fn matmulAddTN(a: []f32, g: []f32, out: []mut f32, m: usize, k: usize, n: usize) {
+    for p in 0..m {
+        let grow = g[p * n..(p + 1) * n]
+        for i in 0..k {
+            let api = a[p * k + i]
+            let o = out[i * n..(i + 1) * n]
+            for j in 0..n {
+                o[j] += api * grow[j]
+            }
+        }
+    }
+}
+
+// `out` (m x k) += `g` times `b` transposed, for `g` m x n and `b` k x n:
+// the gradient of a matmul's left operand, each element a dot product of
+// two contiguous rows.
+fn matmulAddNT(g: []f32, b: []f32, out: []mut f32, m: usize, n: usize, k: usize) {
+    for i in 0..m {
+        let grow = g[i * n..(i + 1) * n]
+        for j in 0..k {
+            let brow = b[j * n..(j + 1) * n]
+            var s: f32 = 0.0
+            for p in 0..n {
+                s += grow[p] * brow[p]
+            }
+            out[i * k + j] += s
+        }
+    }
+}

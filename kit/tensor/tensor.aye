@@ -6,8 +6,8 @@
 // gives the same numbers on every machine). A step's matrices are `Var`s
 // recorded on a `Tape`, which owns their memory until its `reset`.
 //
-// A training step, one operation per line (`backward` and `Adam` come in
-// later steps of the package):
+// A training step, one operation per line (`Adam` comes in a later step of
+// the package):
 //
 //     let xb = try t.input(x, batch, inputs)
 //     let w1 = try t.param(&mut m.w1)
