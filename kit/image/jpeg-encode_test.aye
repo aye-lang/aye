@@ -1,0 +1,176 @@
+// Tests of `encodeJpeg` (decision 11 of docs/decisions.md, "The image
+// package (P5)"): round trips through `decode` at quality 90 within a
+// mean absolute difference of 3, the `Invalid` and `Unsupported` cases,
+// and the one allocation of the Aye side failing. The tests that need
+// libturbojpeg print "skipped: no libturbojpeg" where `@hasLink` is
+// false (`aye test --no-link libturbojpeg`, run by tests/kit.rs), and
+// one test checks `Unsupported` there.
+import std
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+
+// The mean absolute difference of two byte slices of the same length.
+fn meanAbsDiff(x: []u8, y: []u8) f64 {
+    var sum: u64 = 0
+    for i in 0..x.len {
+        if x[i] > y[i] {
+            sum += (x[i] - y[i]) as u64
+        } else {
+            sum += (y[i] - x[i]) as u64
+        }
+    }
+    return sum as f64 / x.len as f64
+}
+
+// `encodeJpeg(src, 90)` read back by `decode`: a JPEG file (FF D8 FF,
+// `sniff` says Jpeg) of `src`'s size whose pixels are within a mean
+// absolute difference of 3 of `src`'s (both as Rgba).
+fn jpegRoundTrips(a: Allocator, src: *Image) !bool {
+    let file = try encodeJpeg(a, src, 90)
+    defer a.free(file)
+    if file.len < 3 || file[0] != 0xFF || file[1] != 0xD8 || file[2] != 0xFF {
+        @println("no JPEG marker")
+        return false
+    }
+    if sniff(file) != Format.Jpeg {
+        @println("sniff does not say Jpeg")
+        return false
+    }
+    var back = try decode(a, file)
+    defer back.deinit(a)
+    if back.width != src.width || back.height != src.height {
+        @println("decoded size differs")
+        return false
+    }
+    var want = try convert(a, src, Layout.Rgba)
+    defer want.deinit(a)
+    let mad = meanAbsDiff(want.pixels, back.pixels)
+    if mad > 3.0 {
+        @println(mad)
+        return false
+    }
+    return true
+}
+
+// The photo fixture in `layout`, alpha 255 for Rgba.
+fn jpegPhoto(a: Allocator, layout: Layout) !Image {
+    let data = try readFixture(a, "encode/photo_300x200.png")
+    defer a.free(data)
+    var photo = try decode(a, data)
+    defer photo.deinit(a)
+    return convert(a, &photo, layout)
+}
+
+test "encodeJpeg: the photo round trips at quality 90 in Gray, Rgb and opaque Rgba" {
+    if !@hasLink("libturbojpeg") {
+        @println("skipped: no libturbojpeg")
+        return
+    }
+    let a = @testAllocator()
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for layout in layouts {
+        var src = try jpegPhoto(a, layout)
+        defer src.deinit(a)
+        @expect(try jpegRoundTrips(a, &src))
+    }
+}
+
+// The top-left `width` x `height` of `src` (same layout), a new image.
+fn jpegCrop(a: Allocator, src: *Image, width: usize, height: usize) !Image {
+    let n = channels(src.layout)
+    let pixels = try a.alloc(0 as u8, width * height * n)
+    for y in 0..height {
+        let from = y * src.width * n
+        std.mem.copy(pixels[y * width * n..(y + 1) * width * n], src.pixels[from..from + width * n])
+    }
+    return Image { width: width, height: height, layout: src.layout, pixels: pixels }
+}
+
+// Sides that are not a multiple of the 16x16 MCU: crops of the photo
+// (a photo shrunk to 17x13 is noise to 4:2:0 and misses the tolerance:
+// 4.17).
+test "encodeJpeg: odd sizes round trip (1x1, 1x37, 37x1, 17x13)" {
+    if !@hasLink("libturbojpeg") {
+        @println("skipped: no libturbojpeg")
+        return
+    }
+    let a = @testAllocator()
+    var photo = try jpegPhoto(a, Layout.Rgb)
+    defer photo.deinit(a)
+    let sizes = [4]Size{Size { width: 1, height: 1 }, Size { width: 1, height: 37 }, Size { width: 37, height: 1 }, Size { width: 17, height: 13 }}
+    for size in sizes {
+        var src = try jpegCrop(a, &photo, size.width, size.height)
+        defer src.deinit(a)
+        @expect(try jpegRoundTrips(a, &src))
+    }
+}
+
+// The error of `encodeJpeg(src, quality)`, or null if it succeeded.
+fn jpegError(a: Allocator, src: *Image, quality: u8) ?ImageError {
+    let file = encodeJpeg(a, src, quality) catch |e| {
+        return e
+    }
+    a.free(file)
+    return null
+}
+
+test "encodeJpeg: Rgba with one alpha below 255 is Unsupported" {
+    let a = @testAllocator()
+    var src = try noiseImage(a, 5, 4, Layout.Rgba, 2)
+    defer src.deinit(a)
+    for i in 0..20 {
+        src.pixels[i * 4 + 3] = 255
+    }
+    src.pixels[13 * 4 + 3] = 254
+    @expect(jpegError(a, &src, 90) == ImageError.Unsupported)
+}
+
+test "encodeJpeg: quality 0 and 101, or pixels that do not match, are Invalid" {
+    let a = @testAllocator()
+    var src = try noiseImage(a, 5, 4, Layout.Rgb, 2)
+    defer src.deinit(a)
+    @expect(jpegError(a, &src, 0) == ImageError.Invalid)
+    @expect(jpegError(a, &src, 101) == ImageError.Invalid)
+    var short = Image { width: 5, height: 4, layout: Layout.Rgb, pixels: src.pixels[0..59] }
+    @expect(jpegError(a, &short, 90) == ImageError.Invalid)
+}
+
+test "encodeJpeg: without libturbojpeg it is Unsupported" {
+    if @hasLink("libturbojpeg") {
+        return
+    }
+    let a = @testAllocator()
+    var src = try noiseImage(a, 5, 4, Layout.Rgb, 2)
+    defer src.deinit(a)
+    @expect(jpegError(a, &src, 90) == ImageError.Unsupported)
+    @println("Unsupported without libturbojpeg")
+}
+
+// `encodeJpeg` at quality 85 as `checkAllocationFailures` calls it: the
+// file is freed, and any error but OutOfMemory fails the test.
+fn jpegEncodeAndFree(alloc: Allocator, src: *mut Image) AllocError!void {
+    let file = encodeJpeg(alloc, src, 85) catch |e| {
+        if e == ImageError.OutOfMemory {
+            return AllocError.OutOfMemory
+        }
+        @expect(false)
+        return
+    }
+    alloc.free(file)
+}
+
+test "encodeJpeg: every allocation of the Aye side that fails is OutOfMemory and nothing leaks" {
+    if !@hasLink("libturbojpeg") {
+        @println("skipped: no libturbojpeg")
+        return
+    }
+    let a = @testAllocator()
+    let layouts = [3]Layout{Layout.Gray, Layout.Rgb, Layout.Rgba}
+    for layout in layouts {
+        var src = try jpegPhoto(a, layout)
+        defer src.deinit(a)
+        let tried = try testing.checkAllocationFailures(Image, a, jpegEncodeAndFree, &mut src)
+        @expectEqual(2, tried)
+    }
+}

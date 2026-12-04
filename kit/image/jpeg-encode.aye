@@ -1,0 +1,80 @@
+// The JPEG encoder: libjpeg-turbo's TurboJPEG API (decision 2 of
+// docs/decisions.md, "The image package (P5)"), not copied Aye code.
+// TurboJPEG returns -1 on an error where libjpeg's `jpeglib.h` would
+// call `error_exit`, which Aye cannot `longjmp` out of. The output is
+// allocated from the caller's allocator (`tjBufSize`, then
+// `TJFLAG_NOREALLOC`) and cut to the JPEG's length; the handle is made
+// after that first allocation and destroyed by a `defer`. Where
+// libturbojpeg is not installed (`@hasLink` false) only the checks and
+// `Unsupported` are built.
+import std.mem.Allocator
+
+@linkOptional("libturbojpeg")
+
+let tj = @cimport("turbojpeg.h")
+
+/// A JPEG file of `img` at `quality` 1 to 100 (4:2:0); the bytes are the caller's (`alloc.free`). Unsupported if alpha is not all 255 or libturbojpeg is not installed.
+/// Invalid if `quality` is 0 or above 100 or `pixels.len` does not match
+/// the size. Gray is written as a one-channel JPEG; Rgb and Rgba (alpha
+/// dropped) as YCbCr 4:2:0. TurboJPEG's own working memory comes from
+/// `malloc`, not from `alloc`: only the returned bytes are the caller's.
+pub fn encodeJpeg(alloc: Allocator, img: *Image, quality: u8) ImageError![]mut u8 {
+    try checkPixelsMatch(img)
+    if quality == 0 || quality > 100 {
+        return ImageError.Invalid
+    }
+    if img.layout == Layout.Rgba {
+        var i: usize = 3
+        while i < img.pixels.len {
+            if img.pixels[i] != 255 {
+                return ImageError.Unsupported
+            }
+            i += 4
+        }
+    }
+    if @hasLink("libturbojpeg") {
+        return jpegCompress(alloc, img, quality)
+    } else {
+        return ImageError.Unsupported
+    }
+}
+
+// `encodeJpeg` after its checks, through TurboJPEG. A failure of
+// `tjInitCompress` or `tjCompress2` is OutOfMemory: the inputs are
+// checked, so what is left is TurboJPEG's own `malloc` (its message is
+// dropped: errors are values).
+fn jpegCompress(alloc: Allocator, img: *Image, quality: u8) ImageError![]mut u8 {
+    let width = img.width as c_int
+    let height = img.height as c_int
+    var format = tj.TJPF_RGB
+    // `TJSAMP_*` are cimported as `c_uint` (the enum's type) while
+    // `tjBufSize` and `tjCompress2` take a `c_int`.
+    var samp = tj.TJSAMP_420 as c_int
+    match img.layout {
+        .Gray => {
+            format = tj.TJPF_GRAY
+            samp = tj.TJSAMP_GRAY as c_int
+        }
+        .Rgb => {}
+        .Rgba => {
+            format = tj.TJPF_RGBX
+        }
+    }
+    let cap = tj.tjBufSize(width, height, samp)
+    var buf = try alloc.alloc(0 as u8, cap as usize)
+    errdefer alloc.free(buf)
+    let handle = tj.tjInitCompress()
+    if handle == null {
+        return ImageError.OutOfMemory
+    }
+    defer _ = tj.tjDestroy(handle)
+    var out: ?[*]u8 = buf.ptr
+    var size: c_ulong = cap
+    let pitch = (img.width * channels(img.layout)) as c_int
+    let rc = tj.tjCompress2(handle, img.pixels.ptr, width, pitch, height, format, &mut out, &mut size, samp, quality as c_int, tj.TJFLAG_NOREALLOC)
+    if rc != 0 {
+        return ImageError.OutOfMemory
+    }
+    buf = try alloc.resize(buf, size as usize, 0)
+    return buf
+}

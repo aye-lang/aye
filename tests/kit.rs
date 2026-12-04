@@ -8,6 +8,14 @@
 //!   `image = { path = "<repository>/kit/image" }` decodes one PNG fixture
 //!   and prints its width and height, and `aye doc --signatures image` from
 //!   the app's directory names `decode`.
+//! - `image_without_turbojpeg`: `aye test --no-link libturbojpeg kit/image`
+//!   builds the package as where libturbojpeg is not installed: every test
+//!   passes, the TurboJPEG tests print that they are skipped, and the
+//!   `Unsupported` test of `encodeJpeg` runs.
+//! - `image_turbojpeg_no_leak` (Linux): the `encodeJpeg` tests built with
+//!   AddressSanitizer, whose LeakSanitizer sees TurboJPEG's own `malloc`s
+//!   (the test allocator does not): a handle left undestroyed on any path
+//!   fails it.
 //! - `image_doc_signatures`: in such an app, `aye doc --signatures image`
 //!   prints the API of decision 5 (`docs/decisions.md`, "The image package
 //!   (P5)") and nothing else public, each declaration under a `///` line.
@@ -31,6 +39,53 @@ fn image_units() {
     assert!(
         out.status.success() && stdout.contains("; 0 failed;"),
         "aye test failed:\n{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn image_without_turbojpeg() {
+    let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+        .current_dir(root())
+        .args(["test", "--no-link", "libturbojpeg", "--json"])
+        .arg(root().join("kit").join("image"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let all = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success() && stdout.contains("\"failed\":0}"),
+        "aye test --no-link libturbojpeg failed:\n{all}"
+    );
+    assert!(
+        stdout.contains("\"stdout\":\"Unsupported without libturbojpeg\\n\""),
+        "the Unsupported test of encodeJpeg did not run:\n{all}"
+    );
+    assert!(
+        stdout.matches("skipped: no libturbojpeg").count() >= 3,
+        "the TurboJPEG tests were not skipped:\n{all}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn image_turbojpeg_no_leak() {
+    let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+        .current_dir(root())
+        .args([
+            "test",
+            "--filter",
+            "encodeJpeg",
+            "--cflags",
+            "-fsanitize=address",
+        ])
+        .arg(root().join("kit").join("image"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("; 0 failed;") && !stdout.contains("LeakSanitizer"),
+        "aye test with AddressSanitizer failed:\n{stdout}{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
@@ -110,7 +165,7 @@ fn image_path_dependency() {
 }
 
 /// The public names of the image package (decision 5's draft, as far as
-/// P5.S4 builds it): the start of each declaration as `aye doc
+/// P5.S6 builds it): the start of each declaration as `aye doc
 /// --signatures` prints it.
 const IMAGE_API: &[&str] = &[
     "pub enum Layout {",
@@ -127,6 +182,7 @@ const IMAGE_API: &[&str] = &[
     "pub fn resize(alloc: Allocator, src: *Image, size: Size) ImageError!Image",
     "pub fn convert(alloc: Allocator, src: *Image, layout: Layout) ImageError!Image",
     "pub fn encodePng(alloc: Allocator, img: *Image) ImageError![]mut u8",
+    "pub fn encodeJpeg(alloc: Allocator, img: *Image, quality: u8) ImageError![]mut u8",
 ];
 
 #[test]
