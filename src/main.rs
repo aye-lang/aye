@@ -19,6 +19,7 @@ const USAGE: &str = "usage (<path> is a .aye file, or a directory: a module of a
   (--target: aarch64-macos, x86_64-macos, aarch64-linux, x86_64-linux, wasm32-wasip1, wasm32-freestanding; default: this machine)
   aye fmt [--check] <path>      (<path>: a .aye file, or a directory searched recursively)
   aye doc --signatures [--full] <path>...   (<path> may also be `std`, `std.<module>`, or a dependency of ./aye.toml: `<key>`, `<key>.<module>`, a chain `<key>.<key>`; --full: whole doc comments, not their first lines)
+  aye doc --full <path>...       (short for doc --signatures --full)
   aye doc --html <path> [-o <dir>]   (HTML pages of the same documentation into <dir>, default `doc`)
   aye cimport <header> [-Idir] [-DNAME[=value]] [--link <lib>]   (print the Aye declarations `@cimport` makes of a C header)
   aye lsp                       (a language server on stdin and stdout: diagnostics and formatting)
@@ -607,8 +608,12 @@ fn aye_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 /// <path> [-o <dir>]`: the same as HTML pages in `dir` (see `doc::html`).
 fn doc_cmd(args: Vec<String>) -> ExitCode {
     let paths: Vec<&String> = args.iter().skip(1).filter(|a| *a != "--full").collect();
-    if args.first().is_some_and(|a| a == "--signatures") && !paths.is_empty() {
-        let full = paths.len() < args.len() - 1;
+    let signatures = matches!(
+        args.first().map(String::as_str),
+        Some("--signatures" | "--full")
+    );
+    if signatures && !paths.is_empty() {
+        let full = args.iter().any(|a| a == "--full");
         let mut text = String::new();
         let mut deps = doc::Deps::here();
         let mut failed = false;
@@ -654,12 +659,12 @@ fn doc_cmd(args: Vec<String>) -> ExitCode {
             eprintln!("aye: `doc --html` needs one path and optionally `-o <dir>`\n{USAGE}");
             return ExitCode::from(2);
         }
-        [flag, ..] if flag != "--signatures" => {
+        [flag, ..] if !signatures => {
             eprintln!("aye: unexpected argument `{flag}`\n{USAGE}");
             return ExitCode::from(2);
         }
         _ => {
-            eprintln!("aye: `doc` needs `--signatures` or `--html` and a path\n{USAGE}");
+            eprintln!("aye: `doc` needs `--signatures`, `--full` or `--html` and a path\n{USAGE}");
             return ExitCode::from(2);
         }
     };
