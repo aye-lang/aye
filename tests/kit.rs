@@ -22,6 +22,14 @@
 //! - `image_doc_signatures`: in such an app, `aye doc --signatures image`
 //!   prints the API of decision 5 (`docs/decisions.md`, "The image package
 //!   (P5)") and nothing else public, each declaration under a `///` line.
+//! - `tensor_units`: `aye test kit/tensor` from the repository root runs
+//!   the `test` blocks of the tensor package (decision 4 of
+//!   `docs/decisions.md`, "The tensor package (P6)"); it must pass with
+//!   `; 0 failed;`.
+//! - `tensor_doc_signatures`: in an app with
+//!   `tensor = { path = "<repository>/kit/tensor" }`, `aye doc --signatures
+//!   tensor` prints `TensorError`, `Rng` and `Param`, each under a `///`
+//!   line.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -245,6 +253,79 @@ fn image_doc_signatures() {
         }
         assert!(
             IMAGE_API.iter().any(|name| line.starts_with(name)),
+            "`{line}` is public but not in the API:\n{out}"
+        );
+        assert!(
+            i > 0 && lines[i - 1].starts_with("///"),
+            "`{line}` has no doc comment:\n{out}"
+        );
+    }
+}
+
+#[test]
+fn tensor_units() {
+    let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+        .current_dir(root())
+        .arg("test")
+        .arg(root().join("kit").join("tensor"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("; 0 failed;"),
+        "aye test failed:\n{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The declarations of the tensor package so far (decision 4's draft, as
+/// far as P6.S2 builds it), as `aye doc --signatures` prints them.
+const TENSOR_API: &[&str] = &[
+    "pub error TensorError { OutOfMemory, Shape, Invalid }",
+    "pub struct Rng {",
+    "pub fn init(seed: u64) Rng",
+    "pub fn uniform(self: *mut Self, lo: f32, hi: f32) f32",
+    "pub fn shuffle(self: *mut Self, items: []mut u32)",
+    "pub struct Param {",
+    "pub fn init(alloc: Allocator, rows: usize, cols: usize, rng: *mut Rng) TensorError!Param",
+    "pub fn deinit(self: *mut Self, alloc: Allocator)",
+];
+
+#[test]
+fn tensor_doc_signatures() {
+    let app = TempApp::new("tensor-doc");
+    std::fs::write(
+        app.dir.join("aye.toml"),
+        format!(
+            "name = \"train\"\n\n[deps]\ntensor = {{ path = \"{}\" }}\n",
+            root().join("kit/tensor").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        app.dir.join("main.aye"),
+        "import tensor\n\npub fn main() {\n    var rng = tensor.Rng.init(1)\n    @println(rng.uniform(0.0, 1.0))\n}\n",
+    )
+    .unwrap();
+    let (out, err, ok) = app.aye(&["run", "."]);
+    assert!(ok, "aye run failed:\n{out}{err}");
+    // `@println` of an f32 prints six significant digits.
+    assert_eq!(out, "0.328936\n", "stderr:\n{err}");
+    let (out, err, ok) = app.aye(&["doc", "--signatures", "tensor"]);
+    assert!(ok, "aye doc failed:\n{out}{err}");
+    let lines: Vec<&str> = out.lines().map(str::trim_start).collect();
+    for name in TENSOR_API {
+        assert!(
+            lines.iter().any(|l| l.starts_with(name)),
+            "no `{name}` in:\n{out}"
+        );
+    }
+    for (i, line) in lines.iter().enumerate() {
+        if !line.starts_with("pub ") {
+            continue;
+        }
+        assert!(
+            TENSOR_API.iter().any(|name| line.starts_with(name)),
             "`{line}` is public but not in the API:\n{out}"
         );
         assert!(
