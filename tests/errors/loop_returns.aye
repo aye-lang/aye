@@ -1,0 +1,20 @@
+fn conditional(on: bool) i32 {
+    while on {}
+}
+
+fn optional(value: ?i32) i32 {
+    while true {
+        let number = value orelse break
+        return number
+    }
+}
+
+fn once(on: bool) i32 {
+    while true {
+        if on {
+            break
+        }
+    }
+}
+
+pub fn main() {}

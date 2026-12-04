@@ -585,6 +585,7 @@ pub enum TStmtKind {
     /// With `capture`, `cond` is a `?T`: the loop runs while it has a value.
     While {
         cond: TExpr,
+        has_break: bool,
         capture: Option<VarId>,
         body: Vec<TStmt>,
     },
@@ -1086,7 +1087,7 @@ struct Checker<'a> {
     vars: Vec<VarInfo>,
     scopes: Vec<HashMap<String, (VarId, Span)>>,
     ret: Type,
-    loop_depth: u32,
+    loop_has_break: Option<bool>,
     in_defer: bool,
     /// The struct whose method is checked (what `Self` means).
     self_ty: Option<String>,
@@ -1202,7 +1203,7 @@ fn run(
         vars: Vec::new(),
         scopes: Vec::new(),
         ret: Type::Void,
-        loop_depth: 0,
+        loop_has_break: None,
         in_defer: false,
         self_ty: None,
         in_test: false,
@@ -1545,6 +1546,14 @@ fn block_returns(stmts: &[TStmt], or_jumps: bool, noreturn: &HashSet<String>) ->
     let leaves = |x: &TExpr| leaves(x, noreturn);
     stmts.iter().any(|s| match &s.kind {
         TStmtKind::Return(_) => true,
+        TStmtKind::While {
+            cond,
+            capture: None,
+            has_break: false,
+            ..
+        } => {
+            matches!(cond.kind, TExprKind::Bool(true))
+        }
         TStmtKind::Expr(x) if leaves(x) => true,
         TStmtKind::Break | TStmtKind::Continue => or_jumps,
         TStmtKind::Block(b) => block_returns(b, or_jumps, noreturn),
@@ -2335,7 +2344,7 @@ impl<'a> Checker<'a> {
             std::mem::take(&mut self.vars),
             std::mem::replace(&mut self.scopes, vec![HashMap::new()]),
             std::mem::replace(&mut self.ret, Type::Void),
-            std::mem::take(&mut self.loop_depth),
+            std::mem::take(&mut self.loop_has_break),
             std::mem::take(&mut self.in_defer),
             self.self_ty.take(),
             std::mem::take(&mut self.in_test),
@@ -2353,7 +2362,7 @@ impl<'a> Checker<'a> {
             self.vars,
             self.scopes,
             self.ret,
-            self.loop_depth,
+            self.loop_has_break,
             self.in_defer,
             self.self_ty,
             self.in_test,
@@ -2701,7 +2710,7 @@ impl<'a> Checker<'a> {
             std::mem::take(&mut self.vars),
             std::mem::replace(&mut self.scopes, vec![HashMap::new()]),
             std::mem::replace(&mut self.ret, Type::Void),
-            std::mem::take(&mut self.loop_depth),
+            std::mem::take(&mut self.loop_has_break),
             std::mem::take(&mut self.in_defer),
             self.self_ty.replace(s.to_string()),
             std::mem::take(&mut self.in_test),
@@ -2719,7 +2728,7 @@ impl<'a> Checker<'a> {
             self.vars,
             self.scopes,
             self.ret,
-            self.loop_depth,
+            self.loop_has_break,
             self.in_defer,
             self.self_ty,
             self.in_test,
@@ -4136,7 +4145,7 @@ impl<'a> Checker<'a> {
             std::mem::take(&mut self.vars),
             std::mem::take(&mut self.scopes),
             self.ret.clone(),
-            self.loop_depth,
+            self.loop_has_break,
             self.in_defer,
             self.failures,
             self.self_ty.take(),
@@ -4157,7 +4166,7 @@ impl<'a> Checker<'a> {
             self.vars,
             self.scopes,
             self.ret,
-            self.loop_depth,
+            self.loop_has_break,
             self.in_defer,
             self.failures,
             self.self_ty,
@@ -4197,7 +4206,7 @@ impl<'a> Checker<'a> {
         self.scopes = vec![HashMap::new()];
         self.ret = sig.ret.clone();
         self.in_noreturn = sig.noreturn;
-        self.loop_depth = 0;
+        self.loop_has_break = None;
         self.in_defer = false;
         let failures = self.failures;
         let mut params = Vec::new();
@@ -4228,7 +4237,7 @@ impl<'a> Checker<'a> {
                 E0125,
                 f.span,
                 format!(
-                    "function `{name}` is `noreturn` but can reach the end of its body: end every path with a call to a `noreturn` function (such as `std.os.exit`) or `unreachable`"
+                    "function `{name}` is `noreturn` but can reach the end of its body: end every path with a `noreturn` call, `unreachable` or a `while true` loop with no break targeting it"
                 ),
             ));
         }
@@ -4243,6 +4252,13 @@ impl<'a> Checker<'a> {
             export: f.is_extern,
             noreturn: sig.noreturn,
         }
+    }
+
+    fn loop_body(&mut self, body: &ast::Block) -> (Vec<TStmt>, bool) {
+        let enclosing = self.loop_has_break.replace(false);
+        let stmts = self.block(body);
+        let has_break = std::mem::replace(&mut self.loop_has_break, enclosing).unwrap();
+        (stmts, has_break)
     }
 
     /// Statements with errors are reported and left out.
@@ -4491,12 +4507,11 @@ impl<'a> Checker<'a> {
                 body,
             } => {
                 let cond = self.condition(cond, "while");
-                self.loop_depth += 1;
-                let body = self.block(body);
-                self.loop_depth -= 1;
+                let (body, has_break) = self.loop_body(body);
                 TStmtKind::While {
                     cond: cond?,
                     capture: None,
+                    has_break,
                     body,
                 }
             }
@@ -4508,13 +4523,12 @@ impl<'a> Checker<'a> {
                 let (cond, inner) = self.optional_cond(cond, "while", name);
                 self.scopes.push(HashMap::new());
                 let v = self.declare_or_report(name, inner, false, *name_span);
-                self.loop_depth += 1;
-                let body = self.block(body);
-                self.loop_depth -= 1;
+                let (body, has_break) = self.loop_body(body);
                 self.scopes.pop();
                 TStmtKind::While {
                     cond: cond?,
                     capture: Some(v.ok_or_else(silent)?),
+                    has_break,
                     body,
                 }
             }
@@ -4544,9 +4558,7 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .map(|(n, sp)| self.declare_or_report(n, USIZE, false, *sp));
                 let elem = self.declare_or_report(elem, elem_ty, false, *elem_span);
-                self.loop_depth += 1;
-                let body = self.block(body);
-                self.loop_depth -= 1;
+                let (body, _) = self.loop_body(body);
                 self.scopes.pop();
                 let index = index.map(|v| v.ok_or_else(silent)).transpose()?;
                 TStmtKind::ForEach {
@@ -4597,9 +4609,7 @@ impl<'a> Checker<'a> {
                 let ty = range.as_ref().map_or(Type::Error, |(lo, _)| lo.ty.clone());
                 self.scopes.push(HashMap::new());
                 let var = self.declare_or_report(var, ty, false, *var_span);
-                self.loop_depth += 1;
-                let body = self.block(body);
-                self.loop_depth -= 1;
+                let (body, _) = self.loop_body(body);
                 self.scopes.pop();
                 let (lo, hi) = range?;
                 TStmtKind::For {
@@ -4615,7 +4625,7 @@ impl<'a> Checker<'a> {
                 } else {
                     "continue"
                 };
-                if self.loop_depth == 0 {
+                if self.loop_has_break.is_none() {
                     if self.in_defer {
                         return err(
                             E0047,
@@ -4626,6 +4636,7 @@ impl<'a> Checker<'a> {
                     return err(E0047, s.span, format!("`{word}` outside of a loop"));
                 }
                 if word == "break" {
+                    self.loop_has_break = Some(true);
                     TStmtKind::Break
                 } else {
                     TStmtKind::Continue
@@ -4693,14 +4704,14 @@ impl<'a> Checker<'a> {
                         "`errdefer` never runs here: the function does not return an error union",
                     );
                 }
-                let saved = (self.loop_depth, self.in_defer);
-                self.loop_depth = 0;
+                let saved = (self.loop_has_break, self.in_defer);
+                self.loop_has_break = None;
                 self.in_defer = true;
                 let body = match &inner.kind {
                     StmtKind::Block(b) => Ok(self.block(b)),
                     _ => self.stmt(inner).map(|s| vec![s]),
                 };
-                (self.loop_depth, self.in_defer) = saved;
+                (self.loop_has_break, self.in_defer) = saved;
                 if on_err {
                     TStmtKind::ErrDefer(body?)
                 } else {
