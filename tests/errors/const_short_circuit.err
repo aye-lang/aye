@@ -1,0 +1,4 @@
+const_short_circuit.aye:3:27: error[E0089]: division by zero in a constant
+const_short_circuit.aye:4:28: error[E0089]: division by zero in a constant
+const_short_circuit.aye:5:32: error[E0089]: division by zero in a constant
+const_short_circuit.aye:6:22: error[E0023]: mismatched types: expected `bool`, found integer literal

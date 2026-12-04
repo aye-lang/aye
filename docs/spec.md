@@ -690,7 +690,8 @@ type):
 
 - int to int panics (debug, safe) if the value does not fit; it never
   truncates silently.
-- float to int truncates toward zero and panics on NaN or out of range.
+- float to int truncates toward zero and panics (debug, safe) unless the
+  result fits; NaN panics.
 - int to float and float to float are plain conversions.
 - bool to int gives `0` for `false` and `1` for `true`, for every integer
   type (and a `T` with `where T: Integer`). There is no cast to `bool`
@@ -1677,7 +1678,8 @@ Output: `test "name" ... ok (12 ms)` or `... FAILED (12 ms)`, the wall time
 of the test's process, followed by the test's indented stdout and stderr,
 then `N passed; M failed; K modules; T ms` (K modules ran a test; T is the
 whole run, compiling included). `--filter text` runs tests
-whose name contains `text`. `--time-limit s` (default 10; 0: none) kills a
+whose name contains `text`; a module that does not compile still fails the
+run. `--time-limit s` (default 10; 0: none) kills a
 test that uses more than `s` seconds of CPU time and fails it (`FAILED (time
 limit: 10.4 s CPU of 10 s)`; `"timed_out":true` in JSON); `-j n` (default:
 the CPUs) runs up to `n` tests at once, printed in test order. `--json`

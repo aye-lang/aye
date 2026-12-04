@@ -52,6 +52,175 @@ Decided the same day:
 - **K6 release.** A tagged release with the kit, and a written promise
   of what does not change in the core language.
 
+## State now: handed over (2026-12-04, 12:00 SGT)
+
+The session that ran this plan stopped here at the user's word; whoever
+reads this carries all of it to the end. Read this section before any
+card: the cards below were written before the work, and this section
+says what has changed since and the rules the cards do not carry.
+`main` was at `d8dad55` when this was written.
+
+### Where each branch stands
+
+| Branch | Made from | Done | Left, in order |
+|---|---|---|---|
+| `kit-image` (P5) | `main` | P5.S2 to S11b (head `9be90a9`) | P5.S11c, P5.S12, P5.S12b (conditional), P5.S13 (merge) |
+| `kit-tensor` (P6) | `kit-image`, not `main` | P6.S2 to S4 (head `d3f666d`) | P6.S5 to P6.S14 |
+
+**Two cloud sessions were still running at the hand-over, and each will
+push one more commit.** Look at the branch head before working on it:
+
+- `kit-image`: a commit whose subject starts with `P5.S11c: ` (started
+  03:54 UTC; the second measured round of `thumb`, it changes only
+  `docs/aye-compare.md` and `docs/aye-eval.md`).
+- `kit-tensor`: a commit whose subject starts with `P6.S5: ` (started
+  03:56 UTC; `Tape.backward` and the gradient checks).
+
+If the head already has that subject, the step is done: read its commit
+body and go on. If it does not by 05:30 UTC, the session died: do that
+step yourself (P6.S5 from its card; P5.S11c from "Steps added to P5"
+below). Until then, `git pull --rebase` before every push to that
+branch, or start with the list "From `main`" below, which touches
+neither branch.
+
+`kit-tensor` was made from `kit-image` because both packages share
+`tests/kit.rs`, `scripts/eval.py`, `scripts/bench/compare.sh` and
+`scripts/setup-ubuntu.sh`, which exist only on `kit-image` until it
+merges. `kit-image` merges first; `kit-tensor` then merges `main` into
+itself and goes on. `docs/` on both branches is older than `main`: read
+the design and the cards from `main`, and merge `main` into a branch
+before its documents are edited (P5.S12, P6.S13).
+
+### Steps added to P5 after its cards were written
+
+Each is a commit on `kit-image`; its commit body is its report.
+
+- P5.S5b: `encodePng` picks a filter per row (39% to 45% fewer bytes).
+- P5.S7b: the JPEG planes are freed before the EXIF turn.
+- P5.S8b: the core of `aye spec` says a dependency's signatures are read
+  with `aye doc --signatures <dependency>`.
+- P5.S9 was split: S9a (the eval plumbing, the Go reference), S9b (the
+  Rust and Zig references, Go 1.27.4 in the setup, one pilot agent run).
+- P5.S9c: the first doc line of `decode` says a JPEG is turned as its
+  EXIF orientation says (the pilot run failed for want of that clause);
+  a Zig agent may read the C headers of a task (`readable.zig`).
+- P5.S11b: `dimensions` and `thumbnail`. The first measured round
+  showed that two of three Aye agents took the heavy `decode`, and that
+  `fit` of a `decodeScaled` image is off by one pixel for some sizes.
+  This reverses decision 5's rejection of a `thumbnail` convenience
+  (P5.S12 must write that into `docs/decisions.md`). The check gained a
+  tenth good input, `wide.jpg` 1000x501.
+- P5.S11c: the four languages measured again on the new check, three
+  runs each, by the method of the card P5.S11; `docs/aye-compare.md`
+  keeps the first round word for word and adds a second round that says
+  what changed between them and why; where Aye is behind comes first.
+
+### Rules every step followed that the cards do not say
+
+- **Tests first.** Write the tests, run them, and put in the commit body
+  which failed before the code and with what message. After the code,
+  break the new rule once on purpose, see a test fail, restore.
+- **Expected values come from outside the code under test**: arithmetic
+  by hand, or a few lines of C or Python in `/tmp`. Never the package's
+  own output.
+- **Every allocation fails once**: new code that allocates gets a
+  `std.testing.checkAllocationFailures` test.
+- **Format.** `cargo test --release --test fmt` is part of every verify
+  (CI checks that every tracked `.aye` file is formatted, and
+  `tests/kit.rs` with rustfmt). P9 once failed CI on this alone.
+- **`tests/kit.rs` pins the public names** of each package (`IMAGE_API`,
+  `TENSOR_API`): a step that adds a public line adds it there.
+- **First doc lines are the API.** `aye doc --signatures <package>`
+  prints only the first doc-comment line of each declaration, and that
+  is all an agent reads. It must say who frees, what each error means,
+  and what is or is not done for the caller. No free-standing header
+  comment in a package file (item 1 below prints it into the output).
+- **Evidence about the language** goes into the commit body of each
+  step: `as` casts per 100 lines, the three lines hardest to write and
+  why, each compiler limit named. Do not work around a limit silently
+  and do not change the language for it (see "Not to change yet").
+- **Measured runs** (`scripts/eval.py`, the model under test is Sonnet
+  through `claude -p`, restricted mode): no reruns whatever the result;
+  the same model and prompts for every language; a prompt names no API
+  function and gives no hint on the algorithm; other languages may read
+  their standard library and what a task's `readable.<lang>` lists. When
+  the kit, the spec or the check changes because of a result, every
+  language is measured again and both rounds stay in the document, with
+  what changed between them. Twelve runs cost about 2 USD. A machine
+  without the `claude` command cannot do these steps.
+- **Numbers.** Every claim in `docs/aye-compare.md` carries its number;
+  differences inside the spread between passes of one session (5% to
+  18% seen on the cloud VM) are not a lead; where Aye is behind is said
+  first.
+- **The commit body is the report**: each verify command with its result
+  line, what failed before, what was decided and why, where the card or
+  the design was wrong (file and function), open questions.
+
+### Merging
+
+- Never push `main`. A pull request, every CI job green, squash merge.
+  A pull request that changes only documents starts no CI.
+- The `downstream` job (dweller built and tested with this compiler)
+  runs only on pushes to `main`. For a change to `src/` or `std/`, run
+  it on the branch first:
+  `gh api -X POST repos/aye-lang/aye/actions/workflows/ci.yml/dispatches -f ref=<branch>`.
+- After a merge, follow the CI run on `main` to its end before the next
+  merge. `main` was red once because nobody looked.
+- macOS jobs are often cancelled with "the job was not acquired by a
+  runner": rerun the cancelled jobs (`gh run rerun <id> --failed`); a
+  cancelled job is not a pass. A new push to `main` cancels the run of
+  the push before it.
+- Read a run's own conclusion (`gh api repos/aye-lang/aye/actions/runs/<id> --jq .conclusion`);
+  the job list answers 502 at times, and an empty list is not green.
+- dweller is read, never changed, by P5 and P6. Its `main` takes pull
+  requests through a merge queue.
+
+### From `main`, each on a branch of its own
+
+None touches `kit/`, `tests/kit.rs`, `tests/eval/thumb/`,
+`scripts/eval.py` or `scripts/bench/`, so none collides with the two
+branches above.
+
+1. `aye doc --signatures <module>` prints the leading comment block of
+   every file of the module, `*_test.aye` files included, and the
+   module's own comment after the first declaration instead of at the
+   top (P5.S8, P6.S2). Wanted: only the module comment, first. Verify: a
+   `tests/fmt.rs` doc case with a test file that has a header comment.
+2. Building an app compiles the `*_test.aye` files of its dependencies,
+   so a compile error in a dependency's test breaks the app (P6.S3).
+   Wanted: a dependency is built without its test files. Verify: a
+   `tests/deps.rs` case with a broken test file in a dependency.
+3. `aye doc --full <module>` exits 2; an agent tried it (P5.S9b).
+   Wanted: it means `--signatures --full`.
+4. Error messages an agent met with no hint: E0006 for `const` at the
+   top level (the word is `let`) and for a pointer capture `|*v|`;
+   E0045 for Zig's `[_]u8{0, ..}` (P5.S11, P6.S2). Wanted: a fix-it line
+   for each.
+5. E0050 ("must return a value on every path") after `while true { }`
+   with no `break` (P6.S2).
+6. K3's open half: a stale pointer into a grown `List` is caught in
+   debug mode only (by the bounds check), not in `safe` or `fast`.
+
+### Not to change yet
+
+Evidence about the language is collected by both packages and decided
+once, in P5.S12 and P6.S13, on the whole list: `try` on a method chain
+needs parentheses (`try (try a.f()).g()`); `std.math` is f64 only; no
+truncating cast, no rotate, no checked multiply, no integer maximum
+constant; a struct's methods must all be in its body; a top-level name
+of one file forbids the same local name in every file of the module; no
+pointer-to-integer conversion and no aligned allocation; casts at 8 to
+9 per 100 lines of numeric code. A change to any of these before those
+two cards is out of order.
+
+### After `kit-image` merges
+
+Not before, they change `kit/image/`: PNG decode by rows (the PNG peak
+was the largest of the five programs measured, 62.8 MB against 39.7 to
+60.2), and a dynamic-Huffman deflate for `encodePng` (PNG bytes 33% to
+38% above Go's and Zig's). Then P7 (K6): a tagged release with the kit
+and a written promise of what does not change in the core language.
+
 ## Phases
 
 | Phase | Outcome | State |
@@ -60,9 +229,11 @@ Decided the same day:
 | P2 | the eval measures changes to existing code, and names the errors agents meet | done 2026-12-03 (#37, 9d21481) |
 | P3 | K2 for the server domain: Aye against Go, Rust and Zig | done 2026-12-03 (#38 eb653b9 the first comparison; #43 fb37231 the other languages' agents may read their std; #42 842f6b8 the cost diagnosis; #44 76d4f50 the signatures change) |
 | P4 | K4: transitive dependencies | done 2026-12-04 (#46, 4ef6213): P4.S1 the design (`docs/decisions.md`, "Dependencies of dependencies (K4)"), then on branch `transitive-deps` P4.S2 1e2eb46, P4.S3 94dc8f8, P4.S4 70c590b, P4.S5 a4576d5, P4.S6 984244a, P4.S7 e50fc4f, P4.S7b c131f00, P4.S8 1683a15, P4.S9 the documents |
-| P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | in design: P5.S1 (`docs/decisions.md`, "The image package (P5)"); cards below, branch `kit-image` |
-| P6 | backprop slice (tensors, reverse-mode autodiff, CPU) | backlog |
+| P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | in progress on `kit-image`: see "State now" above; the design is P5.S1 (`docs/decisions.md`, "The image package (P5)"), cards below |
+| P6 | backprop slice: the kit package `tensor` (dense f32 rank-2 tensors, reverse-mode autodiff on a tape, Adam, an Aye `simd` matmul kernel; no BLAS by default) and K2 for the backprop domain (`train`, against Go, Rust, Zig, PyTorch and NumPy on CPU) | in progress on `kit-tensor`: see "State now" above; the design is P6.S1 (#50 1f89eef; `docs/decisions.md`, "The tensor package (P6)"), cards below |
 | P7 | K6: release | backlog |
+| P8 | K3: trust | P8.S1 done 2026-12-04 (#48 78dbc67: std.testing.FailingAllocator and checkAllocationFailures); open: a stale pointer into a grown List is caught only in debug mode |
+| P9 | fixes from an outside review (2026-12-04) | done 2026-12-04 (#49, 932e4ab): `aye test --filter` no longer hides a module that does not compile; `&&` and `\|\|` short-circuit in top-level constants; `-2^63` as a float converts to `i64`; `--json` prints JSON when a command fails before compiling |
 
 Backlog entries that already have a reason: `std.testing.FailingAllocator`
 and an `aye test` mode that fails each allocation in turn (P2.S5 had to
@@ -130,6 +301,51 @@ Added 2026-12-04, from P5.S1:
   folder and `aye.toml` has no field for a subdirectory.
 - WebP (2,957 lines in dweller's `browser/image/`) and ICO into
   `kit/image` once its API has held through P5's K2 runs.
+
+Added 2026-12-04, from P8 and P9:
+
+- An allocator written in Aye cannot pass the requested alignment on to
+  its parent, nor see where an allocation was made (P8.S1:
+  `FailingAllocator` over an arena may hand out unaligned memory, and its
+  leak message names an allocation index, not a line; matters for image
+  and tensor buffers).
+- `std.testing` gives a test the directory of its package (P5.S2: the
+  image package's tests try two fixture paths because a test cannot know
+  where it runs from).
+- `if` and `match` expressions with constant operands as a global's
+  initializer (P9.S2: they are rejected whole today, E0089).
+- An `aye test` mode that fails each allocation in turn without the test
+  asking (P8.S1's commit message says what it needs from the runner and
+  the C test allocator).
+- CI: a job that no macOS runner picks up is cancelled and makes the run
+  fail (six times on 2026-12-03 and 04, each fixed by `gh run rerun
+  --failed`): rerun such jobs automatically, if it goes on.
+- dweller's JPEG decode scaled at decode loses chroma resolution for
+  subsampled files (found and fixed in the kit's copy in P5.S3; dweller
+  gets the fix when it adopts the package).
+
+Added 2026-12-04, from P6.S1 (the numbers are in `decisions.md`, "The
+tensor package (P6)"):
+
+- `std.heap.Arena.reset` keeps only its first chunk of
+  `max(4096, size)` bytes (`aye_arena_reset` in `src/cgen.rs`), so a loop
+  of large allocations goes back to the backing allocator on every
+  allocation after a reset (31 per step in P6.S1's measurement). Proposed:
+  a reset that keeps the capacity. The tensor package owns its step
+  memory meanwhile (decision 3 of P6).
+- `File.readAll` grows by doubling from 4096 bytes, so `readFile` of a
+  10.5 MB file peaks at 28 MB. Proposed: read to the size `fstat` gives.
+- std has no seeded random generator (only `crypto.randomBytes`); the
+  tensor package has its own `Rng`. A std candidate when a second kit
+  package needs one.
+- Numeric code: `std.math` is f64 only and there is no `where T: Float`;
+  `simd` has no load or store from a slice; builds target baseline
+  x86-64 (SSE2), so `simd[8]f32` prints `-Wpsabi` warnings; cgen's
+  temporaries rule out FMA. Measured by P6.S13 on the package's code
+  (decision 14 of P6), not changed before.
+- Convolution in `kit/tensor` (rank-4 shapes, im2col, a second K2 data
+  generator): decided after P6.S12's measurement (decision 2 of P6,
+  about 5 cards).
 
 ## Findings so far
 
@@ -216,6 +432,17 @@ Added 2026-12-04, from P5.S1:
 - 2026-12-04, CI: the `downstream` job was run on the branch with
   `workflow_dispatch` after P4.S3 (94dc8f8) and after P4.S7b (c131f00); both
   succeeded.
+- 2026-12-04, P9: an outside review of the compiler at 889a6b7 (by
+  another model, given to the main session as a file) reported six items.
+  Four were true defects and are P9: `aye test --filter` hid a module
+  that does not compile (P9.S1 d26668b), `&&` and `||` did not
+  short-circuit in a global's initializer (P9.S2 da3d8a4), a float at the
+  edge of an integer's range did not convert (P9.S3 c734325), and
+  `--json` printed nothing when the command line failed (P9.S4 d17ce02).
+  The fifth (dependencies of dependencies) had landed in #46 before the
+  review was read; the sixth (a failing allocator in std) was P8.S1, in
+  progress when it was read. Each of the four was confirmed by a test
+  that failed before the fix.
 
 ## Cloud rules
 
@@ -1008,3 +1235,326 @@ in `kit/image/FROM.md`. dweller is read, never changed.
   (`gh api -X POST repos/aye-lang/aye/actions/workflows/ci.yml/dispatches -f ref=kit-image`)
   before the merge, and follow the run on `main` after it until it ends.
   Then file the gap entries P5.S12 chose in dweller's list.
+
+## Cards: P6 (K5 and K2, backprop domain)
+
+The design is `docs/decisions.md`, "The tensor package (P6)" (points 1 to
+15; read it whole before any card). All cards run on one branch,
+`kit-tensor`, made in P6.S2 from `origin/main`. Every card writes its
+tests first and sees them fail, then changes the code. The package is
+`kit/tensor/` (`aye.toml`: `name = "tensor"`, no `[deps]`); its tests are
+`test` blocks in `kit/tensor/`, run by `aye test kit/tensor` from the
+repository root and by `tests/kit.rs` in CI. Nothing is copied from
+dweller (decision 12). The measuring programs of P6.S1 were in `/tmp` and
+are gone; a card that needs one writes it again from the decision's
+description, in `/tmp`, not in the tree.
+
+#### P6.S2: the package, `Rng`, `Param` and `TensorError`
+- goal: `kit/tensor/` builds as a package with `TensorError`, `Rng` and
+  `Param` of decision 4, and `aye test kit/tensor` runs in CI.
+- serves: K5 (decisions 1, 4, 11)
+- checkout: `git switch --create kit-tensor --no-track origin/main`
+- files: `kit/tensor/` (new: `aye.toml`, `tensor.aye`, `rng.aye`,
+  `param.aye`, `rng_test.aye`, `param_test.aye`), `tests/kit.rs` (new, or
+  a `tensor_units` test added if P5 has merged and it exists)
+- do:
+  - tests first: `Rng.init(1)` gives the same first eight `uniform(0, 1)`
+    values as a list in the test (record them from a reference PCG32 in
+    `/tmp`, written from the PCG paper's `pcg32_random_r`, not from the
+    package); `uniform` stays in `[lo, hi)` over 100,000 draws; `shuffle`
+    of 0..1000 is a permutation and differs from the identity; `Param.init`
+    values within +-1/sqrt(rows), grad all 0, a side of 0 is `Invalid`;
+    `deinit` frees everything (the test allocator). `tests/kit.rs`:
+    `aye test kit/tensor` from the root wants `; 0 failed;`, and
+    `aye doc --signatures tensor` in a scratch app with a path dependency
+    prints `pub struct Rng` and `pub struct Param`. See them fail.
+  - the code, with the first doc lines of decision 4 word for word; the
+    module comment says what the package is and shows the
+    one-operation-per-line step of decision 4.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-tensor`
+
+#### P6.S3: the tape's memory
+- goal: a `Tape` owns its step memory as decision 3 says: after the first
+  step of a steady loop, a step makes no allocation.
+- serves: K5 (decision 3; risk R1)
+- depends on: P6.S2
+- checkout: `git switch kit-tensor`
+- files: `kit/tensor/tape.aye` (new: `Tape.init`, `reset`, `deinit`, and
+  the private bump allocator), `kit/tensor/tape_test.aye` (new)
+- do:
+  - tests first, with a counting allocator in the test (as
+    `aye spec memory`'s `Counting`) under the tape: three steps of the
+    same 32 allocations (24 of 64x128 f32, 8 of 64x10) with `reset`
+    between them: step 0 allocates, steps 1 and 2 make 0 backing
+    allocations; a larger step then a reset leaves exactly one block of
+    the high-water size; `deinit` frees all (test allocator); every
+    allocation failing once over init, two steps and deinit
+    (`checkAllocationFailures`) leaks nothing.
+  - overflow blocks during a step from the caller's allocator; `reset`
+    frees them and replaces the block by one of the sum when there were
+    any; alignment as asked, at most 16. The node list (`List`) is
+    cleared, not freed, at `reset`. Write in the commit body the
+    allocations per step against `std.heap.Arena` (31 in P6.S1).
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-tensor`
+
+#### P6.S4: `Var` and the forward operations
+- goal: `input`, `param`, `matmul` (the plain loop-order kernel),
+  `addRow`, `relu`, `crossEntropy`, `value`, `rows`, `cols` and
+  `argmaxRows` compute the right values and refuse wrong shapes.
+- serves: K5 (decisions 2, 3, 4)
+- depends on: P6.S3
+- checkout: `git switch kit-tensor`
+- files: `kit/tensor/var.aye`, `kit/tensor/ops.aye`,
+  `kit/tensor/kernel.aye` (the oracle kernel), `kit/tensor/ops_test.aye`
+  (new)
+- do:
+  - tests first: each operation on small hand-computed cases (a 2x3 times
+    3x2 matmul; `addRow` of a 1x3 row; `relu` of negatives, 0 and
+    positives; `crossEntropy` of logits with a known answer and of logits
+    near 1e4, which must not overflow; `argmaxRows` with ties taking the
+    first); every shape rule of decision 4 returns `Shape` and records
+    nothing (the tape's node count is unchanged); a label `>= cols` is
+    `Invalid`; a `Var` used after `reset` gives `Invalid` and an empty
+    `value()`.
+  - the operations record their node (kind, operands, output) and
+    allocate their output from the tape; the softmax subtracts the row
+    maximum and computes in f64 through `std.math.exp` (decision 14's
+    second obstacle: count the casts it needs).
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-tensor`
+
+#### P6.S5: `backward` and the finite-difference checks
+- goal: `Tape.backward` adds the gradient of a 1x1 loss into every
+  param's `grad`, and each operation's gradient matches central
+  differences within decision 6's tolerance.
+- serves: K5 (decision 6 (a))
+- depends on: P6.S4
+- checkout: `git switch kit-tensor`
+- files: `kit/tensor/backward.aye` (new), `kit/tensor/grad_test.aye` (new)
+- do:
+  - tests first: for `matmul` (both operands; the three forms NN, TN, NT
+    through a transposed input), `addRow` (both), `relu` (inputs at least
+    0.1 from 0) and `crossEntropy`: loss `sum(out * W)` with a fixed
+    random `W` summed in the test, eps 1e-2, tolerance 1e-3 of
+    `max(1, |analytic|)`, on the shapes of decision 6; one test flips the
+    sign of one gradient element in a copy and asserts that the check
+    fails it; a param used twice in a step gets the sum of both paths;
+    `backward` of a non-1x1 is `Shape`; a second `backward` without an
+    optimizer step doubles `grad`.
+  - gradients in reverse node order into tape memory; params' gradients
+    added into `Param.grad`.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-tensor`
+
+#### P6.S6: `Adam` and the fixed-seed training run
+- goal: `Adam` of decision 4 updates params and zeroes grads, and a
+  fixed-seed run on two spirals reaches its recorded loss.
+- serves: K5 (decisions 2, 6 (b); risks R3, R7)
+- depends on: P6.S5
+- checkout: `git switch kit-tensor`
+- files: `kit/tensor/adam.aye` (new), `kit/tensor/train_test.aye` (new)
+- do:
+  - tests first: one Adam step on a hand-computed 1x2 param (the first
+    step moves each weight by `lr` times the sign of its gradient); grads
+    are 0 after `step`; the spirals of decision 6 (b) (512 points from
+    `Rng` seed 7, 2-16-16-2, 300 steps of batch 64, lr 1e-2): training
+    accuracy at least 0.95, and the step-300 loss within 1% of the value
+    recorded in the test (run it once, write the value, see the test pass
+    and fail with the value moved by 2%).
+  - write in the commit body the run's time under `aye test` (debug) and
+    `--mode fast`, and the loss.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-tensor`
+
+#### P6.S7: the `simd` kernel
+- goal: `matmul` uses decision 5's `blocked` kernel (4 x 16 outputs in
+  `simd[8]f32`, Aᵀ·B by strides, A·Bᵀ through a transposed copy in tape
+  memory), equal to the oracle kernel on every shape.
+- serves: K5, K2 (decision 5; risk R2)
+- depends on: P6.S6
+- checkout: `git switch kit-tensor`
+- files: `kit/tensor/kernel.aye`, `kit/tensor/kernel_test.aye` (new)
+- do:
+  - tests first: blocked against the oracle (within 1e-5 relative; the
+    sums are in a different order) in NN, TN and NT for every m, n, k in
+    1..=17 and for 64x128x128, 128x64x10, 13x17x31; the finite-difference
+    tests of P6.S5 run on the blocked kernel too.
+  - the kernel. Then, in `/tmp`, a program timing the package's `matmul`
+    on decision 5's eight products for 2,000 steps (`--mode fast`), the
+    GFLOP/s in the commit body beside P6.S1's 18 to 22 for the
+    benchmark; and the `-Wpsabi` warnings `aye build` prints for a
+    program that imports the package (decision 14, obstacle 3).
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-tensor`
+
+#### P6.S8: every allocation fails once, and bad inputs
+- goal: one training step survives every allocation failing once, and
+  every misuse of decision 4 gives its error value, never a panic.
+- serves: K5, K3 (decisions 3, 6 (c); risk R5)
+- depends on: P6.S7
+- checkout: `git switch kit-tensor`
+- files: `kit/tensor/oom_test.aye`, `kit/tensor/bad_test.aye` (new);
+  package code only if a test fails
+- do:
+  - tests first: decision 6 (c)'s `checkAllocationFailures` loop over
+    params, tape, Adam, two steps and every `deinit`; `Param.init`,
+    `Adam.init` and `argmaxRows` alone; bad inputs: each operation with
+    each wrong shape, empty (0-row) inputs, a label of 10 for 10 classes,
+    `input` with `data.len` off by one, a stale `Var` in each operation,
+    `Adam.init` with an empty param list.
+  - fix what fails; name each fix in the commit body.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-tensor`
+
+#### P6.S9: the `train` task and its check
+- goal: `tests/eval/train/check.sh` judges a `train` program in any
+  language with decision 7's data, threshold and time limit, and the Aye
+  reference written with the package passes it (K5's program).
+- serves: K5, K2 (decision 7; risk R4)
+- depends on: P6.S8
+- checkout: `git switch kit-tensor`
+- files: `tests/eval/train/` (new: `prompt.md`, `prompt.any.md`,
+  `gen.py`, `accuracy.py`, `check.sh`, `aye.toml.in`, `solution.aye/`
+  with `main.aye` and an `aye.toml` naming `../../../../kit/tensor`,
+  `reference/torch_train.py`, `reference/numpy_train.py`)
+- do:
+  - tests first: `check.sh` on three broken programs kept in the commit
+    body, not the tree (a linear model; one with the gradient sign
+    flipped; one that reads labels one row off) fails each with a `FAIL
+    accuracy` line naming the number; then on `solution.aye/` it passes.
+  - `gen.py` as decision 7 (the seed, the teacher, the balance, 3
+    decimals, the SHA-256 guard of decision 11); `solution.aye/main.aye`
+    in the style an agent would write it (read, shuffle per epoch, batch
+    64, Adam 1e-3, 10 epochs, predict in batches of 1,000);
+    `check.sh - pytorch` and `check.sh - numpy` run the two scripts
+    (PyTorch from the bench venv of P6.S11 if present, else skipped with
+    a line). The commit body gives the check's total time and the Aye
+    reference's accuracy, time and peak RSS against decision 3's 30 MB.
+- verify: `sh tests/eval/train/check.sh tests/eval/train/solution.aye aye && sh tests/eval/train/check.sh - numpy` → exit 0
+- push: `kit-tensor`
+
+#### P6.S10: the other languages and the eval
+- goal: `scripts/eval.py --self-test` proves `train` in Aye, Go, Rust and
+  Zig, and `--lang` runs give each agent what decision 9 says.
+- serves: K2 (decision 9)
+- depends on: P6.S9
+- checkout: `git switch kit-tensor`
+- files: `tests/eval/train/solution.go/`, `solution.rust/`,
+  `solution.zig/`, `tests/eval/train/footer.<lang>.md`,
+  `tests/eval/train/zig.flags` (`-lc -lopenblas`), `scripts/eval.py` and
+  `tests/eval/build.sh` only where P5's task plumbing (footers,
+  `aye.toml.in`, `zig.flags`) is not on the branch yet,
+  `scripts/setup-ubuntu.sh` (`libopenblas-dev`)
+- do:
+  - tests first: the self-test lists `train` in four languages and fails
+    for the three missing references.
+  - references written the way each language's users write them (Go:
+    gonum `mat`; Rust: `ndarray`; Zig: `cblas_sgemm` through
+    `@cImport`), each passing `check.sh`. If P5's plumbing has not
+    merged, take it from `origin/kit-image` by cherry-pick of its eval
+    commits and say which in the commit body.
+  - one real Aye run, `python3 scripts/eval.py --runs 1 --tasks train --timeout 480 --keep --aye $PWD/target/release/aye`,
+    ends with a result row; then `git checkout -- docs/aye-eval.md`.
+- verify: `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye` → exit 0 with lines for `train` in `aye`, `go`, `rust` and `zig`
+- push: `kit-tensor`
+
+#### P6.S11: one script measures a `train` program
+- goal: `scripts/bench/compare.sh train <lang> <dir>` prints decision 8's
+  JSON line for a program in any of the four languages and for the
+  PyTorch and NumPy scripts at one thread and at all cores.
+- serves: K2, K5 (measured) (decisions 8, 10)
+- depends on: P6.S10
+- checkout: `git switch kit-tensor`
+- files: `scripts/bench/compare.sh`, `docs/aye-compare.md` (method of the
+  backprop section only)
+- do: the task argument as P5.S10 added it (or add it, `rest_json`
+  staying the default); data from `gen.py` once per run; three timed runs
+  of the whole program; wall and CPU seconds, peak RSS, accuracy;
+  stripped size and `ldd` libraries; build seconds; packages; `pytorch1`,
+  `pytorchN`, `numpy1`, `numpyN` as languages that need no build, run in
+  a venv the script makes (`torch==2.15.0` from the CPU index, `numpy`),
+  whose installed size goes into the JSON as `install_bytes`.
+- verify: the script on the four reference solutions and on the four
+  script rows prints a JSON line each with every field set; the eight
+  lines go into the commit body.
+- push: `kit-tensor`
+
+#### P6.S12: four languages and PyTorch, three runs each, measured
+- goal: `docs/aye-compare.md` has the K2 table of the backprop domain,
+  and K5's trained network is measured.
+- serves: K2, K5
+- depends on: P6.S11
+- checkout: `git switch kit-tensor`
+- files: `docs/aye-compare.md`, `docs/aye-eval.md`
+- do: one command per language, each inside 10 minutes,
+  `python3 scripts/eval.py --lang <lang> --runs 3 --jobs 3 --timeout 480 --keep --tasks train --aye $PWD/target/release/aye`
+  for `aye`, `go`, `rust`, `zig` (12 runs, no reruns), then
+  `scripts/bench/compare.sh train` on every passing work directory and on
+  the four script rows. The table as P5.S11's plus the accuracy and CPU
+  time columns, the PyTorch and NumPy rows marked as written by hand,
+  and under it what the numbers show and what they do not, each claim
+  with its number, where Aye is behind included, and decision 9's
+  fairness paragraph checked against what the agents actually used.
+  Write beside it decision 3's expected peak (30 MB) against the measured.
+- verify: the table has a row per language and per script row with every
+  cell filled, `n/a (0 passes)` or `n/a (written by hand)`;
+  `python3 scripts/eval.py --self-test --aye $PWD/target/release/aye` → exit 0.
+- push: `kit-tensor`
+
+#### P6.S13: what the code says about the language
+- goal: decision 14's measurements are in `docs/decisions.md`, "The
+  tensor package (P6)", "What landed", with a number for each obstacle.
+- serves: K5, and the kit's method (gaps on evidence)
+- depends on: P6.S12
+- checkout: `git switch kit-tensor`, then `git merge origin/main`
+- files: `docs/decisions.md`, `docs/plans/kit.md` (Findings),
+  `CHANGELOG.md`
+- do: count the `as` per 100 lines of `kit/tensor` and of the Aye
+  agents' programs; the lines of the agents' training steps against
+  `torch_train.py`'s; the compile errors of the Aye K2 runs (E0061 among
+  them) from `docs/aye-eval.md`; split the Aye `train` time on the
+  reference into reading, matmul, the other operations and Adam (a timed
+  scratch build); time `crossEntropy` with `std.math.exp` in f64 against
+  `expf` through `@cimport("math.h")`; the kernel with
+  `--cflags "-march=x86-64-v3"` on the whole run. Write "What landed
+  (P6.S2 to P6.S12)": what differs from the design, the numbers, per
+  obstacle a sentence (file it in dweller's `browser/COMPILER_GAPS.md`,
+  which the main session does, or drop it), and whether P6.S13b runs. One
+  `CHANGELOG.md` entry.
+- verify: `cargo test --release --test kit` → exit 0, and the section
+  has a number for each obstacle of decision 14.
+- push: `kit-tensor`
+
+#### P6.S13b: OpenBLAS when installed (only if P6.S13 says matmul is more than half of the Aye time and the Aye row is behind Go or Rust on time)
+- goal: `matmul` calls `cblas_sgemm` (one thread) where OpenBLAS is
+  installed and the Aye kernel elsewhere, and the Aye row's time is
+  measured both ways.
+- serves: K2, K5 (decision 5: a C library when the measurement says it
+  pays)
+- depends on: P6.S13, and its split of the time
+- checkout: `git switch kit-tensor`
+- files: `kit/tensor/kernel.aye`, `kit/tensor/kernel_test.aye`,
+  `.github/workflows/ci.yml` (macOS: `brew install openblas` if the job
+  needs it), `docs/aye-compare.md`
+- do: tests first: the kernel tests of P6.S7 run against both paths
+  (`aye test --no-link openblas kit/tensor` in `tests/kit.rs` as well);
+  then `@linkOptional("openblas")`, `@cimport("cblas.h")`,
+  `openblas_set_num_threads(1)` once. Rerun `compare.sh train aye` on the
+  reference with and without `--no-link openblas`; the table gets the
+  second as a dated line, the stripped size and `ldd` libraries of both.
+- verify: `cargo test --release --test kit` → exit 0
+- push: `kit-tensor`
+
+#### P6.S14: merge `kit-tensor`
+- where: the main session (PR, CI green on all jobs, squash merge),
+  after P6.S13 (and P6.S13b when it ran). Run the macOS job on the branch
+  before the merge (risk R3: the recorded loss on arm64), and the
+  `downstream` job with `workflow_dispatch`
+  (`gh api -X POST repos/aye-lang/aye/actions/workflows/ci.yml/dispatches -f ref=kit-tensor`);
+  follow the run on `main` after the merge until it ends. If `kit-image`
+  merged first, `tests/kit.rs`, `scripts/eval.py`,
+  `scripts/bench/compare.sh` and `scripts/setup-ubuntu.sh` are merged by
+  hand, keeping both tasks. Then file the gap entries P6.S13 chose in
+  dweller's list.

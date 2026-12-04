@@ -193,6 +193,9 @@ file compiles afterwards and 1 otherwise.
   including, `end_line:end_col` with `replacement` (positions in the file as
   it is now). An insertion has the same start and end; a deletion has an
   empty `replacement`. The edits of one error never overlap.
+- A failure with no place in a source file (a missing path, a bad command
+  line, an unknown `--target` or `--module`) is one diagnostic at `line` 0,
+  `col` 0 of the path given, with no `code` when the failure has none.
 
 ## Test blocks (`aye test`)
 
@@ -205,7 +208,8 @@ ends only that test. A test of another module than the root shows as
 directory, `aye test dir` also runs the modules under it that nothing
 imports, each module once; one that does not compile is a single failed
 entry, `test "sub" ... FAILED (compile)` with its diagnostics on stderr, and
-the run goes on. A test
+the run goes on. `--filter` does not leave it out (its tests cannot be
+listed); `--module` does, unless it names that module. A test
 fails when it panics, fails an assertion, returns an error, or leaks memory
 from `@testAllocator()`:
 
