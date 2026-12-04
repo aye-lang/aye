@@ -210,6 +210,22 @@ fn doc_signatures_of_several_modules() {
     assert_eq!(code, 0);
     assert!(full.contains(second), "{full}");
     assert!(full.len() > one("std.json").len());
+    assert_eq!(
+        aye(&["doc", "--full", "std.json"]),
+        (0, full, String::new())
+    );
+    assert_eq!(
+        aye(&["doc", "--full", "std.json", "std.nope", "std.text"]),
+        aye(&[
+            "doc",
+            "--signatures",
+            "--full",
+            "std.json",
+            "std.nope",
+            "std.text"
+        ])
+    );
+    assert_eq!(aye(&["doc", "--full"]).0, 2);
     let (code, _, err) = aye(&["doc", "--signatures", "std.json", "std.nope"]);
     assert_eq!(code, 1);
     assert!(err.contains("unknown std module `std.nope`"), "{err}");
