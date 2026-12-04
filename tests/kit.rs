@@ -16,6 +16,9 @@
 //!   AddressSanitizer, whose LeakSanitizer sees TurboJPEG's own `malloc`s
 //!   (the test allocator does not): a handle left undestroyed on any path
 //!   fails it.
+//! - `image_bad_inputs_asan` (Linux): the tests of `kit/image/testdata/bad/`
+//!   (`bad_test.aye`) built with AddressSanitizer: every bad file gives its
+//!   error with no out-of-bounds access or leak that the sanitizer sees.
 //! - `image_doc_signatures`: in such an app, `aye doc --signatures image`
 //!   prints the API of decision 5 (`docs/decisions.md`, "The image package
 //!   (P5)") and nothing else public, each declaration under a `///` line.
@@ -87,6 +90,32 @@ fn image_turbojpeg_no_leak() {
         out.status.success() && stdout.contains("; 0 failed;") && !stdout.contains("LeakSanitizer"),
         "aye test with AddressSanitizer failed:\n{stdout}{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn image_bad_inputs_asan() {
+    let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+        .current_dir(root())
+        .args([
+            "test",
+            "--filter",
+            "bad inputs",
+            "--cflags",
+            "-fsanitize=address",
+        ])
+        .arg(root().join("kit").join("image"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success()
+            && stdout.contains("2 passed; 0 failed;")
+            && !stdout.contains("Sanitizer")
+            && !stderr.contains("Sanitizer"),
+        "the bad-input tests with AddressSanitizer failed:\n{stdout}{stderr}"
     );
 }
 

@@ -1,0 +1,91 @@
+// Tests of `decode` and `decodeScaled` with every allocation failing in
+// turn (decision 11 of docs/decisions.md, "The image package (P5)"): one
+// fixture per format and per code path that allocates differently, each
+// with the number of allocation points it has. The loops over `resize`,
+// `convert`, `encodePng` and `encodeJpeg` are in their own test files.
+import std
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+
+// The arguments of one `decodeScaled` call, for `checkAllocationFailures`.
+struct DecodeCall {
+    data: []mut u8
+    max_side: usize
+}
+
+// `decodeScaled` as `checkAllocationFailures` calls it: the image is
+// freed, and any error but OutOfMemory fails the test.
+fn decodeAndFree(alloc: Allocator, call: *mut DecodeCall) AllocError!void {
+    var img = decodeScaled(alloc, call.data, call.max_side) catch |e| {
+        if e == ImageError.OutOfMemory {
+            return AllocError.OutOfMemory
+        }
+        @println(errorName(e))
+        @expect(false)
+        return
+    }
+    img.deinit(alloc)
+}
+
+// The allocation points of `decodeScaled(name, max_side)`: each one fails
+// in turn, with nothing left allocated after it.
+fn oomPoints(a: Allocator, name: []u8, max_side: usize) !usize {
+    var call = DecodeCall { data: try readFixture(a, name), max_side: max_side }
+    defer a.free(call.data)
+    let tried = try testing.checkAllocationFailures(DecodeCall, a, decodeAndFree, &mut call)
+    return tried
+}
+
+// `name` at `max_side` has `points` allocation points.
+fn expectPoints(a: Allocator, name: []u8, max_side: usize, points: usize) !void {
+    let got = try oomPoints(a, name, max_side)
+    if got != points {
+        @println(name)
+        @println(got)
+    }
+    @expectEqual(points, got)
+}
+
+test "decode: every allocation that fails is OutOfMemory and nothing leaks (JPEG)" {
+    let a = @testAllocator()
+    // Baseline 4:4:4: the planes, the interleaved samples, the image.
+    try expectPoints(a, "jpeg_444_q95.jpg", MAX_SIDE, 3)
+    // Progressive: the coefficients too.
+    try expectPoints(a, "jpeg_prog_420.jpg", MAX_SIDE, 4)
+    // 4:2:0: chroma upsampled.
+    try expectPoints(a, "jpeg_420_q95.jpg", MAX_SIDE, 3)
+    // Gray: one component.
+    try expectPoints(a, "jpeg_gray_q90.jpg", MAX_SIDE, 3)
+    // EXIF orientation 6: the turned copy.
+    try expectPoints(a, "jpeg_exif_6.jpg", MAX_SIDE, 4)
+    // `decodeScaled` at 1/8 (a `max_side` of 1): the scaled planes.
+    try expectPoints(a, "jpeg_prog_big.jpg", 1, 4)
+    try expectPoints(a, "jpeg_420_q95.jpg", 1, 3)
+}
+
+test "decode: every allocation that fails is OutOfMemory and nothing leaks (PNG)" {
+    let a = @testAllocator()
+    // One IDAT chunk: the inflated rows (sized from the header, so never
+    // grown) and the image.
+    // Adam7 interlaced RGB.
+    try expectPoints(a, "png_c2_d8_i_13x9.png", MAX_SIDE, 2)
+    // Palette.
+    try expectPoints(a, "png_c3_d8_n_20x16.png", MAX_SIDE, 2)
+    // 16-bit RGB.
+    try expectPoints(a, "png_c2_d16_n_20x16.png", MAX_SIDE, 2)
+    // RGBA.
+    try expectPoints(a, "png_pil_rgba.png", MAX_SIDE, 2)
+    // Several IDAT chunks: joined first, one more.
+    try expectPoints(a, "png_idat_split.png", MAX_SIDE, 3)
+}
+
+test "decode: every allocation that fails is OutOfMemory and nothing leaks (GIF)" {
+    let a = @testAllocator()
+    // The LZW data blocks joined in a `Builder` (one allocation, then one
+    // per grow) and the image.
+    // A local color table, interlaced, at an offset in the screen.
+    try expectPoints(a, "gif_offset_interlaced.gif", MAX_SIDE, 2)
+    // A global table, a full LZW table, 13 KB of data: 6 grows.
+    try expectPoints(a, "gif_lzw_full_table.gif", MAX_SIDE, 8)
+}

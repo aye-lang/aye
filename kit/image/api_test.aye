@@ -189,9 +189,10 @@ test "decodeScaled ignores max_side for PNG and GIF" {
 // 6324x6324: a full decode passes MAX_DECODED_BYTES, so `decode` gives
 // 1/2 ("a JPEG past the decode cap decodes at a scale that fits", in
 // decode-cap_test.aye); a smaller `max_side` still picks its own scale.
+// `capLargeWhole` adds the scan data the file leaves out (P5.S7).
 test "decodeScaled below the decode cap picks the scale of max_side" {
     let a = @testAllocator()
-    let data = try readFixture(a, "cap_large.jpg")
+    let data = try capLargeWhole(a)
     defer a.free(data)
     var img = try decodeScaled(a, data, 100)
     defer img.deinit(a)

@@ -1,3 +1,4 @@
+import std
 import std.mem.Allocator
 
 fn isRefused(a: Allocator, data: []u8) bool {
@@ -25,9 +26,29 @@ test "an image whose pixels or coefficients pass the decode cap is refused from 
     @expect(isRefused(a, progressive))
 }
 
+// cap_large.jpg with its scan data: 6324x6324, three components of
+// 791x791 blocks, and tables of one 1-bit code each (DC difference 0,
+// end of block), so each block is two zero bits. The file stops at EOI
+// before them; the reader once yielded zeros past a marker and decoded
+// it, and now calls that cut short (P5.S7).
+fn capLargeWhole(a: Allocator) ![]mut u8 {
+    let file = try readFixture(a, "cap_large.jpg")
+
+    defer a.free(file)
+
+    let scan: usize = (3 * 791 * 791 * 2 + 7) / 8
+    let data = try a.alloc(0 as u8, file.len + scan)
+    let head = file.len - 2
+
+    std.mem.copy(data[..head], file[..head])
+    std.mem.copy(data[head + scan..], file[head..])
+
+    return data
+}
+
 test "a JPEG past the decode cap decodes at a scale that fits" {
     let a = @testAllocator()
-    let data = try readFixture(a, "cap_large.jpg")
+    let data = try capLargeWhole(a)
 
     defer a.free(data)
 

@@ -162,3 +162,35 @@ filters. Changed in `png-encode.aye`:
   filters and the size against libpng.
 
 The deflate part (`zlib` and its helpers) is unchanged.
+
+## Changes in P5.S7 (allocation failures and bad inputs)
+
+Every allocation of `decode` and `decodeScaled` fails in turn
+(`oom_test.aye`) without a change to the copied code: dweller's decoders
+already free on every error path. The bad-input corpus
+(`testdata/bad/`, `bad_test.aye`) found one defect, fixed here:
+
+- `jpeg.aye`, `JpegBits.refill` (dweller `browser/image/jpeg.aye:119`,
+  the same code): past a marker the reader yielded zeros without
+  counting them, so a scan whose data ended at a marker (EOI, or any
+  other) before its last block decoded on as zeros, to the end of the
+  frame. A 662-byte file declaring 16384x16384
+  (`testdata/bad/jpeg_huge_tiny_body.jpg`) took 22 s in a debug build and
+  3 s optimized, held 96 MiB, and came out as a 4096x4096 gray image. Now
+  the zeros past a marker count in `over` as the zeros past the end do,
+  and consuming them is `Invalid` (decision 4: truncated bytes are
+  Invalid), as a file cut without EOI already was. The comment above
+  `JpegBits` says so. A restart interval that ends early at its RSTn
+  marker is now `Invalid` too (libjpeg warns and decodes on).
+- `decode-cap_test.aye`: "a JPEG past the decode cap decodes at a scale
+  that fits" decoded `cap_large.jpg`, a 150-byte file that relied on
+  those zeros (its tables make each block two zero bits). The new
+  `capLargeWhole` adds the 469,261 zero bytes of scan data the file
+  leaves out before its EOI, so the test decodes the same picture from
+  data that is all there. `api_test.aye`'s "decodeScaled below the decode
+  cap picks the scale of max_side" uses it too.
+
+`testdata/bad/bomb_progressive.jpg`, `bomb_wide.png`, `wpt_broken.png`
+and `wpt_undecodable.png` are dweller's `browser/tests/fuzz/image/` files
+of those names, unchanged; the rest of `testdata/bad/` is made by
+`testdata/bad/make_bad.py` (new).

@@ -106,10 +106,12 @@ struct JpegDecoder {
 }
 
 // Entropy-coded data: bytes with 0xFF 0x00 meaning 0xFF, read most
-// significant bit first, up to the next marker. Past a marker the
-// reader yields zeros (a corrupt file decodes to garbage, as in
-// libjpeg); past the end of the data it also yields zeros, counted in
-// `over`, and consuming those is an error (the file was cut short).
+// significant bit first, up to the next marker. Past a marker or past
+// the end of the data the reader yields zeros, counted in `over`, and
+// consuming those is an error: the scan's data ended before its last
+// block (the file was cut short), so it is Invalid, and a tiny file that
+// declares a huge image stops at its last byte instead of decoding
+// millions of blocks of zeros. (libjpeg decodes on, as gray.)
 struct JpegBits {
     src: []u8
     pos: usize
@@ -122,7 +124,7 @@ struct JpegBits {
         while self.count <= 56 {
             var b: u64 = 0
             if self.at_marker {
-                b = 0
+                self.over += 1
             } else if self.pos >= self.src.len {
                 self.over += 1
             } else if self.src[self.pos] != 0xFF {
