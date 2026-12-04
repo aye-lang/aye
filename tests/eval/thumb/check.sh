@@ -31,6 +31,16 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 TOL_MEAN=3.0
 TOL_MAX=16
+# The time limit of each run: coreutils' timeout, or gtimeout (Homebrew's
+# coreutils on macOS, unless linked under the plain name).
+if command -v timeout >/dev/null 2>&1; then
+    TIMEOUT=timeout
+elif command -v gtimeout >/dev/null 2>&1; then
+    TIMEOUT=gtimeout
+else
+    echo "FAIL setup: neither timeout nor gtimeout found (install coreutils)"
+    exit 1
+fi
 
 if [ "$LANG_" != vips ]; then
     D=$(cd "$1" && pwd) || exit 2
@@ -54,9 +64,9 @@ thumb() {
         *.jpg | *.jpeg) o="$2[Q=85]" ;;
         *) o=$2 ;;
         esac
-        timeout 60 vipsthumbnail "$1" -s "$3" -o "$o" </dev/null >"$T/stdout" 2>"$T/err"
+        "$TIMEOUT" 60 vipsthumbnail "$1" -s "$3" -o "$o" </dev/null >"$T/stdout" 2>"$T/err"
     else
-        timeout 60 "$T/prog" "$1" "$2" "$3" </dev/null >"$T/stdout" 2>"$T/err"
+        "$TIMEOUT" 60 "$T/prog" "$1" "$2" "$3" </dev/null >"$T/stdout" 2>"$T/err"
     fi
     rc=$?
 }
@@ -96,7 +106,9 @@ good() {
     4:4 | 3:3 | 1:1 | 1:3) ;;
     3:4 | 1:2 | 1:4)
         vips extract_band "$out" "$T/alpha.v" $((gb - 1))
-        if [ "$(vips min "$T/alpha.v")" != 255 ]; then
+        # vips prints a double: 255.000000.
+        amin=$(vips min "$T/alpha.v")
+        if [ "${amin%%.*}" != 255 ]; then
             bad "$1 $2: bands $gb, alpha added to an opaque input"
             return
         fi

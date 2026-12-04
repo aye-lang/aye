@@ -56,8 +56,8 @@ fn run(alloc: Allocator) !i32 {
         return fail(imageError(e))
     }
     defer src.deinit(alloc)
-    // Drop an alpha channel that is all 255, so an opaque input stays
-    // without alpha and a JPEG can be written.
+    // Drop an alpha channel that is all 255, so an opaque input does not
+    // gain an alpha band in a PNG (encodeJpeg would take it either way).
     var flat = src
     var converted = false
     if opaque(&src) {
