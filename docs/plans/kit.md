@@ -52,6 +52,86 @@ Decided the same day:
 - **K6 release.** A tagged release with the kit, and a written promise
   of what does not change in the core language.
 
+## State now (2026-12-04, 12:00 SGT)
+
+Read this before taking a card: the cards below were written before the
+work, and this section says what has changed since. `main` is at
+`1f89eef`.
+
+**In flight. Do not push to these branches; each is driven by one
+session, one card at a time.**
+
+| Branch | Made from | Done | Running now | Left |
+|---|---|---|---|---|
+| `kit-image` (P5) | `main` | P5.S2 to S11b (head `9be90a9`) | P5.S11c: the second measured round of `thumb` (cloud) | P5.S12, P5.S12b (conditional), P5.S13 (merge) |
+| `kit-tensor` (P6) | `kit-image`, not `main` | P6.S2 to S4 (head `d3f666d`) | P6.S5: `backward` and the finite-difference checks (cloud) | P6.S6 to S14 |
+
+`kit-tensor` was made from `kit-image` because both packages share
+`tests/kit.rs`, `scripts/eval.py`, `scripts/bench/compare.sh` and
+`scripts/setup-ubuntu.sh`, which exist only on `kit-image` until it
+merges. `kit-image` merges first; `kit-tensor` then takes `main`.
+
+**Steps added to P5 after its cards were written** (each is a commit on
+`kit-image`, and its commit body is its report):
+
+- P5.S5b: `encodePng` picks a filter per row (39% to 45% fewer bytes).
+- P5.S7b: the JPEG planes are freed before the EXIF turn (the peak
+  stays inside what the cap counts).
+- P5.S8b: the core of `aye spec` says a dependency's signatures are read
+  with `aye doc --signatures <dependency>`.
+- P5.S9 was split: S9a (the eval plumbing, the Go reference), S9b (the
+  Rust and Zig references, Go 1.27.4 in the setup, one pilot agent run).
+- P5.S9c: the first doc line of `decode` says a JPEG is turned as its
+  EXIF orientation says (the pilot run failed for want of that clause);
+  a Zig agent may read the C headers of a task (`readable.zig`).
+- P5.S11b: `dimensions` and `thumbnail`. The first measured round
+  showed that two of three Aye agents took the heavy `decode`, and that
+  `fit` of a `decodeScaled` image is off by one pixel for some sizes.
+  This reverses decision 5's rejection of a `thumbnail` convenience. The
+  check gained a tenth good input, `wide.jpg` 1000x501.
+- P5.S11c: all four languages measured again on the new check; both
+  rounds stay in `docs/aye-compare.md`.
+
+**Free to take, each from `main` on a branch of its own** (none touches
+`kit/`, `tests/kit.rs`, `tests/eval/thumb/`, `scripts/eval.py` or
+`scripts/bench/`, so none collides with the two branches above):
+
+1. `aye doc --signatures <module>` prints the leading comment block of
+   every file of the module, `*_test.aye` files included, and the
+   module's own comment after the first declaration instead of at the
+   top (P5.S8, P6.S2). Wanted: only the module comment, first. Verify: a
+   `tests/fmt.rs` doc case with a test file that has a header comment.
+2. Building an app compiles the `*_test.aye` files of its dependencies,
+   so a compile error in a dependency's test breaks the app (P6.S3).
+   Wanted: a dependency is built without its test files. Verify: a
+   `tests/deps.rs` case with a broken test file in a dependency.
+3. `aye doc --full <module>` exits 2; an agent tried it (P5.S9b).
+   Wanted: it means `--signatures --full`.
+4. Error messages an agent met with no hint: E0006 for `const` at the
+   top level (the word is `let`) and for a pointer capture `|*v|`;
+   E0045 for Zig's `[_]u8{0, ..}` (P5.S11, P6.S2). Wanted: a fix-it line
+   for each.
+5. E0050 ("must return a value on every path") after `while true { }`
+   with no `break` (P6.S2).
+6. K3's open half: a stale pointer into a grown `List` is caught in
+   debug mode only (by the bounds check), not in `safe` or `fast`.
+
+**Not to change yet.** Evidence about the language is being collected
+by both packages and is decided once, in P5.S12 and P6.S13, on the
+whole list: `try` on a method chain needs parentheses
+(`try (try a.f()).g()`); `std.math` is f64 only; no truncating cast, no
+rotate, no checked multiply, no integer maximum constant; a struct's
+methods must all be in its body; a top-level name of one file forbids
+the same local name in every file of the module; no pointer-to-integer
+conversion and no aligned allocation; casts at 8 to 9 per 100 lines of
+numeric code. A change to any of these before those two cards is out of
+order.
+
+**After `kit-image` merges** (not before: they change `kit/image/`):
+PNG decode by rows (the PNG peak is the largest of the five programs
+measured, 62.8 MB against 39.7 to 60.2), and a dynamic-Huffman deflate
+for `encodePng` (PNG bytes 33% to 38% above Go's and Zig's).
+
 ## Phases
 
 | Phase | Outcome | State |
@@ -60,11 +140,11 @@ Decided the same day:
 | P2 | the eval measures changes to existing code, and names the errors agents meet | done 2026-12-03 (#37, 9d21481) |
 | P3 | K2 for the server domain: Aye against Go, Rust and Zig | done 2026-12-03 (#38 eb653b9 the first comparison; #43 fb37231 the other languages' agents may read their std; #42 842f6b8 the cost diagnosis; #44 76d4f50 the signatures change) |
 | P4 | K4: transitive dependencies | done 2026-12-04 (#46, 4ef6213): P4.S1 the design (`docs/decisions.md`, "Dependencies of dependencies (K4)"), then on branch `transitive-deps` P4.S2 1e2eb46, P4.S3 94dc8f8, P4.S4 70c590b, P4.S5 a4576d5, P4.S6 984244a, P4.S7 e50fc4f, P4.S7b c131f00, P4.S8 1683a15, P4.S9 the documents |
-| P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | in design: P5.S1 (`docs/decisions.md`, "The image package (P5)"); cards below, branch `kit-image` |
-| P6 | backprop slice: the kit package `tensor` (dense f32 rank-2 tensors, reverse-mode autodiff on a tape, Adam, an Aye `simd` matmul kernel; no BLAS by default) and K2 for the backprop domain (`train`, against Go, Rust, Zig, PyTorch and NumPy on CPU) | in design: P6.S1 (`docs/decisions.md`, "The tensor package (P6)"); cards below, branch `kit-tensor` |
+| P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | in progress on `kit-image`: see "State now" above; the design is P5.S1 (`docs/decisions.md`, "The image package (P5)"), cards below |
+| P6 | backprop slice: the kit package `tensor` (dense f32 rank-2 tensors, reverse-mode autodiff on a tape, Adam, an Aye `simd` matmul kernel; no BLAS by default) and K2 for the backprop domain (`train`, against Go, Rust, Zig, PyTorch and NumPy on CPU) | in progress on `kit-tensor`: see "State now" above; the design is P6.S1 (#50 1f89eef; `docs/decisions.md`, "The tensor package (P6)"), cards below |
 | P7 | K6: release | backlog |
 | P8 | K3: trust | P8.S1 done 2026-12-04 (#48 78dbc67: std.testing.FailingAllocator and checkAllocationFailures); open: a stale pointer into a grown List is caught only in debug mode |
-| P9 | fixes from an outside review (2026-12-04) | S1 to S4 on branch review-fixes, pending its merge: P9.S1 d26668b, P9.S2 da3d8a4, P9.S3 c734325, P9.S4 d17ce02 and the documents |
+| P9 | fixes from an outside review (2026-12-04) | done 2026-12-04 (#49, 932e4ab): `aye test --filter` no longer hides a module that does not compile; `&&` and `\|\|` short-circuit in top-level constants; `-2^63` as a float converts to `i64`; `--json` prints JSON when a command fails before compiling |
 
 Backlog entries that already have a reason: `std.testing.FailingAllocator`
 and an `aye test` mode that fails each allocation in turn (P2.S5 had to
