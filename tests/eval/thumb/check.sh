@@ -44,7 +44,8 @@ fi
 
 if [ "$LANG_" != vips ]; then
     D=$(cd "$1" && pwd) || exit 2
-    bash "$HERE/../build.sh" "$LANG_" "$D" "$T/prog" >"$T/build.log" 2>&1 || {
+    # EVAL_TASK: build.sh adds zig.flags (the C libraries) for zig.
+    EVAL_TASK=$HERE bash "$HERE/../build.sh" "$LANG_" "$D" "$T/prog" >"$T/build.log" 2>&1 || {
         echo "FAIL build"
         tail -n 20 "$T/build.log"
         exit 1

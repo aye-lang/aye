@@ -3,7 +3,8 @@
 # amd64): `cargo build --release`, `cargo test --release` and
 # `scripts/downstream.sh` (the dweller browser; the libcurl, FreeType and
 # SDL2 packages below are for it). libturbojpeg is for `encodeJpeg` of
-# kit/image, and libvips-tools (`vips`, `vipsthumbnail`) makes and checks
+# kit/image; it, libpng-dev and zlib1g-dev are the C libraries the Zig
+# reference of `thumb` links. libvips-tools (`vips`, `vipsthumbnail`) makes and checks
 # the inputs of the `thumb` comparison (docs/decisions.md, P5). Run as root or with sudo access.
 # Used by the Containerfile (scripts/linux.sh) and by the cloud VM.
 #
@@ -35,7 +36,7 @@ $SUDO apt-get install -y --no-install-recommends \
     ca-certificates curl git gnupg build-essential pkg-config xz-utils \
     clang lld libclang-dev libclang-rt-18-dev \
     libcurl4-openssl-dev libfreetype-dev libsdl2-dev libsqlite3-dev \
-    libturbojpeg0-dev libvips-tools \
+    libturbojpeg0-dev libpng-dev zlib1g-dev libvips-tools \
     fonts-dejavu-core python3 apache2-utils wrk golang-go
 
 # wasi-sdk (see the header). /opt/wasi-sdk/resource is its clang
