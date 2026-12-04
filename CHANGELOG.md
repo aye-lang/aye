@@ -9,6 +9,14 @@ may still change between minor versions.
 
 ### Added
 
+- `std.testing.FailingAllocator` wraps an allocator, fails allocation
+  number N (from 0; a `resize` counts, and a failed grow leaves the old
+  block live) and tracks the live allocations (`liveCount`, `liveBytes`,
+  `badFrees`). `std.testing.checkAllocationFailures(T, parent, f, ctx)`
+  fails each allocation of `f` in turn until a run fails none, and
+  returns `CheckError.Leak` (or `BadFree`, `UnexpectedOutOfMemory`) with a
+  message that names the failed allocation, what is still live and the
+  missing `errdefer`.
 - `if` is an expression: `let x = if c { a } else if d { b } else { e }`.
   The final `else` is required (E0126), and each branch is one expression
   or `return`, `break` or `continue` (E0127), as the arms of a `match` used

@@ -1770,7 +1770,7 @@ std.time      clocks, sleep, UTC DateTime, RFC 3339 and HTTP dates           aye
 std.thread    OS threads: spawn, spawnWithStack (deep recursion), join       aye doc --signatures std.thread
 std.sync      Mutex, Channel(T), Atomic(T)                                   below
 std.coro      coroutines: create, resume, yield                              below
-std.testing   the leak-checked allocator of a test                           below
+std.testing   test allocator, FailingAllocator, checkAllocationFailures   below
 std.log       err/info: "error: "/"info: " lines to stderr; line: no prefix  below
 std.diag      Diagnostics: coded messages over byte ranges, lineCol          below
 std.os        args, getenv, exit, cpuCount, onStop/stopRequested (signals)  below
@@ -2253,7 +2253,28 @@ pub fn main() !void {
 
 ```
 std.testing.allocator() Allocator          the test's leak-checked allocator (as @testAllocator()); test blocks only
+std.testing.checkAllocationFailures(comptime T: type, parent: Allocator, f: fn(Allocator, *mut T) AllocError!void, ctx: *mut T) CheckError!usize
+                                           fails allocation 0, 1, 2, ... of f(alloc, ctx) in turn; each run must free everything
+FailingAllocator.init(parent: Allocator, fail_index: ?usize) FailingAllocator   fails allocation fail_index (from 0; null: none)
+FailingAllocator.allocator(self: *mut Self) Allocator
+FailingAllocator.deinit(self: *mut Self)   frees the tracking table, not the live blocks
+FailingAllocator.allocations(self: *Self) usize   allocations asked for, the failed one and grows included
+FailingAllocator.hasFailed(self: *Self) bool
+FailingAllocator.liveCount(self: *Self) usize
+FailingAllocator.liveBytes(self: *Self) usize
+FailingAllocator.badFrees(self: *Self) usize      frees of memory that was not live
+FailingAllocator.freeLive(self: *mut Self)        frees what is still live
+error CheckError { Leak, BadFree, UnexpectedOutOfMemory }
 ```
+
+`checkAllocationFailures` stops at the first run that breaks a rule and
+writes the cause to stderr: the allocation that failed, what `f`
+returned, the allocations (index and bytes) still live, and the `errdefer`
+or `defer` that is missing. A run where an allocation failed may return
+`OutOfMemory` or succeed (`f` handled it); `f` frees what it got on
+success. A `resize` is an allocation too: a failed grow leaves the old
+block valid and live. Wrap a function with a larger error set in one that
+returns `AllocError!void`.
 
 ### std.coverage
 

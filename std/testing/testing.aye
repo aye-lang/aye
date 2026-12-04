@@ -6,3 +6,236 @@
 // It is the leak-checked debug allocator that `@testAllocator()` also
 // gives: a leak or a double free fails the test. Like `@testAllocator()`,
 // it can be used only in a `test` block; pass it to other functions.
+//
+// `FailingAllocator` and `checkAllocationFailures` test the out-of-memory
+// paths of a function: each allocation it makes fails in turn, and after
+// each failure nothing it allocated may be left.
+
+import std
+import std.list.List
+import std.mem.AllocError
+import std.mem.Allocator
+
+/// What `checkAllocationFailures` found; it writes the details to stderr.
+pub error CheckError { Leak, BadFree, UnexpectedOutOfMemory }
+
+/// One allocation that is not freed yet.
+struct Live {
+    ptr: [*]u8
+    size: usize
+    index: usize
+}
+
+/// An allocator over `parent` that fails allocation number `fail_index` (from 0; `null`: none) and tracks what is still live.
+///
+/// Every allocation counts, a `resize` (a grow) included: it allocates
+/// the new block before it frees the old one, so a failed grow leaves the
+/// old block valid and live. A free of memory that is not live (a second
+/// free, or memory from another allocator) is counted by `badFrees`, not
+/// passed on. `deinit` frees the tracking table, not the live blocks:
+/// free them (or call `freeLive`) first, or the parent reports them.
+///
+/// ```aye
+/// var f = FailingAllocator.init(@testAllocator(), 1)
+/// defer f.deinit()
+/// let a = f.allocator()
+/// let x = try a.alloc(0 as u8, 8)
+/// defer a.free(x)
+/// if a.alloc(0 as u8, 8) |y| {
+///     a.free(y)
+/// } else |e| {
+///     @expect(e == AllocError.OutOfMemory)
+/// }
+/// @expect(f.hasFailed())
+/// @expectEqual(2, f.allocations())
+/// @expectEqual(1, f.liveCount())
+/// ```
+pub struct FailingAllocator {
+    parent: Allocator
+    fail_index: ?usize
+    count: usize
+    failed: bool
+    bad_frees: usize
+    live: List(Live)
+
+    /// Fails allocation `fail_index` (from 0) of those made through `allocator()`; `null` fails none.
+    pub fn init(parent: Allocator, fail_index: ?usize) FailingAllocator {
+        return FailingAllocator {
+            parent: parent,
+            fail_index: fail_index,
+            count: 0,
+            failed: false,
+            bad_frees: 0,
+            live: List(Live).init(parent),
+        }
+    }
+
+    /// The `Allocator` to pass to the code under test (`f` must be a `var`).
+    pub fn allocator(self: *mut Self) Allocator {
+        return self
+    }
+
+    /// Frees the tracking table; live blocks stay allocated in the parent.
+    pub fn deinit(self: *mut Self) {
+        self.live.deinit()
+    }
+
+    /// Allocations asked for so far, the failed one and grows included.
+    pub fn allocations(self: *Self) usize {
+        return self.count
+    }
+
+    /// Did the allocation at the fail index happen (and fail)?
+    pub fn hasFailed(self: *Self) bool {
+        return self.failed
+    }
+
+    /// The number of allocations not freed yet.
+    pub fn liveCount(self: *Self) usize {
+        return self.live.len()
+    }
+
+    /// The bytes of the allocations not freed yet.
+    pub fn liveBytes(self: *Self) usize {
+        var n: usize = 0
+        for l in self.live.items() {
+            n += l.size
+        }
+        return n
+    }
+
+    /// Frees of memory that was not live: freed twice, or not allocated here.
+    pub fn badFrees(self: *Self) usize {
+        return self.bad_frees
+    }
+
+    /// Frees every live allocation (in the parent) and forgets it.
+    pub fn freeLive(self: *mut Self) {
+        for l in self.live.items() {
+            self.parent.free(l.ptr[0..held(l.size)])
+        }
+        self.live.clear()
+    }
+
+    fn alloc(self: *mut Self, size: usize, align: usize) ?[*]u8 {
+        let n = self.count
+        self.count += 1
+        if self.fail_index |k| {
+            if k == n {
+                self.failed = true
+                return null
+            }
+        }
+        let s = self.parent.alloc(0 as u8, held(size)) catch |e| {
+            return null
+        }
+        self.live.append(Live { ptr: s.ptr, size: size, index: n }) catch |e| {
+            self.parent.free(s)
+            return null
+        }
+        return s.ptr
+    }
+
+    fn free(self: *mut Self, p: [*]u8, size: usize) {
+        let xs = self.live.items()
+        var i = xs.len
+        while i > 0 {
+            i -= 1
+            if xs[i].ptr == p && xs[i].size == size {
+                _ = self.live.orderedRemove(i)
+                self.parent.free(p[0..held(size)])
+                return
+            }
+        }
+        self.bad_frees += 1
+    }
+}
+
+/// The bytes asked of the parent for `size`: at least one, so that a
+/// zero-size allocation has an address of its own.
+fn held(size: usize) usize {
+    if size == 0 {
+        return 1
+    }
+    return size
+}
+
+/// Calls `f(alloc, ctx)` with allocation 0, 1, 2, ... failing until a run fails none; every run must free all it allocated, else a `CheckError` with the cause on stderr. Gives the failure points tried.
+///
+/// A run where an allocation failed must leave nothing allocated, and may
+/// return `OutOfMemory` or succeed (a function may handle a failed
+/// allocation). A run that fails none must also free everything. `f`
+/// frees on success what it got (it is the test's wrapper around the
+/// function under test). On the first broken rule the message goes to
+/// stderr: which allocation failed, what `f` returned, the allocations
+/// (index and bytes) still live, and which `errdefer` or `defer` is
+/// missing. Then the live blocks are freed and the error returned:
+/// `Leak`, `BadFree` (memory freed twice, or not allocated by `f`), or
+/// `UnexpectedOutOfMemory` (`f` returned it while nothing failed). `f`
+/// returns `AllocError!void`: wrap a function with a larger error set.
+pub fn checkAllocationFailures(comptime T: type, parent: Allocator, f: fn(Allocator, *mut T) AllocError!void, ctx: *mut T) CheckError!usize {
+    var k: usize = 0
+    while true {
+        var fa = FailingAllocator.init(parent, k)
+        defer fa.deinit()
+        var oom = false
+        f(fa.allocator(), ctx) catch |e| {
+            oom = true
+        }
+        if !fa.failed {
+            if oom {
+                std.log.err("the function returned OutOfMemory but no allocation failed; allocations made: {}", fa.count)
+                fa.freeLive()
+                return CheckError.UnexpectedOutOfMemory
+            }
+        }
+        if fa.bad_frees > 0 {
+            if fa.failed {
+                std.log.err("allocation {} failed and the function freed memory that was not live; bad frees: {} (a second free, or memory not from its allocator)", k, fa.bad_frees)
+            } else {
+                std.log.err("with no allocation failed, the function freed memory that was not live; bad frees: {} (a second free, or memory not from its allocator)", fa.bad_frees)
+            }
+            fa.freeLive()
+            return CheckError.BadFree
+        }
+        if fa.live.len() > 0 {
+            reportLeak(&fa, k, oom)
+            fa.freeLive()
+            return CheckError.Leak
+        }
+        if !fa.failed {
+            return k
+        }
+        k += 1
+    }
+    return k
+}
+
+/// Writes what is still live in `fa` after the run that failed allocation `k`.
+fn reportLeak(fa: *FailingAllocator, k: usize, oom: bool) {
+    let n = fa.liveCount()
+    let bytes = fa.liveBytes()
+    if !fa.failed {
+        std.log.err("leak with no allocation failed: the function made {} allocations; live allocations left: {} ({} bytes)", fa.count, n, bytes)
+    } else if oom {
+        std.log.err("leak on an out-of-memory path: allocation {} failed and the function returned OutOfMemory; live allocations left: {} ({} bytes)", k, n, bytes)
+    } else {
+        std.log.err("leak on an out-of-memory path: allocation {} failed and the function returned success; live allocations left: {} ({} bytes)", k, n, bytes)
+    }
+    var shown: usize = 0
+    for l in fa.live.items() {
+        if shown == 4 {
+            std.log.line("    and {} more", n - shown)
+            break
+        }
+        std.log.line("    still live: allocation {} ({} bytes)", l.index, l.size)
+        shown += 1
+    }
+    if fa.failed && oom {
+        std.log.line("hint: an errdefer (or defer) that frees each one is missing on the path taken when allocation {} fails", k)
+    } else if fa.failed {
+        std.log.line("hint: the function handled the failure of allocation {} and returned success; a defer that frees each one is missing on that path (an errdefer runs only on error)", k)
+    } else {
+        std.log.line("hint: a defer (or an errdefer, for what the function returns) that frees each one is missing")
+    }
+}

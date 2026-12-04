@@ -1,0 +1,162 @@
+// P8.S1: std.testing.FailingAllocator fails a chosen allocation and knows
+// what is still live; std.testing.checkAllocationFailures fails each
+// allocation of a function in turn and names the cause of a leak.
+
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+import std.testing.FailingAllocator
+
+/// Sizes of the three buffers that `build` allocates.
+struct Sizes {
+    a: usize
+    b: usize
+    c: usize
+}
+
+/// Three allocations, each freed on every path.
+fn build(alloc: Allocator, s: *mut Sizes) AllocError!void {
+    let a = try alloc.alloc(0 as u8, s.a)
+    defer alloc.free(a)
+    let b = try alloc.alloc(0 as u8, s.b)
+    defer alloc.free(b)
+    let c = try alloc.alloc(0 as u8, s.c)
+    alloc.free(c)
+}
+
+/// Three allocations; the first is kept on success (the caller frees it),
+/// but its `errdefer` is missing, so it leaks when a later one fails.
+fn keepFirst(alloc: Allocator, s: *mut Sizes) AllocError![]mut u8 {
+    let a = try alloc.alloc(0 as u8, s.a)
+    let b = try alloc.alloc(0 as u8, s.b)
+    defer alloc.free(b)
+    let c = try alloc.alloc(0 as u8, s.c)
+    alloc.free(c)
+    return a
+}
+
+fn callKeepFirst(alloc: Allocator, s: *mut Sizes) AllocError!void {
+    let a = try keepFirst(alloc, s)
+    alloc.free(a)
+}
+
+/// Swallows a failed allocation and returns success; frees what it made.
+fn swallowClean(alloc: Allocator, s: *mut Sizes) AllocError!void {
+    let a = try alloc.alloc(0 as u8, s.a)
+    defer alloc.free(a)
+    if alloc.alloc(0 as u8, s.b) |b| {
+        alloc.free(b)
+    } else |e| {
+        // a cache that is optional: no room, no cache
+    }
+}
+
+/// Swallows a failed allocation and returns success, but forgets `a` on
+/// that path.
+fn swallowLeak(alloc: Allocator, s: *mut Sizes) AllocError!void {
+    let a = try alloc.alloc(0 as u8, s.a)
+    if alloc.alloc(0 as u8, s.b) |b| {
+        alloc.free(b)
+        alloc.free(a)
+    } else |e| {
+        return
+    }
+}
+
+/// Grows a buffer twice with `resize`.
+fn grow(alloc: Allocator, s: *mut Sizes) AllocError!void {
+    var buf = try alloc.alloc(1 as u8, s.a)
+    defer alloc.free(buf)
+    buf = try alloc.resize(buf, s.b, 2 as u8)
+    buf = try alloc.resize(buf, s.c, 3 as u8)
+}
+
+test "every path frees: 3 failure points tried" {
+    var s = Sizes { a: 1, b: 2, c: 3 }
+    let n = try testing.checkAllocationFailures(Sizes, @testAllocator(), build, &mut s)
+    @expectEqual(3, n)
+}
+
+test "a missing errdefer is named" {
+    var s = Sizes { a: 16, b: 2, c: 3 }
+    _ = try testing.checkAllocationFailures(Sizes, @testAllocator(), callKeepFirst, &mut s)
+}
+
+test "a swallowed failure that frees everything passes" {
+    var s = Sizes { a: 1, b: 2, c: 3 }
+    let n = try testing.checkAllocationFailures(Sizes, @testAllocator(), swallowClean, &mut s)
+    @expectEqual(2, n)
+}
+
+test "a swallowed failure that leaks is named" {
+    var s = Sizes { a: 8, b: 2, c: 3 }
+    _ = try testing.checkAllocationFailures(Sizes, @testAllocator(), swallowLeak, &mut s)
+}
+
+test "each grow is an allocation that can fail" {
+    var s = Sizes { a: 1, b: 2, c: 4 }
+    let n = try testing.checkAllocationFailures(Sizes, @testAllocator(), grow, &mut s)
+    @expectEqual(3, n)
+}
+
+test "a failed grow leaves the old block valid and live" {
+    var f = FailingAllocator.init(@testAllocator(), 1)
+    defer f.deinit()
+    let a = f.allocator()
+    var buf = try a.alloc(7 as u8, 4)
+    if a.resize(buf, 64, 0 as u8) |bigger| {
+        buf = bigger
+        @expect(false)
+    } else |e| {
+        @expect(e == AllocError.OutOfMemory)
+    }
+    @expect(f.hasFailed())
+    @expectEqual(2, f.allocations())
+    @expectEqual(1, f.liveCount())
+    @expectEqual(4, f.liveBytes())
+    @expectEqual(7, buf[3])
+    a.free(buf)
+    @expectEqual(0, f.liveCount())
+    @expectEqual(0, f.liveBytes())
+}
+
+test "no fail index: nothing fails" {
+    var f = FailingAllocator.init(@testAllocator(), null)
+    defer f.deinit()
+    let a = f.allocator()
+    let x = try a.create(5 as i64)
+    let y = try a.alloc(0 as u32, 3)
+    @expectEqual(2, f.allocations())
+    @expectEqual(2, f.liveCount())
+    @expectEqual(20, f.liveBytes())
+    @expect(!f.hasFailed())
+    a.destroy(x)
+    a.free(y)
+    @expectEqual(0, f.liveCount())
+}
+
+/// Frees its buffer twice.
+fn freeTwice(alloc: Allocator, s: *mut Sizes) AllocError!void {
+    let a = try alloc.alloc(0 as u8, s.a)
+    alloc.free(a)
+    alloc.free(a)
+}
+
+/// Returns OutOfMemory without any allocation failing.
+fn alwaysOutOfMemory(alloc: Allocator, s: *mut Sizes) AllocError!void {
+    let a = try alloc.alloc(0 as u8, s.a)
+    alloc.free(a)
+    if s.b > 0 {
+        return AllocError.OutOfMemory
+    }
+}
+
+test "a double free is named" {
+    var s = Sizes { a: 4, b: 0, c: 0 }
+    _ = try testing.checkAllocationFailures(Sizes, @testAllocator(), freeTwice, &mut s)
+}
+
+test "OutOfMemory with no failed allocation is named" {
+    var s = Sizes { a: 4, b: 1, c: 0 }
+    _ = try testing.checkAllocationFailures(Sizes, @testAllocator(), alwaysOutOfMemory, &mut s)
+}

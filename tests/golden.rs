@@ -963,6 +963,20 @@ fn cli_test_filter() -> Result<(), String> {
     Ok(())
 }
 
+/// `aye test std/testing/testing.aye`: the doc example of
+/// `FailingAllocator` runs (`aye test` of a program skips std's doc
+/// examples, so std's file is tested on its own).
+fn std_testing_doc_example() -> Result<(), String> {
+    let want = "test \"doc: FailingAllocator (line 38)\" ... ok (N ms)\n\n1 passed; 0 failed; 1 modules; N ms\n";
+    let (got, code) = aye_test(&["std/testing/testing.aye"])?;
+    if got != want || code != Some(0) {
+        return Err(format!(
+            "`aye test std/testing/testing.aye`: {code:?}\n--- expected\n{want}--- got\n{got}"
+        ));
+    }
+    Ok(())
+}
+
 /// `aye test DIR --module PATH` runs the tests of one module of the
 /// program; a module that imports a sibling, given on its own, gets a hint.
 fn cli_test_module() -> Result<(), String> {
@@ -2634,6 +2648,11 @@ fn main() {
             &mut jobs,
             "cli/--json: a failing command line".to_string(),
             cli_json_failures,
+        );
+        add(
+            &mut jobs,
+            "cli/aye test std/testing/testing.aye".to_string(),
+            std_testing_doc_example,
         );
         add(
             &mut jobs,
