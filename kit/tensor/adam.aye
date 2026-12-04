@@ -1,0 +1,61 @@
+import std.math
+import std.mem.Allocator
+
+/// Adam with beta1 0.9, beta2 0.999 and eps 1e-8; owns its moments. Free with deinit.
+pub struct Adam {
+    alloc: Allocator
+    params: []*mut Param
+    moments: []mut f32
+    lr: f32
+    beta1Power: f64 = 1.0
+    beta2Power: f64 = 1.0
+
+    /// Allocates moments for params at learning rate lr. Keep the slice and its parameters alive and unchanged in shape until deinit.
+    pub fn init(alloc: Allocator, params: []*mut Param, lr: f32) TensorError!Adam {
+        if params.len == 0 {
+            return TensorError.Invalid
+        }
+        let limit = ~(0 as usize) / 8
+        var total: usize = 0
+        for p in params {
+            if p.value.len != p.grad.len {
+                return TensorError.Shape
+            }
+            if p.value.len > limit - total {
+                return TensorError.OutOfMemory
+            }
+            total += p.value.len
+        }
+        let moments = try alloc.alloc(0.0 as f32, 2 * total)
+        return Adam { alloc: alloc, params: params, moments: moments, lr: lr }
+    }
+
+    /// Updates every parameter from its gradient, then clears the gradients.
+    pub fn step(self: *mut Self) {
+        self.beta1Power *= 0.9
+        self.beta2Power *= 0.999
+        let scaleM = (1.0 / (1.0 - self.beta1Power)) as f32
+        let scaleV = (1.0 / (1.0 - self.beta2Power)) as f32
+        let half = self.moments.len / 2
+        var offset: usize = 0
+        for p in self.params {
+            for i in 0..p.value.len {
+                let g = p.grad[i]
+                let j = offset + i
+                let m = 0.9 * self.moments[j] + 0.1 * g
+                let v = 0.999 * self.moments[half + j] + 0.001 * g * g
+                self.moments[j] = m
+                self.moments[half + j] = v
+                let denom = math.sqrt((v * scaleV) as f64) as f32 + 1e-8
+                p.value[i] -= self.lr * (m * scaleM) / denom
+                p.grad[i] = 0.0
+            }
+            offset += p.value.len
+        }
+    }
+
+    /// Frees the moments; the caller retains all parameters.
+    pub fn deinit(self: *mut Self) {
+        self.alloc.free(self.moments)
+    }
+}
