@@ -13,9 +13,8 @@ import std.mem.Allocator
 
 let tj = @cimport("turbojpeg.h")
 
-/// A JPEG file of `img` at `quality` 1 to 100 (4:2:0); the bytes are the caller's (`alloc.free`). Unsupported if alpha is not all 255 or libturbojpeg is not installed.
-/// Invalid if `quality` is 0 or above 100 or `pixels.len` does not match
-/// the size. Gray is written as a one-channel JPEG; Rgb and Rgba (alpha
+/// A JPEG file of `img` at `quality` 1 to 100 (4:2:0); the bytes are the caller's (`alloc.free`). Invalid if `quality` is not 1 to 100 or `pixels.len` does not match the size; Unsupported if alpha is not all 255 or libturbojpeg is not installed.
+/// Gray is written as a one-channel JPEG; Rgb and Rgba (alpha
 /// dropped) as YCbCr 4:2:0. TurboJPEG's own working memory comes from
 /// `malloc`, not from `alloc`: only the returned bytes are the caller's.
 pub fn encodeJpeg(alloc: Allocator, img: *Image, quality: u8) ImageError![]mut u8 {

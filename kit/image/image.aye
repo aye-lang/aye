@@ -67,8 +67,8 @@ pub fn sniff(data: []u8) Format {
     return Format.Unknown
 }
 
-/// Decodes PNG, JPEG or GIF (first frame) into a new Rgba image; free it with `deinit`. Unsupported for other formats, 12-bit or arithmetic JPEG, sides over 16384.
-/// The JPEG EXIF orientation is applied (width and height are as shown).
+/// Decodes PNG, JPEG or GIF (first frame) into a new Rgba image, a JPEG turned as its EXIF orientation says; free it with `deinit`. Unsupported for other formats, 12-bit or arithmetic JPEG, sides over 16384.
+/// Width and height are those of the turned image, as it is shown.
 /// Color profiles are ignored: the samples are taken as sRGB, so a
 /// wide-gamut photo comes out with duller colors. 16-bit PNG samples keep
 /// their high byte. An image of more than 256 MiB decoded is
@@ -79,12 +79,11 @@ pub fn decode(alloc: Allocator, data: []u8) ImageError!Image {
     return decodeScaled(alloc, data, MAX_SIDE)
 }
 
-/// As `decode`, but a JPEG may come out at 1/2, 1/4 or 1/8 of its size while its longer side stays at least `max_side`: far less memory for a thumbnail.
+/// As `decode`, but a JPEG may come out at 1/2, 1/4 or 1/8 of its size while its longer side stays at least `max_side`: far less memory for a thumbnail. PNG and GIF come out at full size.
 /// The scale is the smallest whose longer side, rounded up, is still at
 /// least `max_side` (so `max_side` 0 gives 1/8); the 256 MiB rule of
 /// `decode` can make it smaller still. Each pixel is the mean of its 2x2,
-/// 4x4 or 8x8 box. PNG and GIF ignore `max_side` and come out at full
-/// size: follow with `fit` and `resize`.
+/// 4x4 or 8x8 box. Follow with `fit` and `resize`.
 pub fn decodeScaled(alloc: Allocator, data: []u8, max_side: usize) ImageError!Image {
     let format = sniff(data)
     if format == Format.Png {
@@ -105,9 +104,8 @@ pub struct Size {
     height: usize
 }
 
-/// The size whose longer side is `max_side`, aspect kept, the other side rounded half up and at least 1.
-/// A `size` with a side of 0, or a `max_side` of 0, gives 0x0. A square
-/// gives `max_side` x `max_side`.
+/// The size whose longer side is `max_side` (smaller or larger than `size`), aspect kept, the other side rounded half up and at least 1; 0x0 if a side or `max_side` is 0.
+/// A square gives `max_side` x `max_side`.
 pub fn fit(size: Size, max_side: usize) Size {
     if size.width == 0 || size.height == 0 || max_side == 0 {
         return Size { width: 0, height: 0 }

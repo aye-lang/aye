@@ -9,4 +9,6 @@ when it builds and you believe the program meets every requirement.
 
 The headers are `/usr/include/turbojpeg.h` (libjpeg-turbo 2.1.5),
 `/usr/include/png.h` (libpng 1.6.43) and `/usr/include/zlib.h` (zlib
-1.3).
+1.3). You can read them, and `/usr/include/pngconf.h`,
+`/usr/include/pnglibconf.h` and `/usr/include/zconf.h` that they
+include, with Read, Grep and Glob.

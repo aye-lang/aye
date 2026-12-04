@@ -1,11 +1,11 @@
 import std
 import std.mem.Allocator
 
-/// A new image of `size` with the layout of `src` (Rgba filtered premultiplied); free it with `deinit`. Invalid if a side is 0 or `src.pixels.len` does not match its size.
+/// A new image of `size` with the layout of `src` (Rgba filtered premultiplied); free it with `deinit`. Invalid if a side is 0 or `src.pixels.len` does not match its size, Unsupported if a side is over 16384.
 /// The filter is a triangle whose support grows with the reduction: an
 /// area average when shrinking, bilinear when enlarging, each axis on
 /// its own; it is not a sharp filter (no Lanczos). The same size gives
-/// a copy. Unsupported if a side is over 16384, as in `decode`.
+/// a copy.
 pub fn resize(alloc: Allocator, src: *Image, size: Size) ImageError!Image {
     try checkPixelsMatch(src)
     try checkSide(size.width, size.height)

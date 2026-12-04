@@ -23,6 +23,10 @@ absolute path of kit/ (a dependency on the kit). The toolchain's standard librar
 `go env GOROOT`, `rustc --print sysroot` or `zig env` names) is added with
 --add-dir and is readable, not writable: Read, Grep and Glob may reach it,
 Edit and Write may not. The calls that did are counted per run (std reads).
+A task's readable.<lang> lists more absolute paths (files or dirs, one per
+line, # comments) that the agent in that language may read the same way,
+for C headers a language has no other way to see (Zig 0.17 has no
+@cImport); its reads count as std reads.
 
   python3 scripts/eval.py --self-test     every solution.aye passes its
                                           check.sh; every check.sh rejects
@@ -277,6 +281,9 @@ def self_test_langs(task, env):
             good, out = run_check(task, d, env, lang)
         print(f"{'ok' if good else 'FAIL'} {task} in {lang}: solution "
               f"{'passes' if good else 'FAILS'}")
+        if os.path.isfile(os.path.join(TASKS_DIR, task, f"readable.{lang}")):
+            print(f"ok {task} in {lang}: {len(task_readable(task, lang))} "
+                  "readable paths exist (symlink targets counted)")
         if not good:
             print(out.rstrip())
         ok = ok and good
@@ -292,6 +299,28 @@ def write_aye_toml(task, workdir):
             text = f.read().replace("{kit}", os.path.join(ROOT, "kit"))
         with open(os.path.join(workdir, "aye.toml"), "w") as f:
             f.write(text)
+
+
+def task_readable(task, lang):
+    """The extra paths an agent in lang may read for this task: the
+    absolute paths in tests/eval/<task>/readable.<lang>, each with its
+    real path after it when it is a symlink. Exits when one is missing
+    (the setup did not install it)."""
+    path = os.path.join(TASKS_DIR, task, f"readable.{lang}")
+    if not os.path.isfile(path):
+        return []
+    out = []
+    with open(path) as f:
+        for line in f:
+            p = line.split("#", 1)[0].strip()
+            if not p:
+                continue
+            if not os.path.isabs(p) or not os.path.exists(p):
+                sys.exit(f"{os.path.relpath(path, ROOT)}: no such absolute path: {p}")
+            for q in (p, os.path.realpath(p)):
+                if q not in out:
+                    out.append(q)
+    return out
 
 
 def task_footer(task, lang, default):
@@ -460,11 +489,13 @@ def run_agent(task, run, args, env, outdir, stamp):
         system = SEED_SYSTEM_PROMPT if seeded else SYSTEM_PROMPT
         tool, check_subs = "aye", ("check",)
         std = None
+        extra = []
     else:
         name, tool, check_subs, footer = OTHER_LANGS[lang]
         prompt = (open(os.path.join(TASKS_DIR, task, "prompt.any.md")).read()
                   + task_footer(task, lang, footer))
         std = args.std_dir
+        extra = task_readable(task, lang)
         system = (f"You are writing a program in {name}. Work only in the "
                   f"current directory; in Bash you can run only `{tool}` "
                   f"commands. The source of {name}'s standard library is in "
@@ -487,9 +518,16 @@ def run_agent(task, run, args, env, outdir, stamp):
         "--tools", "Bash,Edit,Glob,Grep,Read,Write" if search else "Bash,Edit,Read,Write",
         "--allowedTools", "Write", "Edit", "Read", f"Bash({tool} *)",
         *(["Grep", "Glob"] if search else []),
+        # The task's extra files are readable by a Read rule (which Grep
+        # and Glob follow too); its extra dirs are added like the std dir.
+        *[f"Read(/{p})" for p in extra if not os.path.isdir(p)],
+        *[a for p in extra if os.path.isdir(p) for a in ("--add-dir", p)],
         # The std source is readable only: a deny rule wins over the allows.
         *(["--add-dir", std, "--disallowedTools",
-           f"Edit(/{std}/**)", f"Write(/{std}/**)"] if std else []),
+           f"Edit(/{std}/**)", f"Write(/{std}/**)",
+           *[r for p in extra for r in (
+               (f"Edit(/{p}/**)", f"Write(/{p}/**)") if os.path.isdir(p)
+               else (f"Edit(/{p})", f"Write(/{p})"))]] if std else []),
         "--permission-mode", "dontAsk",
         "--safe-mode", "--strict-mcp-config", "--restricted",
         "--no-session-persistence",
@@ -504,7 +542,7 @@ def run_agent(task, run, args, env, outdir, stamp):
             err.write(f"eval.py: killed after {args.timeout} s\n")
     wall = time.time() - start
     s = parse_stream(base + ".jsonl", tool_cmd(tool), check_subs,
-                     [std] if std else ())
+                     [std] + extra if std else ())
     main = os.path.join(workdir, MAIN_FILE[lang])
     s["std"] = ""
     if seeded:

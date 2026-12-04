@@ -1,8 +1,8 @@
 import std.mem.Allocator
 
-/// A new image with the same pixels in `layout` (gray is the Rec. 601 luma; alpha added as 255 or dropped); free it with `deinit`. Invalid if `src.pixels.len` does not match its size.
-/// Dropped alpha is dropped, not composited: a transparent pixel keeps
-/// its color. The same layout gives a copy.
+/// A new image with the same pixels in `layout` (gray is the Rec. 601 luma; alpha added as 255 or dropped, not composited); free it with `deinit`. Invalid if `src.pixels.len` does not match its size.
+/// A transparent pixel keeps its color when alpha is dropped. The same
+/// layout gives a copy.
 pub fn convert(alloc: Allocator, src: *Image, layout: Layout) ImageError!Image {
     try checkPixelsMatch(src)
     let pixel_count = src.width * src.height
