@@ -193,6 +193,9 @@ file compiles afterwards and 1 otherwise.
   including, `end_line:end_col` with `replacement` (positions in the file as
   it is now). An insertion has the same start and end; a deletion has an
   empty `replacement`. The edits of one error never overlap.
+- A failure with no place in a source file (a missing path, a bad command
+  line, an unknown `--target` or `--module`) is one diagnostic at `line` 0,
+  `col` 0 of the path given, with no `code` when the failure has none.
 
 ## Test blocks (`aye test`)
 

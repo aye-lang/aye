@@ -2153,6 +2153,206 @@ fn cli_missing_path() -> Result<(), String> {
     Ok(())
 }
 
+/// With `--json`, `aye check` and `aye test` print their JSON document
+/// when the command line fails before anything compiles: one diagnostic at
+/// line 0, column 0 of the path given, `code` only when the failure has one.
+/// stderr is what it is without `--json`.
+fn cli_json_failures() -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let modules = root.join("tests/modules");
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("json-failures");
+    let empty = tmp.join("empty");
+    std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
+    let binary = tmp.join("binary.aye");
+    std::fs::write(&binary, b"\xff\xfe\n").map_err(|e| e.to_string())?;
+    let (empty, binary) = (
+        empty.to_string_lossy().into_owned(),
+        binary.to_string_lossy().into_owned(),
+    );
+    let json = |s: &str| {
+        let mut o = String::from("\"");
+        for c in s.chars() {
+            match c {
+                '"' => o.push_str("\\\""),
+                '\\' => o.push_str("\\\\"),
+                c => o.push(c),
+            }
+        }
+        o + "\""
+    };
+    let doc = |cmd: &str, file: &str, code: Option<&str>, msg: &str| {
+        let code = code
+            .map(|c| format!(r#""code":"{c}","#))
+            .unwrap_or_default();
+        let (file, msg) = (json(file), json(msg));
+        let tests = if cmd == "test" {
+            r#","tests":[],"passed":0,"failed":0"#
+        } else {
+            ""
+        };
+        format!(
+            r#"{{"file":{file},"diagnostics":[{{"severity":"error",{code}"file":{file},"line":0,"col":0,"message":{msg},"fixes":[]}}]{tests}}}"#
+        ) + "\n"
+    };
+    let missing = "missing.aye: no such file; write the file, then run aye check missing.aye";
+    let target = "unknown target `unknown`; targets are aarch64-macos, x86_64-macos, aarch64-linux, \
+                  x86_64-linux, wasm32-wasip1, wasm32-freestanding";
+    let module = "no tests in module `nope` (modules with tests: `html`, `dom`)";
+    let hello = "tests/cases/hello.aye";
+    let outcomes = "tests/tests/outcomes.aye";
+    let usage = |m: &str| format!("aye: {m}\nusage");
+    // (directory, arguments, stdout, start of stderr, exit status)
+    let cases: Vec<(&Path, Vec<&str>, String, String, i32)> = vec![
+        (
+            root,
+            vec!["check", "--json", "missing.aye"],
+            doc("check", "missing.aye", None, missing),
+            format!("error: {missing}\n"),
+            1,
+        ),
+        (
+            root,
+            vec!["check", "missing.aye", "--json"],
+            doc("check", "missing.aye", None, missing),
+            format!("error: {missing}\n"),
+            1,
+        ),
+        (
+            root,
+            vec!["check", "--json", "--target", "unknown", hello],
+            doc("check", hello, Some("E0117"), target),
+            format!("error[E0117]: {target}\n"),
+            1,
+        ),
+        (
+            &modules,
+            vec!["test", "modtests", "--module", "nope", "--json"],
+            doc("test", "modtests", None, module),
+            format!("aye: {module}\n"),
+            1,
+        ),
+        (
+            root,
+            vec!["test", "--json", "nodir"],
+            doc(
+                "test",
+                "nodir",
+                None,
+                "nodir: no such directory; create it and write its .aye files, then run aye test nodir",
+            ),
+            "error: nodir: no such directory".to_string(),
+            1,
+        ),
+        (
+            root,
+            vec!["check", "--json", "--bogus", hello],
+            doc("check", hello, None, "unexpected argument `--bogus`"),
+            usage("unexpected argument `--bogus`"),
+            2,
+        ),
+        (
+            root,
+            vec!["check", hello, "extra.aye", "--json"],
+            doc("check", hello, None, "unexpected argument `extra.aye`"),
+            usage("unexpected argument `extra.aye`"),
+            2,
+        ),
+        (
+            root,
+            vec!["check", "--json", "--mode", "bad", hello],
+            doc("check", hello, None, "unknown mode `bad`"),
+            usage("unknown mode `bad`"),
+            2,
+        ),
+        (
+            root,
+            vec!["check", hello, "--json", "--target"],
+            doc("check", hello, None, "`--target` needs a target name"),
+            usage("`--target` needs a target name"),
+            2,
+        ),
+        (
+            root,
+            vec!["test", "--json", "-j", "0", outcomes],
+            doc(
+                "test",
+                outcomes,
+                None,
+                "`-j` needs a number of test processes, such as 4",
+            ),
+            usage("`-j` needs a number of test processes, such as 4"),
+            2,
+        ),
+        (
+            root,
+            vec!["test", "--json", "--filter"],
+            doc("test", ".", None, "`--filter` needs a text"),
+            usage("`--filter` needs a text"),
+            2,
+        ),
+        (
+            root,
+            vec!["check", "--json", &empty],
+            doc("check", &empty, None, &format!("{empty} has no .aye files")),
+            format!("aye: {empty} has no .aye files\n"),
+            1,
+        ),
+        (
+            root,
+            vec!["test", "--json", &empty],
+            doc("test", &empty, None, &format!("{empty} has no .aye files")),
+            format!("aye: {empty} has no .aye files\n"),
+            1,
+        ),
+        (
+            root,
+            vec!["check", "--json", &binary],
+            doc(
+                "check",
+                &binary,
+                None,
+                &format!("cannot read {binary}: stream did not contain valid UTF-8"),
+            ),
+            format!("aye: cannot read {binary}: stream did not contain valid UTF-8\n"),
+            1,
+        ),
+        (
+            root,
+            vec!["test", "--json", &binary],
+            doc(
+                "test",
+                &binary,
+                None,
+                &format!("cannot read {binary}: stream did not contain valid UTF-8"),
+            ),
+            format!("aye: cannot read {binary}: stream did not contain valid UTF-8\n"),
+            1,
+        ),
+        (
+            root,
+            vec!["test", "--json", "--cflags", "-bogusflag", outcomes],
+            doc(
+                "test",
+                outcomes,
+                None,
+                "clang failed on the generated C (this is a compiler bug)",
+            ),
+            String::new(),
+            1,
+        ),
+    ];
+    for (dir, args, want_out, want_err, want_code) in cases {
+        let (out, err, code) = aye(dir, &args)?;
+        if out != want_out || !err.starts_with(&want_err) || code != Some(want_code) {
+            return Err(format!(
+                "`aye {}`: {code:?}\n--- expected stdout\n{want_out}--- got\n{out}--- stderr\n{err}",
+                args.join(" ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `aye explain <code>`: known code (exit 0), unknown code (exit 2).
 fn cli_explain() -> Result<(), String> {
     let run = |code: &str| {
@@ -2430,6 +2630,11 @@ fn main() {
             });
         }
         add(&mut jobs, "cli/aye explain".to_string(), cli_explain);
+        add(
+            &mut jobs,
+            "cli/--json: a failing command line".to_string(),
+            cli_json_failures,
+        );
         add(
             &mut jobs,
             "cli/aye check: a missing path".to_string(),
