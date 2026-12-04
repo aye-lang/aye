@@ -273,6 +273,17 @@ def self_test_langs(task, env):
     return ok
 
 
+def write_aye_toml(task, workdir):
+    """Writes the task's aye.toml.in, if any, as workdir/aye.toml with
+    {kit} replaced by the absolute path of the repository's kit/."""
+    tmpl = os.path.join(TASKS_DIR, task, "aye.toml.in")
+    if os.path.isfile(tmpl):
+        with open(tmpl) as f:
+            text = f.read().replace("{kit}", os.path.join(ROOT, "kit"))
+        with open(os.path.join(workdir, "aye.toml"), "w") as f:
+            f.write(text)
+
+
 def self_test(names, env):
     ok = True
     for task in names:
@@ -281,8 +292,13 @@ def self_test(names, env):
             ok = self_test_seeded(task, env) and ok
             continue
         with tempfile.TemporaryDirectory(prefix=f"aye-eval-{task}-") as d:
-            shutil.copy(os.path.join(TASKS_DIR, task, "solution.aye"),
-                        os.path.join(d, "main.aye"))
+            src = os.path.join(TASKS_DIR, task, "solution.aye")
+            if os.path.isdir(src):
+                # A reference with dependencies: main.aye and aye.toml.
+                shutil.copytree(src, d, dirs_exist_ok=True)
+                write_aye_toml(task, d)
+            else:
+                shutil.copy(src, os.path.join(d, "main.aye"))
             good, out = run_check(task, d, env)
             with open(os.path.join(d, "main.aye"), "w") as f:
                 f.write(EMPTY_PROGRAM)
