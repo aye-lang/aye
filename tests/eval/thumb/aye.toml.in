@@ -1,5 +1,3 @@
-# The aye.toml of the work directory: scripts/eval.py replaces {kit}
-# with the absolute path of the repository's kit/ (P5.S9).
 name = "thumb"
 
 [deps]

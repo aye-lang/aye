@@ -16,7 +16,10 @@ A task with prompt.any.md (language-neutral) also runs in another
 language: --lang go|rust|zig gives the agent that text and a Bash tool
 limited to the language's toolchain command; check.sh <dir> <lang> builds
 the work dir with tests/eval/build.sh. A solution.<lang>/ dir is that
-language's reference. The toolchain's standard library source (the dir that
+language's reference (such a task needs one in every language), and a
+footer.<lang>.md replaces the language's prompt footer. A task's
+aye.toml.in becomes the Aye work dir's aye.toml, {kit} replaced by the
+absolute path of kit/ (a dependency on the kit). The toolchain's standard library source (the dir that
 `go env GOROOT`, `rustc --print sysroot` or `zig env` names) is added with
 --add-dir and is readable, not writable: Read, Grep and Glob may reach it,
 Edit and Write may not. The calls that did are counted per run (std reads).
@@ -256,11 +259,18 @@ def self_test_seeded(task, env):
 
 
 def self_test_langs(task, env):
-    """Every tests/eval/<task>/solution.<lang>/ passes check.sh <dir> <lang>."""
+    """Every tests/eval/<task>/solution.<lang>/ passes check.sh <dir> <lang>;
+    a task with prompt.any.md runs in every language, so it must have all
+    of them (a missing one is a FAIL line that names it)."""
     ok = True
+    neutral = os.path.isfile(os.path.join(TASKS_DIR, task, "prompt.any.md"))
     for lang in LANGS[1:]:
         src = os.path.join(TASKS_DIR, task, f"solution.{lang}")
         if not os.path.isdir(src):
+            if neutral:
+                print(f"FAIL {task} in {lang}: no reference "
+                      f"({os.path.relpath(src, ROOT)}/ is missing)")
+                ok = False
             continue
         with tempfile.TemporaryDirectory(prefix=f"aye-eval-{task}-{lang}-") as d:
             shutil.copytree(src, d, dirs_exist_ok=True)
@@ -284,6 +294,17 @@ def write_aye_toml(task, workdir):
             f.write(text)
 
 
+def task_footer(task, lang, default):
+    """The prompt footer for an agent in lang (not aye): the task's
+    footer.<lang>.md if it has one, else the language's default from
+    OTHER_LANGS."""
+    path = os.path.join(TASKS_DIR, task, f"footer.{lang}.md")
+    if os.path.isfile(path):
+        with open(path) as f:
+            return "\n" + f.read()
+    return default
+
+
 def self_test(names, env):
     ok = True
     for task in names:
@@ -304,7 +325,10 @@ def self_test(names, env):
                 f.write(EMPTY_PROGRAM)
             empty, _ = run_check(task, d, env)
         status = "ok" if good and not empty else "FAIL"
-        print(f"{status} {task}: solution {'passes' if good else 'FAILS'}, "
+        # A task that runs in every language names the language here too.
+        label = task + (" in aye" if os.path.isfile(
+            os.path.join(TASKS_DIR, task, "prompt.any.md")) else "")
+        print(f"{status} {label}: solution {'passes' if good else 'FAILS'}, "
               f"empty program {'PASSES' if empty else 'rejected'}")
         if not good:
             print(out.rstrip())
@@ -439,7 +463,7 @@ def run_agent(task, run, args, env, outdir, stamp):
     else:
         name, tool, check_subs, footer = OTHER_LANGS[lang]
         prompt = (open(os.path.join(TASKS_DIR, task, "prompt.any.md")).read()
-                  + footer)
+                  + task_footer(task, lang, footer))
         std = args.std_dir
         system = (f"You are writing a program in {name}. Work only in the "
                   f"current directory; in Bash you can run only `{tool}` "
@@ -451,6 +475,8 @@ def run_agent(task, run, args, env, outdir, stamp):
     os.makedirs(workdir, mode=0o700)
     if seeded:
         shutil.copytree(start_dir, workdir, dirs_exist_ok=True)
+    if lang == "aye":
+        write_aye_toml(task, workdir)
     base = os.path.join(outdir, f"{tag}-{run}")
     search = seeded or std is not None
     cmd = [
