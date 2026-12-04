@@ -349,6 +349,12 @@ tensor package (P6)"):
 
 ## Findings so far
 
+- 2026-12-04, P5.S12: scaled JPEG decode took 93.37 of 95.46 ms on
+  `photo.jpg` at side 256 on arm64 macOS. Run P5.S12b. The image
+  decision records the seven gap candidates, including the f32 SIMD
+  speedup and its rounding difference. The PNG memory and size work
+  follows the merge.
+
 - 2026-12-03, P2.S4: the natural stale-slice bug (`items()` kept across
   `append`) is caught in a **debug** build without a sanitizer: the
   stale slice keeps its old length, so the next new index fails the

@@ -1750,11 +1750,10 @@ std is built into the compiler. Import it with `import std` (then use
 `std.fs...`), `import std.fs` (then `fs...`) or by item (`import
 std.mem.Allocator`).
 
-The modules. Those marked "below" are listed in full in this section,
-which `aye spec std.fs` (the module's name) prints for one; for the
-others, the command on their line prints every pub declaration with the
-first line of its doc comment (`--full`: all of it). It takes several
-modules: `aye doc --signatures std.http std.json` for a server.
+Modules marked "below" have full entries here (`aye spec std.fs` prints one).
+Other entries give commands for pub declarations and their first doc line (`--full`
+prints all lines). Read modules together with `aye doc --signatures std.http
+std.json`, or an `aye.toml` key with `aye doc --signatures <dependency>`.
 
 ```
 std.mem       Allocator, AllocError, byte slices: eql, copy, set, indexOf    below

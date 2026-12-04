@@ -1,0 +1,25 @@
+import std.math
+
+test "box-reduced IDCT of a row and a strided column" {
+    let input = [8]f32{32.0, 16.0, -4.0, 31.0, 11.0, -5.0, 7.0, 9.0}
+    let expected = [15]f32{97.0, -8.0688286, 48.65461504, -30.26002414, 110.26002414, 30.45808333, 12.95613023, -5.0, 44.4655857, 9.19729545, 70.35905374, 3.97806511, 26.83144057, 37.16855943, 32.0}
+    let strides = [2]usize{1, 8}
+    for step in strides {
+        var src = @zeroed([64]f32)
+        for i in 0..8 {
+            src[1 + i * step] = input[i]
+        }
+        var first: usize = 0
+        var scale: usize = 1
+        while scale <= 8 {
+            var result = @zeroed([64]f32)
+            jpegReduced1(src[..], 1, step, result[..], scale)
+            for i in 0..8 / scale {
+                let actual = result[1 + i * step]
+                @expect(math.abs((actual - expected[first + i]) as f64) < 0.0001)
+            }
+            first += 8 / scale
+            scale *= 2
+        }
+    }
+}

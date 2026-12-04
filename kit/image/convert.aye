@@ -1,0 +1,60 @@
+import std.mem.Allocator
+
+/// A new image with the same pixels in `layout` (gray is the Rec. 601 luma; alpha added as 255 or dropped, not composited); free it with `deinit`. Invalid if `src.pixels.len` does not match its size.
+/// A transparent pixel keeps its color when alpha is dropped. The same
+/// layout gives a copy.
+pub fn convert(alloc: Allocator, src: *Image, layout: Layout) ImageError!Image {
+    try checkPixelsMatch(src)
+    let pixel_count = src.width * src.height
+    let from_channels = channels(src.layout)
+    let to_channels = channels(layout)
+    let pixels = try alloc.alloc(0 as u8, pixel_count * to_channels)
+    for i in 0..pixel_count {
+        let from = src.pixels[i * from_channels..(i + 1) * from_channels]
+        let to = pixels[i * to_channels..(i + 1) * to_channels]
+        if layout == Layout.Gray {
+            to[0] = convertLuma(from)
+        } else {
+            convertColor(from, to)
+        }
+    }
+    return Image { width: src.width, height: src.height, layout: layout, pixels: pixels }
+}
+
+// The Rec. 601 luma of one pixel of 1, 3 or 4 channels, rounded:
+// 0.299 R + 0.587 G + 0.114 B with the weights in 1/65536 (they sum to
+// 65536, so a gray pixel keeps its value).
+fn convertLuma(from: []u8) u8 {
+    if from.len == 1 {
+        return from[0]
+    }
+    let luma = 19595 * (from[0] as u32) + 38470 * (from[1] as u32) + 7471 * (from[2] as u32)
+    return ((luma + 32768) >> 16) as u8
+}
+
+// One pixel to 3 or 4 channels: gray repeated in R, G and B, alpha
+// copied when both have it, else 255 when `to` has it.
+fn convertColor(from: []u8, to: []mut u8) {
+    for c in 0..3 {
+        if from.len == 1 {
+            to[c] = from[0]
+        } else {
+            to[c] = from[c]
+        }
+    }
+    if to.len == 4 {
+        if from.len == 4 {
+            to[3] = from[3]
+        } else {
+            to[3] = 255
+        }
+    }
+}
+
+// Invalid unless `img.pixels.len` is its width x height x channels.
+fn checkPixelsMatch(img: *Image) ImageError!void {
+    try checkSide(img.width, img.height)
+    if img.pixels.len != img.width * img.height * channels(img.layout) {
+        return ImageError.Invalid
+    }
+}

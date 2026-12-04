@@ -1,0 +1,44 @@
+# Bad inputs of kit/image (P5.S7), read by bad_test.aye. One line per
+# file: name, what `decode` must give, why. Invalid: malformed or cut
+# short. Unsupported: well-formed but out of scope (decision 4 of
+# docs/decisions.md, "The image package (P5)"). WxH: the file decodes to
+# that size, the same pixels as without its trailing bytes. Never a panic,
+# an out-of-bounds read, a hang, or more memory than the header allows.
+# bomb_* and wpt_* are from dweller's fuzz corpus
+# (browser/tests/fuzz/image/ at b3f80e4); the rest are made by make_bad.py.
+bomb_progressive.jpg Unsupported progressive 16384x16384, 3 components: its coefficients alone are 1.5 GiB, over 256 MiB even at 1/8
+bomb_wide.png Unsupported 8193x8192 RGBA is 256 MiB + 32 KiB decoded, just over the cap
+wpt_broken.png Unsupported text, no image signature: sniff says Unknown
+wpt_undecodable.png Invalid an IDAT of 0 bytes: no image data
+png_trunc_signature.png Invalid cut after the signature: no IHDR
+png_trunc_ihdr.png Invalid cut inside the IHDR chunk
+png_trunc_idat.png Invalid cut inside the compressed data (the IDAT chunk's length passes the end)
+png_zero_width.png Invalid IHDR width 0
+png_zero_height.png Invalid IHDR height 0
+png_side_16385.png Unsupported width 16385, one over MAX_SIDE
+png_pixels_overflow.png Unsupported 4294967295x4294967295: width * height * 4 overflows 64 bits; refused on the side before any product
+png_idat_long.png Invalid IHDR 4x3, IDAT inflates to 4 rows: more bytes than the header says
+png_idat_short.png Invalid IHDR 4x3, IDAT inflates to 2 rows: fewer bytes than the header says
+png_bad_depth.png Invalid IHDR color type 2 (RGB) with depth 4, which PNG does not allow
+png_trailing.png 4x3 112 bytes of text after IEND: ignored, the image decodes
+jpeg_trunc_soi.jpg Unsupported only the SOI marker: sniff needs FF D8 FF to say JPEG, so it is Unknown
+jpeg_trunc_dqt.jpg Invalid cut inside the DQT segment (its length passes the end)
+jpeg_trunc_sof.jpg Invalid cut inside the SOF0 segment
+jpeg_trunc_scan.jpg Invalid cut inside the entropy-coded data: the scan runs out of bits
+jpeg_zero_width.jpg Invalid SOF width 0
+jpeg_zero_height.jpg Unsupported SOF height 0 means the height comes in a DNL marker, which this decoder does not read
+jpeg_side_16385.jpg Unsupported width 16385, one over MAX_SIDE
+jpeg_side_65535.jpg Unsupported 65535x65535, the largest a JPEG header can say
+jpeg_huge_tiny_body.jpg Invalid 16384x16384 gray with the scan data of a 40x30 file: the planes are allocated (at 1/4, under the cap), then the scan runs out of bits
+jpeg_bad_huffman.jpg Invalid a DHT with three codes of one bit: not a prefix code
+jpeg_trailing.jpg 40x30 108 bytes of text after EOI: ignored, the image decodes
+gif_trunc_signature.gif Invalid only "GIF89a"
+gif_trunc_screen.gif Invalid cut inside the logical screen descriptor
+gif_trunc_table.gif Invalid cut inside the global color table
+gif_trunc_lzw.gif Invalid cut inside the LZW data sub-blocks
+gif_zero_width.gif Invalid screen width 0
+gif_side_16385.gif Unsupported screen width 16385, one over MAX_SIDE
+gif_side_65535.gif Unsupported 65535x65535, the largest a GIF header can say
+gif_lzw_size_0.gif Invalid LZW minimum code size 0 (GIF allows 2 to 8; 1 is read as libgif does)
+gif_lzw_size_12.gif Invalid LZW minimum code size 12: codes past 8 bits cannot be palette indices
+gif_trailing.gif 7x5 140 bytes of text after the trailer: ignored, the first frame decodes

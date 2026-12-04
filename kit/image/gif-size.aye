@@ -1,0 +1,13 @@
+// The logical screen's size, which `decodeGif` gives the image.
+fn gifSize(data: []u8) ImageError!Size {
+    if data.len < 13 {
+        return ImageError.Invalid
+    }
+
+    let width = gifLe16(data, 6)
+    let height = gifLe16(data, 8)
+
+    try checkSize(width, height)
+
+    return Size { width: width, height: height }
+}
