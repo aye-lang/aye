@@ -1,0 +1,171 @@
+import std.math
+
+// The operations of `Var` and `Tape`. Each checks its operands first,
+// then allocates its output from the tape's step memory and records one
+// node, so an operation that fails records nothing.
+//
+// The node of `v`, if `v` was made in the current step of its tape.
+fn nodeOf(v: Var) TensorError!TapeNode {
+    if v.step != v.tape.step || v.node >= v.tape.nodes.len() {
+        return TensorError.Invalid
+    }
+    return v.tape.nodes.items()[v.node]
+}
+
+// `rows * cols`, or null if it does not fit a usize.
+fn elementCount(rows: usize, cols: usize) ?usize {
+    if rows != 0 && cols > ~(0 as usize) / rows {
+        return null
+    }
+    return rows * cols
+}
+
+// `n` floats of the step's memory, 0.
+fn stepFloats(t: *mut Tape, n: usize) TensorError![]mut f32 {
+    if n > ~(0 as usize) / 8 {
+        return TensorError.OutOfMemory
+    }
+    return try t.stepAllocator().alloc(0.0 as f32, n)
+}
+
+// Appends `node` to the tape and gives its `Var`.
+fn record(t: *mut Tape, node: TapeNode) TensorError!Var {
+    try t.nodes.append(node)
+    return Var { tape: t, node: t.nodes.len() - 1, step: t.step }
+}
+
+fn recordInput(t: *mut Tape, data: []f32, rows: usize, cols: usize) TensorError!Var {
+    if rows == 0 || cols == 0 {
+        return TensorError.Invalid
+    }
+    let n = elementCount(rows, cols) orelse return TensorError.Shape
+    if data.len != n {
+        return TensorError.Shape
+    }
+    return record(t, TapeNode { op: Op.Input, rows: rows, cols: cols, value: data })
+}
+
+fn recordParam(t: *mut Tape, p: *mut Param) TensorError!Var {
+    if p.rows == 0 || p.cols == 0 {
+        return TensorError.Invalid
+    }
+    let n = elementCount(p.rows, p.cols) orelse return TensorError.Shape
+    if p.value.len != n || p.grad.len != n {
+        return TensorError.Shape
+    }
+    return record(t, TapeNode { op: Op.Param, rows: p.rows, cols: p.cols, value: p.value, param: p })
+}
+
+fn opMatmul(x: Var, y: Var) TensorError!Var {
+    if x.tape != y.tape {
+        return TensorError.Invalid
+    }
+    let a = try nodeOf(x)
+    let b = try nodeOf(y)
+    if a.cols != b.rows {
+        return TensorError.Shape
+    }
+    let n = elementCount(a.rows, b.cols) orelse return TensorError.OutOfMemory
+    let out = try stepFloats(x.tape, n)
+    matmulKernel(a.value, b.value, out, a.rows, a.cols, b.cols)
+    return record(x.tape, TapeNode { op: Op.Matmul, a: x.node, b: y.node, rows: a.rows, cols: b.cols, value: out })
+}
+
+fn opAddRow(x: Var, y: Var) TensorError!Var {
+    if x.tape != y.tape {
+        return TensorError.Invalid
+    }
+    let a = try nodeOf(x)
+    let b = try nodeOf(y)
+    if b.rows != 1 || b.cols != a.cols {
+        return TensorError.Shape
+    }
+    let out = try stepFloats(x.tape, a.value.len)
+    for i in 0..a.rows {
+        let base = i * a.cols
+        for j in 0..a.cols {
+            out[base + j] = a.value[base + j] + b.value[j]
+        }
+    }
+    return record(x.tape, TapeNode { op: Op.AddRow, a: x.node, b: y.node, rows: a.rows, cols: a.cols, value: out })
+}
+
+fn opRelu(x: Var) TensorError!Var {
+    let a = try nodeOf(x)
+    let out = try stepFloats(x.tape, a.value.len)
+    for i in 0..out.len {
+        let v = a.value[i]
+        out[i] = if v > 0.0 { v } else { 0.0 }
+    }
+    return record(x.tape, TapeNode { op: Op.Relu, a: x.node, rows: a.rows, cols: a.cols, value: out })
+}
+
+fn opCrossEntropy(x: Var, labels: []u32) TensorError!Var {
+    let a = try nodeOf(x)
+    if labels.len != a.rows {
+        return TensorError.Shape
+    }
+    for l in labels {
+        if l as usize >= a.cols {
+            return TensorError.Invalid
+        }
+    }
+    let out = try stepFloats(x.tape, 1)
+    let probs = try stepFloats(x.tape, a.value.len)
+    let kept = try x.tape.stepAllocator().alloc(0 as u32, labels.len)
+    for i in 0..labels.len {
+        kept[i] = labels[i]
+    }
+    out[0] = softmaxLoss(a.value, a.rows, a.cols, kept, probs)
+    return record(x.tape, TapeNode { op: Op.CrossEntropy, a: x.node, rows: 1, cols: 1, value: out, probs: probs, labels: kept })
+}
+
+// The mean cross-entropy of the rows of `z` (`rows` x `cols`, `cols` > 0)
+// against `labels`, and the softmax of each row into `probs`. In f64
+// through `std.math.exp`, from each row's maximum, so large logits do not
+// overflow.
+fn softmaxLoss(z: []f32, rows: usize, cols: usize, labels: []u32, probs: []mut f32) f32 {
+    var total: f64 = 0.0
+    for i in 0..rows {
+        let base = i * cols
+        var top = z[base]
+        for j in 1..cols {
+            if z[base + j] > top {
+                top = z[base + j]
+            }
+        }
+        let top64 = top as f64
+        var sum: f64 = 0.0
+        for j in 0..cols {
+            let e = math.exp(z[base + j] as f64 - top64)
+            probs[base + j] = e as f32
+            sum += e
+        }
+        for j in 0..cols {
+            probs[base + j] = (probs[base + j] as f64 / sum) as f32
+        }
+        total += math.log(sum) - (z[base + labels[i] as usize] as f64 - top64)
+    }
+    return (total / rows as f64) as f32
+}
+
+/// For each row of `logits` (`rows` x `cols`), the index of its largest value, into `out`. Shape if `out.len != rows` or `logits.len != rows * cols`.
+pub fn argmaxRows(logits: []f32, rows: usize, cols: usize, out: []mut u32) TensorError!void {
+    let n = elementCount(rows, cols) orelse return TensorError.Shape
+    if out.len != rows || logits.len != n {
+        return TensorError.Shape
+    }
+    if rows > 0 && (cols == 0 || cols > 0xFFFFFFFF) {
+        return TensorError.Invalid
+    }
+    for i in 0..rows {
+        let base = i * cols
+        var best: usize = 0
+        for j in 1..cols {
+            if logits[base + j] > logits[base + best] {
+                best = j
+            }
+        }
+        out[i] = best as u32
+    }
+}

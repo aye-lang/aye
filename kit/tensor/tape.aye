@@ -7,8 +7,8 @@ pub struct Tape {
     mem: StepMemory
     // The operations of the step, in order; cleared, not freed, at `reset`.
     nodes: List(TapeNode)
-    // The number of `reset`s so far. A `Var` will carry the step it was
-    // made in, so a `Var` from before the last `reset` is `Invalid`.
+    // The number of `reset`s so far. A `Var` carries the step it was made
+    // in, so a `Var` from before the last `reset` is `Invalid`.
     step: u64
 
     /// An empty tape; it allocates from `alloc` only while a step is larger than every earlier one.
@@ -29,6 +29,16 @@ pub struct Tape {
         self.mem.deinit()
     }
 
+    /// `data` as a `rows` x `cols` constant of this step, not copied: it must not change until `reset`. Shape if `data.len != rows * cols`.
+    pub fn input(self: *mut Self, data: []f32, rows: usize, cols: usize) TensorError!Var {
+        return recordInput(self, data, rows, cols)
+    }
+
+    /// `p` as a variable of this step; `backward` adds its gradient into `p.grad`.
+    pub fn param(self: *mut Self, p: *mut Param) TensorError!Var {
+        return recordParam(self, p)
+    }
+
     // The allocator of the step's tensors: memory valid until `reset`,
     // whose `free` does nothing.
     fn stepAllocator(self: *mut Self) Allocator {
@@ -36,11 +46,27 @@ pub struct Tape {
     }
 }
 
-// One recorded operation. P6.S4 gives it its kinds, operands and output.
+// The kind of a recorded operation.
+enum Op { Input, Param, Matmul, AddRow, Relu, CrossEntropy }
+
+// One recorded operation: its kind, its operands, its output, and what
+// `backward` needs besides.
 struct TapeNode {
-    op: u32
-    a: usize
-    b: usize
+    op: Op
+    // The operands' nodes: `a` for one, `a` and `b` for two, 0 for none.
+    a: usize = 0
+    b: usize = 0
+    rows: usize
+    cols: usize
+    // The output, row by row: tape memory, or the caller's data (`input`)
+    // or the `Param`'s value (`param`).
+    value: []f32
+    // `param`: the `Param` whose gradient `backward` adds into.
+    param: ?*mut Param = null
+    // `crossEntropy`: the softmax of the logits, row by row, and a copy of
+    // the labels, both tape memory.
+    probs: []f32 = []f32{}
+    labels: []u32 = []u32{}
 }
 
 // The step's memory, a bump allocator. A block from the backing allocator

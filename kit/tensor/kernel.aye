@@ -1,0 +1,18 @@
+// The plain loop-order matmul (decision 5), kept as the oracle of the
+// faster kernel to come: `out` (m x n) = `a` (m x k) times `b` (k x n),
+// the inner loop over contiguous columns of `b` and `out`.
+fn matmulKernel(a: []f32, b: []f32, out: []mut f32, m: usize, k: usize, n: usize) {
+    for i in 0..m {
+        let o = out[i * n..(i + 1) * n]
+        for j in 0..n {
+            o[j] = 0.0
+        }
+        for p in 0..k {
+            let aip = a[i * k + p]
+            let brow = b[p * n..(p + 1) * n]
+            for j in 0..n {
+                o[j] += aip * brow[j]
+            }
+        }
+    }
+}

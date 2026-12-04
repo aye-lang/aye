@@ -293,6 +293,18 @@ const TENSOR_API: &[&str] = &[
     "pub fn init(alloc: Allocator) Tape",
     "pub fn reset(self: *mut Self)",
     "pub fn deinit(self: *mut Self)",
+    // P6.S4: `Var` and the forward operations.
+    "pub fn input(self: *mut Self, data: []f32, rows: usize, cols: usize) TensorError!Var",
+    "pub fn param(self: *mut Self, p: *mut Param) TensorError!Var",
+    "pub struct Var {",
+    "pub fn matmul(self: Self, other: Var) TensorError!Var",
+    "pub fn addRow(self: Self, row: Var) TensorError!Var",
+    "pub fn relu(self: Self) TensorError!Var",
+    "pub fn crossEntropy(self: Self, labels: []u32) TensorError!Var",
+    "pub fn value(self: Self) []f32",
+    "pub fn rows(self: Self) usize",
+    "pub fn cols(self: Self) usize",
+    "pub fn argmaxRows(logits: []f32, rows: usize, cols: usize, out: []mut u32) TensorError!void",
 ];
 
 #[test]

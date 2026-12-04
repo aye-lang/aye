@@ -48,7 +48,7 @@ fn fakeStep(t: *mut Tape, wide: usize, narrow: usize) AllocError!void {
     for i in 0..wide + narrow {
         let cols = if i < wide { wideCols } else { narrowCols }
         let v = try a.alloc(i as f32, stepRows * cols)
-        try t.nodes.append(TapeNode { op: 0, a: i, b: i })
+        try t.nodes.append(TapeNode { op: Op.Relu, a: i, rows: stepRows, cols: cols, value: v })
         v[0] = i as f32
     }
 }
