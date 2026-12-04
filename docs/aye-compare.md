@@ -244,3 +244,65 @@ rustup, Zig 0.17.1 pinned there).
   libraries (Rust's standard library) over one that compiles its standard library on first use (Go,
   Zig); an incremental rebuild is not measured.
 - **Three runs.** Medians of three 15 s runs; the runs are in the JSON so the spread is visible.
+
+## The media domain (K2, `thumb`)
+
+The task is `tests/eval/thumb`: `thumb IN OUT MAXSIDE` reads a JPEG or PNG, turns a JPEG upright by
+its EXIF orientation, resizes it so its longer side is MAXSIDE and writes JPEG (quality 85) or PNG
+(decision 7 of `docs/decisions.md`, "The image package (P5)"). Each language's program is written by
+a fresh agent and judged by `tests/eval/thumb/check.sh`. Results come with P5.S11; this section is the
+method only.
+
+### Method
+
+One command measures one program, or the incumbent tool:
+
+```
+scripts/bench/compare.sh thumb <aye|go|rust|zig> <dir>
+scripts/bench/compare.sh thumb vips -
+```
+
+The task argument comes first; without it the task is `rest_json` and the server method above holds
+unchanged. Progress goes to stderr and one line of JSON to stdout. Steps:
+
+1. **Packages and build.** As for the server (steps 1 and 2 above), with the same build lines: Aye
+   in fast mode (`aye build --mode fast`), the others optimized (`go build`, `cargo build
+   --release`, `zig build-exe -O ReleaseFast`); Zig's line also links the C libraries of the task's
+   `zig.flags` (`-lc -lturbojpeg -lpng16 -lz`), which `tests/eval/build.sh` reads through
+   `EVAL_TASK`, as `check.sh` sets it. `build` in the JSON is the build line, `mode` is `fast`,
+   `optimized` or `n/a (a tool)`. `libvips` is measured as `vipsthumbnail IN -s 256 -o OUT[Q=85]`
+   (what a user reaches for): no build (`build_s` 0, `packages` 0).
+2. **Inputs.** `tests/eval/thumb/make-inputs.sh` writes the inputs and references once per run of
+   the script into a temporary directory. Measured are the good inputs at MAXSIDE 256 (the lines of
+   `ref/sizes.txt` with 256): `photo.jpg` 4000x3000, `prog.jpg` (progressive), `portrait.jpg`
+   3000x4000 4:4:4, `gray.jpg`, `odd.jpg` 1001x777, `turned.jpg` (EXIF orientation 6), `shot.png`
+   2560x1600 RGBA, `small.png` 120x90 (enlarged), `gray.png`. The bad inputs and `small.png` to 512
+   are `check.sh`'s, not timed.
+3. **Five timed passes.** Each pass runs the program once on every input, one run at a time, with
+   nothing else running. A small C helper (built by the script) forks and execs each run and reads
+   its wall time (monotonic clock, fork to `wait4`) and its peak resident set (`ru_maxrss` of
+   `wait4`); the helper, not Python, is the parent, so the measuring process's own memory does not
+   count. `wall_s` is the median over the five passes of the summed wall time of a pass, and
+   `runs_wall_s` the five sums. Per input, `inputs.<name>.wall_s` is its median and
+   `peak_rss_kb` its maximum over the passes; `peak_rss_jpeg_kb` and `peak_rss_png_kb` are the
+   maxima over the `.jpg` and over the `.png` inputs.
+4. **Outputs.** The outputs of the last pass: `out_bytes` per input and summed per format
+   (`out_bytes_jpeg`, `out_bytes_png`), and `check`: `ok`, or what failed, by `check.sh`'s rules
+   (exit 0, the exact size, then `tests/eval/thumb/compare.sh` against the lanczos3 reference within
+   `check.sh`'s `TOL_MEAN` and `TOL_MAX`; an added opaque alpha band is left out). A program that
+   fails an input still gets its line: `passed` counts the inputs that are `ok`, `failed` names the
+   others, and its times still include them. A fast program that writes a wrong picture shows here.
+5. **Binary.** `binary_bytes` is the executable after `strip`; `libs` the shared libraries `ldd`
+   lists beyond glibc's own (`libc`, `libm`, `libpthread`, `libdl`, `librt`, `libutil`,
+   `libresolv`, the loader): the Aye program links `libturbojpeg`, Zig's links `libturbojpeg`,
+   `libpng16` and `libz`, Go's is static, Rust's needs `libgcc_s`. For `vips` they are those of
+   `vipsthumbnail` (libvips and its dependencies); `binary_bytes` is then only the small
+   `vipsthumbnail` executable, and the size of libvips is the installed size of the
+   `libvips42t64` package (`dpkg-query -W -f '${Installed-Size}' libvips42t64`, in KiB).
+   `cores` is `nproc` of the machine.
+
+The JSON line has `task`, `lang`, `build`, `mode`, `wall_s`, `runs_wall_s`, `inputs`,
+`peak_rss_jpeg_kb`, `peak_rss_png_kb`, `out_bytes_jpeg`, `out_bytes_png`, `passed`, `failed`,
+`binary_bytes`, `libs`, `build_s`, `packages` and `cores`. Tools: `vips`, `vipsheader` and
+`vipsthumbnail` from `libvips-tools` (8.15.1 on Ubuntu 24.04), `cc` for the helper, installed by
+`scripts/setup-ubuntu.sh`.
