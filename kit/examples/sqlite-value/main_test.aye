@@ -1,0 +1,124 @@
+import std.heap.Arena
+import std.heap.General
+import std.http
+import std.http.Header
+import std.http.Response
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+import std.testing.FailingAllocator
+import std.http.Request
+import std.text
+
+fn expectResponse(store: *mut Store, alloc: Allocator, wire: []u8, status: u16, body: []u8) !void {
+    var arena = Arena.init(alloc)
+    defer arena.deinit()
+    let scratch = arena.allocator()
+    var parsed = try http.parse(scratch, wire, http.defaultLimits())
+    defer parsed.request.deinit()
+    var res = Response { status: 200, headers: []Header{}, body: "" }
+    handle(store, &parsed.request, &mut res, scratch)
+    @expectEqual(status, res.status)
+    @expect(text.eql(body, res.body))
+    @expect(text.eql(res.headers[0].value, "application/json"))
+    if status == 405 {
+        @expect(text.eql(res.headers[1].name, "Allow"))
+        @expect(text.eql(res.headers[1].value, "GET, PUT"))
+    }
+}
+
+test "HTTP responses read and write the SQLite value" {
+    var heap = General.init()
+    defer heap.deinit()
+    let alloc = heap.allocator()
+    var store = try Store.open(":memory:".ptr)
+    defer store.close()
+    try expectResponse(&mut store, alloc, "GET /value HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "{\"value\":0}")
+    try expectResponse(&mut store, alloc, "PUT /value HTTP/1.1\r\nHost: localhost\r\nContent-Length: 26\r\n\r\n{\"value\":9007199254740993}", 200, "{\"value\":9007199254740993}")
+    try expectResponse(&mut store, alloc, "PUT /value HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}", 400, "{\"error\":\"expected an integer value\"}")
+    try expectResponse(&mut store, alloc, "GET /value HTTP/1.1\r\nHost: localhost\r\n\r\n", 200, "{\"value\":9007199254740993}")
+    try expectResponse(&mut store, alloc, "PUT /value HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\n{", 400, "{\"error\":\"expected an integer value\"}")
+    try expectResponse(&mut store, alloc, "POST /value HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n", 405, "{\"error\":\"method not allowed\"}")
+    try expectResponse(&mut store, alloc, "GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n", 404, "{\"error\":\"not found\"}")
+}
+
+test "a missing row is recreated and SQLite failures reach the client" {
+    var heap = General.init()
+    defer heap.deinit()
+    let alloc = heap.allocator()
+    var store = try Store.open(":memory:".ptr)
+    defer store.close()
+    @expectEqual(c.SQLITE_OK, c.sqlite3_exec(store.db, "DELETE FROM settings".ptr, null, null, null))
+    let get = "GET /value HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    try expectResponse(&mut store, alloc, get, 500, "{\"error\":\"internal\"}")
+    @expectEqual(-4, try store.value(-4))
+    try expectResponse(&mut store, alloc, get, 200, "{\"value\":-4}")
+    @expectEqual(c.SQLITE_OK, c.sqlite3_exec(store.db, "PRAGMA query_only=ON".ptr, null, null, null))
+    try expectResponse(&mut store, alloc, "PUT /value HTTP/1.1\r\nHost: localhost\r\nContent-Length: 11\r\n\r\n{\"value\":0}", 500, "{\"error\":\"internal\"}")
+    try expectResponse(&mut store, alloc, get, 200, "{\"value\":-4}")
+    @expectEqual(c.SQLITE_OK, c.sqlite3_exec(store.db, "PRAGMA query_only=OFF; DROP TABLE settings".ptr, null, null, null))
+    try expectResponse(&mut store, alloc, get, 500, "{\"error\":\"internal\"}")
+}
+
+test "SQLite reports an unusable database path" {
+    if Store.open(".".ptr) |db| {
+        var unexpected = db
+        unexpected.close()
+        @expect(false)
+    } else |err| {
+        @expect(err == StoreError.Database)
+    }
+}
+
+struct RequestCase {
+    store: *mut Store
+    request: *Request
+}
+
+fn failingRequest(alloc: Allocator, example: *mut RequestCase) AllocError!void {
+    var arena = Arena.init(alloc)
+    defer arena.deinit()
+    var res = Response { status: 200, headers: []Header{}, body: "" }
+    handle(example.store, example.request, &mut res, arena.allocator())
+    if res.status == 500 {
+        return AllocError.OutOfMemory
+    }
+    @expectEqual(200, res.status)
+    @expect(text.eql(res.body, "{\"value\":-9}"))
+}
+
+test "request arena backing allocations are released on failure" {
+    var store = try Store.open(":memory:".ptr)
+    defer store.close()
+    var parsed = try http.parse(@testAllocator(), "PUT /value HTTP/1.1\r\nHost: localhost\r\nContent-Length: 12\r\n\r\n{\"value\":-9}", http.defaultLimits())
+    defer parsed.request.deinit()
+    var example = RequestCase { store: &mut store, request: &mut parsed.request }
+    let allocations = try testing.checkAllocationFailures(RequestCase, @testAllocator(), failingRequest, &mut example)
+    @expect(allocations > 0)
+}
+
+test "each allocation requested by the PUT handler can fail" {
+    var store = try Store.open(":memory:".ptr)
+    defer store.close()
+    var parsed = try http.parse(@testAllocator(), "PUT /value HTTP/1.1\r\nHost: localhost\r\nContent-Length: 12\r\n\r\n{\"value\":-9}", http.defaultLimits())
+    defer parsed.request.deinit()
+    var index: usize = 0
+    while true {
+        var allocations = FailingAllocator.init(@testAllocator(), index)
+        defer allocations.deinit()
+        defer allocations.freeLive()
+        var res = Response { status: 200, headers: []Header{}, body: "" }
+        handle(&mut store, &parsed.request, &mut res, allocations.allocator())
+        @expect(text.eql(res.headers[0].value, "application/json"))
+        @expectEqual(0, allocations.badFrees())
+        if !allocations.hasFailed() {
+            @expect(index > 0)
+            @expectEqual(200, res.status)
+            @expect(text.eql(res.body, "{\"value\":-9}"))
+            break
+        }
+        @expectEqual(500, res.status)
+        @expect(text.eql(res.body, "{\"error\":\"internal\"}"))
+        index += 1
+    }
+}
