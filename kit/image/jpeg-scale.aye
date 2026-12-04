@@ -3,9 +3,7 @@ fn jpegScale(dec: *JpegDecoder, coef_bytes: usize) ImageError!usize {
     var scale = jpegTargetScale(dec.width, dec.height, dec.max_side)
 
     while scale <= 8 {
-        let pixels = jpegScaled(dec.width, scale) * jpegScaled(dec.height, scale)
-
-        if pixels * (4 + dec.ncomp) + jpegPlaneBytes(dec, scale) + coef_bytes <= MAX_DECODED_BYTES {
+        if jpegCountedBytes(dec, scale, coef_bytes) <= MAX_DECODED_BYTES {
             return scale
         }
 
@@ -13,6 +11,21 @@ fn jpegScale(dec: *JpegDecoder, coef_bytes: usize) ImageError!usize {
     }
 
     return ImageError.Unsupported
+}
+
+// The bytes a decode at 1/`scale` holds at its peak, which `jpegScale`
+// keeps within the cap: the image and the interleaved samples (4 and
+// `ncomp` bytes a pixel) with the planes and the coefficients; or, with
+// an EXIF orientation read before the frame, the image and its turned
+// copy (8 bytes a pixel), if more (`decodeJpegScaled` frees the planes
+// and coefficients before it turns the image).
+fn jpegCountedBytes(dec: *JpegDecoder, scale: usize, coef_bytes: usize) usize {
+    let pixels = jpegScaled(dec.width, scale) * jpegScaled(dec.height, scale)
+    let decoding = pixels * (4 + dec.ncomp) + jpegPlaneBytes(dec, scale) + coef_bytes
+    if dec.orientation != 1 && pixels * 8 > decoding {
+        return pixels * 8
+    }
+    return decoding
 }
 
 fn jpegScaled(n: usize, scale: usize) usize {

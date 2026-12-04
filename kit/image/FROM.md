@@ -194,3 +194,27 @@ already free on every error path. The bad-input corpus
 and `wpt_undecodable.png` are dweller's `browser/tests/fuzz/image/` files
 of those names, unchanged; the rest of `testdata/bad/` is made by
 `testdata/bad/make_bad.py` (new).
+
+## Changes in P5.S7b (the peak of an EXIF-oriented JPEG)
+
+`decodeJpegScaled` held the planes and the coefficients until it
+returned, so the turned copy that `jpegOrient` makes for an EXIF
+orientation other than 1 was live with them, and the peak passed what
+`jpegScale` keeps within `MAX_DECODED_BYTES` by (4 - components) bytes a
+pixel. dweller `b3f80e4` (`browser/image/jpeg.aye`, `decodeJpeg`) has the
+same order. Changed:
+
+- `jpeg.aye`, `decodeJpegScaled`: the coefficients are freed after
+  `jpegFinish`, the planes after `jpegOutput`, so only the image is live
+  when `jpegOrient` runs. The decoder's initial value moved to the new
+  `jpegNewDecoder` (unchanged), so the test can read a frame header the
+  same way.
+- `jpeg-scale.aye`: the sum `jpegScale` checks is the new
+  `jpegCountedBytes`; with an orientation read before the frame it is at
+  least the image and its turned copy, 8 bytes a pixel. Only gray needs
+  it (1 byte of samples a pixel: 5 + planes is less than 8); for 3 or 4
+  components the decode's own sum is larger.
+- `bad_test.aye`, "EXIF orientation: the turned copy stays within what
+  jpegScale counts": `jpeg_exif_6.jpg`, and `jpeg_gray_q90.jpg` with that
+  file's APP1 put in. Before: 912 bytes peak against 846 counted (RGB),
+  then, with the frees only, 9,600 against 7,280 (gray).

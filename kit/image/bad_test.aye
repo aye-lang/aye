@@ -196,3 +196,79 @@ test "bad inputs: the largest allocation of the corpus stays within the header's
     @expect(run.peak <= decodeBound(data))
     @expect(run.peak <= MAX_DECODED_BYTES)
 }
+
+// What `jpegScale` counts for the JPEG `data` decoded at full size: its
+// frame header (after any EXIF orientation before it) read into a
+// decoder, as `decodeJpegScaled` does.
+fn jpegCountedFor(a: Allocator, data: []u8) !usize {
+    var dec = jpegNewDecoder(MAX_SIDE)
+    var pos: usize = 2
+    while pos + 4 <= data.len && data[pos] == 0xFF {
+        let m = data[pos + 1]
+        let seg = (data[pos + 2] as usize << 8) | data[pos + 3] as usize
+        let body = data[pos + 4..pos + 2 + seg]
+        pos += 2 + seg
+        if m == 0xE1 && dec.orientation == 1 {
+            dec.orientation = jpegExifOrientation(body)
+        }
+        if m == 0xC0 || m == 0xC1 || m == 0xC2 {
+            try jpegFrame(&mut dec, a, body, m == 0xC2)
+            a.free(dec.plane)
+            var coef_bytes: usize = 0
+            if dec.progressive {
+                coef_bytes = dec.coefs.len * 2
+                a.free(dec.coefs)
+            }
+            return jpegCountedBytes(&dec, dec.scale, coef_bytes)
+        }
+    }
+    @expect(false)
+    return 0
+}
+
+// `jpegExifOrientation`'s APP1 segment of `from` put right after the SOI
+// of `to`.
+fn withExifOf(a: Allocator, from: []u8, to: []u8) ![]mut u8 {
+    var pos: usize = 2
+    while from[pos + 1] != 0xE1 {
+        pos += 2 + ((from[pos + 2] as usize << 8) | from[pos + 3] as usize)
+    }
+    let seg = 2 + ((from[pos + 2] as usize << 8) | from[pos + 3] as usize)
+    var out = std.text.Builder.init(a)
+    try out.append(to[0..2])
+    try out.append(from[pos..pos + seg])
+    try out.append(to[2..])
+    return out.toOwned()
+}
+
+// The peak of a decode with `name`'s bytes, against what `jpegScale`
+// counted for it.
+fn expectPeakCounted(a: Allocator, name: []u8, data: []u8) !void {
+    let counted = try jpegCountedFor(a, data)
+    let run = try badDecode(a, data)
+    if run.peak > counted {
+        @print(name)
+        @print(": peak bytes ")
+        @print(run.peak)
+        @print(", counted by jpegScale ")
+        @println(counted)
+    }
+    @expect(run.peak <= counted)
+}
+
+test "EXIF orientation: the turned copy stays within what jpegScale counts" {
+    // Orientation 6 makes a turned copy of the image; the planes and
+    // coefficients must be gone by then, or the peak passes the bytes
+    // `jpegScale` kept within MAX_DECODED_BYTES.
+    let a = @testAllocator()
+    let rgb = try readFixture(a, "jpeg_exif_6.jpg")
+    defer a.free(rgb)
+    try expectPeakCounted(a, "jpeg_exif_6.jpg", rgb)
+    // Gray: one byte of samples a pixel, so the image and its copy (8
+    // bytes a pixel) are more than the samples, planes and image.
+    let gray = try readFixture(a, "jpeg_gray_q90.jpg")
+    defer a.free(gray)
+    let gray6 = try withExifOf(a, rgb, gray)
+    defer a.free(gray6)
+    try expectPeakCounted(a, "jpeg_gray_q90.jpg with orientation 6", gray6)
+}

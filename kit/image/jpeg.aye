@@ -189,32 +189,7 @@ fn decodeJpegScaled(alloc: Allocator, data: []u8, max_side: usize) ImageError!Im
     if data.len < 4 || data[0] != 0xFF || data[1] != 0xD8 {
         return ImageError.Invalid
     }
-    var dec = JpegDecoder {
-        width: 0,
-        height: 0,
-        ncomp: 0,
-        comps: [4]JpegComp{jpegEmptyComp(), jpegEmptyComp(), jpegEmptyComp(), jpegEmptyComp()},
-        hmax: 1,
-        vmax: 1,
-        mcus_x: 0,
-        mcus_y: 0,
-        quant: @zeroed([256]f32),
-        quant_defined: [4]bool{false, false, false, false},
-        dc: [4]JpegHuff{jpegEmptyHuff(), jpegEmptyHuff(), jpegEmptyHuff(), jpegEmptyHuff()},
-        ac: [4]JpegHuff{jpegEmptyHuff(), jpegEmptyHuff(), jpegEmptyHuff(), jpegEmptyHuff()},
-        restart: 0,
-        adobe: -1,
-        // Empty until the frame header gives the size.
-        plane: []mut u8{},
-        has_frame: false,
-        scans: 0,
-        progressive: false,
-        coefs: []mut i16{},
-        eobrun: 0,
-        orientation: 1,
-        scale: 1,
-        max_side: max_side,
-    }
+    var dec = jpegNewDecoder(max_side)
     defer if dec.has_frame {
         alloc.free(dec.plane)
         if dec.progressive {
@@ -281,15 +256,54 @@ fn decodeJpegScaled(alloc: Allocator, data: []u8, max_side: usize) ImageError!Im
     if dec.scans == 0 {
         return ImageError.Invalid
     }
+    // Each buffer is freed once the next step no longer needs it, so a
+    // turned copy (EXIF orientation) is made with only the image live,
+    // within what `jpegScale` counted.
     if dec.progressive {
         jpegFinish(&mut dec)
+        alloc.free(dec.coefs)
+        dec.coefs = []mut i16{}
+        dec.progressive = false
     }
     let bmp = try jpegOutput(&dec, alloc)
+    alloc.free(dec.plane)
+    dec.plane = []mut u8{}
+    dec.has_frame = false
     if dec.orientation == 1 {
         return bmp
     }
     defer bmp.deinit(alloc)
     return jpegOrient(alloc, &bmp, dec.orientation)
+}
+
+// A decoder before any marker is read.
+fn jpegNewDecoder(max_side: usize) JpegDecoder {
+    return JpegDecoder {
+        width: 0,
+        height: 0,
+        ncomp: 0,
+        comps: [4]JpegComp{jpegEmptyComp(), jpegEmptyComp(), jpegEmptyComp(), jpegEmptyComp()},
+        hmax: 1,
+        vmax: 1,
+        mcus_x: 0,
+        mcus_y: 0,
+        quant: @zeroed([256]f32),
+        quant_defined: [4]bool{false, false, false, false},
+        dc: [4]JpegHuff{jpegEmptyHuff(), jpegEmptyHuff(), jpegEmptyHuff(), jpegEmptyHuff()},
+        ac: [4]JpegHuff{jpegEmptyHuff(), jpegEmptyHuff(), jpegEmptyHuff(), jpegEmptyHuff()},
+        restart: 0,
+        adobe: -1,
+        // Empty until the frame header gives the size.
+        plane: []mut u8{},
+        has_frame: false,
+        scans: 0,
+        progressive: false,
+        coefs: []mut i16{},
+        eobrun: 0,
+        orientation: 1,
+        scale: 1,
+        max_side: max_side,
+    }
 }
 
 fn jpegEmptyComp() JpegComp {
