@@ -65,10 +65,30 @@ fn load(path: &str) -> Result<Modules, String> {
     Ok(modules)
 }
 
+fn module_header_path(files: &[(String, String)]) -> Option<PathBuf> {
+    let mut sources = files.iter().map(|(name, _)| Path::new(name));
+    let first = sources.next()?;
+    if sources.next().is_none() {
+        return Some(first.to_owned());
+    }
+    let dir = first.parent()?;
+    let name = ManifestFile::read(dir)
+        .ok()
+        .flatten()
+        .and_then(|manifest| manifest.name())
+        .or_else(|| {
+            let canonical = dir.canonicalize().ok()?;
+            canonical.file_name()?.to_str().map(str::to_owned)
+        })?;
+    Some(dir.join(format!("{name}.aye")))
+}
+
 /// The documentation text of one module's files, as `signatures` prints it
 /// after the module's header line.
 fn module_text(files: &[(String, String)]) -> Result<String, String> {
-    let mut out = String::new();
+    let header_path = module_header_path(files);
+    let mut header = String::new();
+    let mut declarations = String::new();
     for (name, text) in files {
         let scan = fmt::scan(text).map_err(|errs| {
             let names = std::slice::from_ref(name);
@@ -77,9 +97,14 @@ fn module_text(files: &[(String, String)]) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join("\n")
         })?;
-        file_doc(&scan, &mut out);
+        let has_code = code_lines(&scan);
+        if Some(Path::new(name)) == header_path.as_deref() {
+            module_header(&scan, &has_code, &mut header);
+        }
+        file_declarations(&scan, &has_code, &mut declarations);
     }
-    Ok(out)
+    declarations.insert_str(0, &header);
+    Ok(declarations)
 }
 
 /// The documentation of the modules at `path`: `std` (every std module) or
@@ -257,6 +282,7 @@ fn collect(
     for p in entries
         .iter()
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "aye"))
+        .filter(|p| !p.as_os_str().as_encoded_bytes().ends_with(b"_test.aye"))
     {
         let file = p.to_string_lossy().into_owned();
         let text =
@@ -296,8 +322,7 @@ pub(crate) fn code_lines(scan: &Scan) -> Vec<bool> {
     has
 }
 
-fn file_doc(scan: &Scan, out: &mut String) {
-    let has_code = code_lines(scan);
+fn module_header(scan: &Scan, has_code: &[bool], out: &mut String) {
     let comment_only = |l: usize| !has_code[l] && scan.comments[l - 1].is_some();
     // The leading comment block, if a blank line ends it.
     let mut l = 1;
@@ -314,8 +339,11 @@ fn file_doc(scan: &Scan, out: &mut String) {
             out.push('\n');
         }
     }
+}
+
+fn file_declarations(scan: &Scan, has_code: &[bool], out: &mut String) {
     let doc = |line: u32, indent: &str, out: &mut String| {
-        for c in doc_above(scan, &has_code, line) {
+        for c in doc_above(scan, has_code, line) {
             out.push_str(indent);
             out.push_str(&c);
             out.push('\n');
@@ -329,7 +357,7 @@ fn file_doc(scan: &Scan, out: &mut String) {
         }
         out.push('\n');
         doc(d[0].line, "", out);
-        out.push_str(&render_decl(scan, &has_code, d, false));
+        out.push_str(&render_decl(scan, has_code, d, false));
         out.push('\n');
     }
 }

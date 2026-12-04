@@ -83,7 +83,12 @@ signatures without bodies, fields and variants, pub methods, and the first
 line of each declaration's `///` doc comment, grouped by module; `--full`
 prints the whole comments. It takes several paths and prints each in the
 order given, as one call each would (`aye doc --signatures std.http std.json`).
-It is meant as context for an AI agent next to `aye spec`. `aye doc --html <path> [-o <dir>]` writes the same
+The module overview comes first. Put it in a leading `//` block followed by
+a blank line in `<module>.aye`. The module name comes from its manifest
+or directory name. A module with a single source file uses that file.
+Directory and dependency documentation skip `*_test.aye` files.
+
+`aye doc --html <path> [-o <dir>]` writes the same
 documentation as static HTML (an `index.html` that links every module and one page per
 module; one embedded stylesheet, no scripts) into `<dir>`, `doc` by default.
 
