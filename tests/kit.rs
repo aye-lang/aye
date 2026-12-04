@@ -28,7 +28,7 @@
 //!   `; 0 failed;`.
 //! - `tensor_doc_signatures`: in an app with
 //!   `tensor = { path = "<repository>/kit/tensor" }`, `aye doc --signatures
-//!   tensor` prints `TensorError`, `Rng` and `Param`, each under a `///`
+//!   tensor` prints `TensorError`, `Rng`, `Param` and `Tape`, each under a `///`
 //!   line.
 
 use std::path::{Path, PathBuf};
@@ -279,7 +279,7 @@ fn tensor_units() {
 }
 
 /// The declarations of the tensor package so far (decision 4's draft, as
-/// far as P6.S2 builds it), as `aye doc --signatures` prints them.
+/// far as P6.S3 builds it), as `aye doc --signatures` prints them.
 const TENSOR_API: &[&str] = &[
     "pub error TensorError { OutOfMemory, Shape, Invalid }",
     "pub struct Rng {",
@@ -289,6 +289,10 @@ const TENSOR_API: &[&str] = &[
     "pub struct Param {",
     "pub fn init(alloc: Allocator, rows: usize, cols: usize, rng: *mut Rng) TensorError!Param",
     "pub fn deinit(self: *mut Self, alloc: Allocator)",
+    "pub struct Tape {",
+    "pub fn init(alloc: Allocator) Tape",
+    "pub fn reset(self: *mut Self)",
+    "pub fn deinit(self: *mut Self)",
 ];
 
 #[test]

@@ -1,0 +1,166 @@
+import std.list.List
+import std.mem.Allocator
+
+/// One training step's graph and every intermediate: memory grows to the largest step, then `reset` reuses it. Free with `deinit`.
+pub struct Tape {
+    // Where every tensor of the step lives (decision 3: not std.heap.Arena).
+    mem: StepMemory
+    // The operations of the step, in order; cleared, not freed, at `reset`.
+    nodes: List(TapeNode)
+    // The number of `reset`s so far. A `Var` will carry the step it was
+    // made in, so a `Var` from before the last `reset` is `Invalid`.
+    step: u64
+
+    /// An empty tape; it allocates from `alloc` only while a step is larger than every earlier one.
+    pub fn init(alloc: Allocator) Tape {
+        return Tape { mem: StepMemory.init(alloc), nodes: List(TapeNode).init(alloc), step: 0 }
+    }
+
+    /// Forgets the graph; every `Var` and `value()` slice of the step is invalid after it. Keeps the memory.
+    pub fn reset(self: *mut Self) {
+        self.nodes.clear()
+        self.mem.reset()
+        self.step += 1
+    }
+
+    /// Frees all the tape's memory; params are not touched.
+    pub fn deinit(self: *mut Self) {
+        self.nodes.deinit()
+        self.mem.deinit()
+    }
+
+    // The allocator of the step's tensors: memory valid until `reset`,
+    // whose `free` does nothing.
+    fn stepAllocator(self: *mut Self) Allocator {
+        return &mut self.mem
+    }
+}
+
+// One recorded operation. P6.S4 gives it its kinds, operands and output.
+struct TapeNode {
+    op: u32
+    a: usize
+    b: usize
+}
+
+// The step's memory, a bump allocator. A block from the backing allocator
+// is kept across steps; a step that does not fit takes overflow chunks
+// from the backing allocator, and the next `reset` frees them and replaces
+// the block by one of the step's size. The block and the chunks are slices
+// of 16-byte vectors, so their start is aligned to 16, the most an
+// allocator is asked for.
+struct StepMemory {
+    backing: Allocator
+    // Kept across steps; empty until the first `reset` after a step.
+    block: []mut simd[4]f32
+    // The step's overflow chunks, freed with their list at `reset`.
+    chunks: List([]mut simd[4]f32)
+    // The block or chunk being filled, and the bytes used of it.
+    region: []mut simd[4]f32
+    used: usize
+    // The bytes the step so far takes when laid out in one block from 0.
+    need: usize
+
+    fn init(backing: Allocator) StepMemory {
+        return StepMemory {
+            backing: backing,
+            block: []mut simd[4]f32{},
+            chunks: List([]mut simd[4]f32).init(backing),
+            region: []mut simd[4]f32{},
+            used: 0,
+            need: 0,
+        }
+    }
+
+    fn alloc(self: *mut Self, size: usize, align: usize) ?[*]u8 {
+        // Larger than any allocator gives; also keeps the sums below from
+        // wrapping.
+        if size > maxRequest || self.need > maxRequest {
+            return null
+        }
+        let a = if align > 16 { 16 } else if align == 0 { 1 } else { align }
+        let need = alignUp(self.need, a) + size
+        let start = alignUp(self.used, a)
+        if start + size <= self.region.len * 16 {
+            self.used = start + size
+            self.need = need
+            return bytesOf(self.region, start, size)
+        }
+        // A chunk at least as large as the step so far, so a step makes
+        // a number of chunks logarithmic in its size.
+        var bytes = alignUp(size, 16)
+        if bytes < self.need {
+            bytes = alignUp(self.need, 16)
+        }
+        if bytes < minChunk {
+            bytes = minChunk
+        }
+        let chunk = self.backing.alloc(@splat(simd[4]f32, 0.0), bytes / 16) catch |e| {
+            return null
+        }
+        self.chunks.append(chunk) catch |e| {
+            self.backing.free(chunk)
+            return null
+        }
+        self.region = chunk
+        self.used = size
+        self.need = need
+        return bytesOf(chunk, 0, size)
+    }
+
+    // The step's memory is freed at `reset`, not one allocation at a time.
+    fn free(self: *mut Self, p: [*]u8, size: usize) {
+    }
+
+    fn reset(self: *mut Self) {
+        if self.chunks.len() > 0 {
+            for c in self.chunks.items() {
+                self.backing.free(c)
+            }
+            // Its buffer too: a steady step takes no chunk, and the block
+            // is then the only memory left besides the node list.
+            self.chunks.deinit()
+            // Free first, so the old and new block are not live together.
+            self.backing.free(self.block)
+            self.block = []mut simd[4]f32{}
+            // If this fails the block stays empty: the next step takes
+            // chunks again and its reset tries again.
+            if self.backing.alloc(@splat(simd[4]f32, 0.0), alignUp(self.need, 16) / 16) |b| {
+                self.block = b
+            } else |e| {
+            }
+        }
+        self.region = self.block
+        self.used = 0
+        self.need = 0
+    }
+
+    fn deinit(self: *mut Self) {
+        for c in self.chunks.items() {
+            self.backing.free(c)
+        }
+        self.chunks.deinit()
+        self.backing.free(self.block)
+        self.block = []mut simd[4]f32{}
+        self.region = []mut simd[4]f32{}
+        self.used = 0
+        self.need = 0
+    }
+}
+
+// The smallest overflow chunk, in bytes.
+let minChunk: usize = 65536
+
+// No request is larger: half the address space.
+let maxRequest: usize = ~(0 as usize) >> 1
+
+// `n` rounded up to a multiple of `a`, a power of two.
+fn alignUp(n: usize, a: usize) usize {
+    return (n + a - 1) & ~(a - 1)
+}
+
+// The `size` bytes at byte `start` of `region`.
+fn bytesOf(region: []mut simd[4]f32, start: usize, size: usize) [*]u8 {
+    let p = @ptrCast([*]u8, region.ptr)
+    return p[start..start + size].ptr
+}
