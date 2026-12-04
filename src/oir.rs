@@ -987,6 +987,7 @@ impl<'a> Lower<'a> {
                 cond,
                 capture,
                 body,
+                ..
             } => {
                 let mut b = Vec::new();
                 let (c, val) = match capture {

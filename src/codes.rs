@@ -843,7 +843,7 @@ pub fn main() {
 }
 E0050 = 50 {
     "missing return",
-    "A function with a return type must end every path with `return`.",
+    "A function with a return value cannot fall through. Return a value on each path that comes back; a final `while true` with no break targeting it never falls through.",
     r#"fn sign(x: i32) i32 {
     if x < 0 {
         return -1
@@ -2693,7 +2693,7 @@ pub fn main() {
 }
 E0125 = 125 {
     "`noreturn` function that returns",
-    "A function declared `noreturn` never comes back to its caller, so a call to it ends a block like `return`. Its body must not reach its end or a `return`: end every path with a call to another `noreturn` function (such as `std.os.exit`) or `unreachable`.",
+    "A function declared `noreturn` never comes back to its caller, so a call to it ends a block like `return`. Its body must not reach its end or a `return`: a `noreturn` call, `unreachable` or a `while true` loop with no break targeting it ends the path.",
     r#"fn die(msg: []u8) noreturn {
     @println(msg)
 }

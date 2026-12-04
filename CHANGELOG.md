@@ -53,6 +53,8 @@ may still change between minor versions.
 
 ### Compiler
 
+- A value-returning or `noreturn` function can end in a `while true` loop
+  when no `break` targets that loop.
 - A panic, a leak report, an error trace or a failed `@expect` in the
   2049th or a later file of a program names its file again. The file's
   index shared an `int` with the line and overflowed it, so the report

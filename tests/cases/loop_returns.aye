@@ -1,0 +1,20 @@
+fn waitForever() noreturn {
+    while true {
+        while true {
+            break
+        }
+    }
+}
+
+fn choose(ready: bool) i32 {
+    while true {
+        if ready {
+            return 7
+        }
+        continue
+    }
+}
+
+pub fn main() {
+    @println(choose(true))
+}

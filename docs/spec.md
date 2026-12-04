@@ -227,15 +227,15 @@ pub fn main() {
 ```
 
 - Parameters are `name: Type` and immutable. The return type follows `)`;
-  none means the function returns nothing. A function with a return type
-  must `return` a value on every path. In a function that returns nothing
+  none means the function returns nothing. Each returning path in a
+  value-returning function needs a value. In a function that returns nothing
   (or `E!void`), `return f()` of a call that returns nothing calls it and
   returns.
 - The return type `noreturn` declares a function that never comes back:
   a call to it ends a block like `return`, so `fn check(n: i64) bool`
   may end with `die("negative")` and no `return` after it. Its body must
-  end every path with a call to a `noreturn` function (`std.os.exit` is
-  one) or `unreachable`, and has no `return` (E0125). Where a value is
+  end in a `noreturn` call, `unreachable`, or a `while true` loop without
+  a targeting `break`. A `return` is E0125. Where a value is
   expected, such a call gives none and fits any type: `x orelse
   die("..")`, `x catch die("..")` and `_ => die("..")` in a `match` that
   produces a value.
@@ -2621,8 +2621,7 @@ end. The edits of one diagnostic are applied together.
   without parentheses; a shift amount has the type of the shifted value.
 - `let x = if c { 1 } else { 2 }` works (`else` required), but a branch
   holds one expression: no statements before it, unlike Rust.
-- A function with a return type needs a `return` at the end of every path;
-  a `while true { }` loop does not count, so add a final `return` after it.
+- A final `while true` needs no trailing `return` unless a `break` exits it.
 - Enum values are always qualified: `Color.Red`, never `.Red` (patterns use
   `.Red`). Enums with payloads, arrays and slices have no `==`.
 - An error union cannot be stored: `let r = f()` for `f() E!T` is an error;
