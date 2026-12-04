@@ -52,31 +52,51 @@ Decided the same day:
 - **K6 release.** A tagged release with the kit, and a written promise
   of what does not change in the core language.
 
-## State now (2026-12-04, 12:00 SGT)
+## State now: handed over (2026-12-04, 12:00 SGT)
 
-Read this before taking a card: the cards below were written before the
-work, and this section says what has changed since. `main` is at
-`1f89eef`.
+The session that ran this plan stopped here at the user's word; whoever
+reads this carries all of it to the end. Read this section before any
+card: the cards below were written before the work, and this section
+says what has changed since and the rules the cards do not carry.
+`main` was at `d8dad55` when this was written.
 
-**In flight. Do not push to these branches; each is driven by one
-session, one card at a time.**
+### Where each branch stands
 
-| Branch | Made from | Done | Running now | Left |
-|---|---|---|---|---|
-| `kit-image` (P5) | `main` | P5.S2 to S11b (head `9be90a9`) | P5.S11c: the second measured round of `thumb` (cloud) | P5.S12, P5.S12b (conditional), P5.S13 (merge) |
-| `kit-tensor` (P6) | `kit-image`, not `main` | P6.S2 to S4 (head `d3f666d`) | P6.S5: `backward` and the finite-difference checks (cloud) | P6.S6 to S14 |
+| Branch | Made from | Done | Left, in order |
+|---|---|---|---|
+| `kit-image` (P5) | `main` | P5.S2 to S11b (head `9be90a9`) | P5.S11c, P5.S12, P5.S12b (conditional), P5.S13 (merge) |
+| `kit-tensor` (P6) | `kit-image`, not `main` | P6.S2 to S4 (head `d3f666d`) | P6.S5 to P6.S14 |
+
+**Two cloud sessions were still running at the hand-over, and each will
+push one more commit.** Look at the branch head before working on it:
+
+- `kit-image`: a commit whose subject starts with `P5.S11c: ` (started
+  03:54 UTC; the second measured round of `thumb`, it changes only
+  `docs/aye-compare.md` and `docs/aye-eval.md`).
+- `kit-tensor`: a commit whose subject starts with `P6.S5: ` (started
+  03:56 UTC; `Tape.backward` and the gradient checks).
+
+If the head already has that subject, the step is done: read its commit
+body and go on. If it does not by 05:30 UTC, the session died: do that
+step yourself (P6.S5 from its card; P5.S11c from "Steps added to P5"
+below). Until then, `git pull --rebase` before every push to that
+branch, or start with the list "From `main`" below, which touches
+neither branch.
 
 `kit-tensor` was made from `kit-image` because both packages share
 `tests/kit.rs`, `scripts/eval.py`, `scripts/bench/compare.sh` and
 `scripts/setup-ubuntu.sh`, which exist only on `kit-image` until it
-merges. `kit-image` merges first; `kit-tensor` then takes `main`.
+merges. `kit-image` merges first; `kit-tensor` then merges `main` into
+itself and goes on. `docs/` on both branches is older than `main`: read
+the design and the cards from `main`, and merge `main` into a branch
+before its documents are edited (P5.S12, P6.S13).
 
-**Steps added to P5 after its cards were written** (each is a commit on
-`kit-image`, and its commit body is its report):
+### Steps added to P5 after its cards were written
+
+Each is a commit on `kit-image`; its commit body is its report.
 
 - P5.S5b: `encodePng` picks a filter per row (39% to 45% fewer bytes).
-- P5.S7b: the JPEG planes are freed before the EXIF turn (the peak
-  stays inside what the cap counts).
+- P5.S7b: the JPEG planes are freed before the EXIF turn.
 - P5.S8b: the core of `aye spec` says a dependency's signatures are read
   with `aye doc --signatures <dependency>`.
 - P5.S9 was split: S9a (the eval plumbing, the Go reference), S9b (the
@@ -87,14 +107,79 @@ merges. `kit-image` merges first; `kit-tensor` then takes `main`.
 - P5.S11b: `dimensions` and `thumbnail`. The first measured round
   showed that two of three Aye agents took the heavy `decode`, and that
   `fit` of a `decodeScaled` image is off by one pixel for some sizes.
-  This reverses decision 5's rejection of a `thumbnail` convenience. The
-  check gained a tenth good input, `wide.jpg` 1000x501.
-- P5.S11c: all four languages measured again on the new check; both
-  rounds stay in `docs/aye-compare.md`.
+  This reverses decision 5's rejection of a `thumbnail` convenience
+  (P5.S12 must write that into `docs/decisions.md`). The check gained a
+  tenth good input, `wide.jpg` 1000x501.
+- P5.S11c: the four languages measured again on the new check, three
+  runs each, by the method of the card P5.S11; `docs/aye-compare.md`
+  keeps the first round word for word and adds a second round that says
+  what changed between them and why; where Aye is behind comes first.
 
-**Free to take, each from `main` on a branch of its own** (none touches
-`kit/`, `tests/kit.rs`, `tests/eval/thumb/`, `scripts/eval.py` or
-`scripts/bench/`, so none collides with the two branches above):
+### Rules every step followed that the cards do not say
+
+- **Tests first.** Write the tests, run them, and put in the commit body
+  which failed before the code and with what message. After the code,
+  break the new rule once on purpose, see a test fail, restore.
+- **Expected values come from outside the code under test**: arithmetic
+  by hand, or a few lines of C or Python in `/tmp`. Never the package's
+  own output.
+- **Every allocation fails once**: new code that allocates gets a
+  `std.testing.checkAllocationFailures` test.
+- **Format.** `cargo test --release --test fmt` is part of every verify
+  (CI checks that every tracked `.aye` file is formatted, and
+  `tests/kit.rs` with rustfmt). P9 once failed CI on this alone.
+- **`tests/kit.rs` pins the public names** of each package (`IMAGE_API`,
+  `TENSOR_API`): a step that adds a public line adds it there.
+- **First doc lines are the API.** `aye doc --signatures <package>`
+  prints only the first doc-comment line of each declaration, and that
+  is all an agent reads. It must say who frees, what each error means,
+  and what is or is not done for the caller. No free-standing header
+  comment in a package file (item 1 below prints it into the output).
+- **Evidence about the language** goes into the commit body of each
+  step: `as` casts per 100 lines, the three lines hardest to write and
+  why, each compiler limit named. Do not work around a limit silently
+  and do not change the language for it (see "Not to change yet").
+- **Measured runs** (`scripts/eval.py`, the model under test is Sonnet
+  through `claude -p`, restricted mode): no reruns whatever the result;
+  the same model and prompts for every language; a prompt names no API
+  function and gives no hint on the algorithm; other languages may read
+  their standard library and what a task's `readable.<lang>` lists. When
+  the kit, the spec or the check changes because of a result, every
+  language is measured again and both rounds stay in the document, with
+  what changed between them. Twelve runs cost about 2 USD. A machine
+  without the `claude` command cannot do these steps.
+- **Numbers.** Every claim in `docs/aye-compare.md` carries its number;
+  differences inside the spread between passes of one session (5% to
+  18% seen on the cloud VM) are not a lead; where Aye is behind is said
+  first.
+- **The commit body is the report**: each verify command with its result
+  line, what failed before, what was decided and why, where the card or
+  the design was wrong (file and function), open questions.
+
+### Merging
+
+- Never push `main`. A pull request, every CI job green, squash merge.
+  A pull request that changes only documents starts no CI.
+- The `downstream` job (dweller built and tested with this compiler)
+  runs only on pushes to `main`. For a change to `src/` or `std/`, run
+  it on the branch first:
+  `gh api -X POST repos/aye-lang/aye/actions/workflows/ci.yml/dispatches -f ref=<branch>`.
+- After a merge, follow the CI run on `main` to its end before the next
+  merge. `main` was red once because nobody looked.
+- macOS jobs are often cancelled with "the job was not acquired by a
+  runner": rerun the cancelled jobs (`gh run rerun <id> --failed`); a
+  cancelled job is not a pass. A new push to `main` cancels the run of
+  the push before it.
+- Read a run's own conclusion (`gh api repos/aye-lang/aye/actions/runs/<id> --jq .conclusion`);
+  the job list answers 502 at times, and an empty list is not green.
+- dweller is read, never changed, by P5 and P6. Its `main` takes pull
+  requests through a merge queue.
+
+### From `main`, each on a branch of its own
+
+None touches `kit/`, `tests/kit.rs`, `tests/eval/thumb/`,
+`scripts/eval.py` or `scripts/bench/`, so none collides with the two
+branches above.
 
 1. `aye doc --signatures <module>` prints the leading comment block of
    every file of the module, `*_test.aye` files included, and the
@@ -116,21 +201,25 @@ merges. `kit-image` merges first; `kit-tensor` then takes `main`.
 6. K3's open half: a stale pointer into a grown `List` is caught in
    debug mode only (by the bounds check), not in `safe` or `fast`.
 
-**Not to change yet.** Evidence about the language is being collected
-by both packages and is decided once, in P5.S12 and P6.S13, on the
-whole list: `try` on a method chain needs parentheses
-(`try (try a.f()).g()`); `std.math` is f64 only; no truncating cast, no
-rotate, no checked multiply, no integer maximum constant; a struct's
-methods must all be in its body; a top-level name of one file forbids
-the same local name in every file of the module; no pointer-to-integer
-conversion and no aligned allocation; casts at 8 to 9 per 100 lines of
-numeric code. A change to any of these before those two cards is out of
-order.
+### Not to change yet
 
-**After `kit-image` merges** (not before: they change `kit/image/`):
-PNG decode by rows (the PNG peak is the largest of the five programs
-measured, 62.8 MB against 39.7 to 60.2), and a dynamic-Huffman deflate
-for `encodePng` (PNG bytes 33% to 38% above Go's and Zig's).
+Evidence about the language is collected by both packages and decided
+once, in P5.S12 and P6.S13, on the whole list: `try` on a method chain
+needs parentheses (`try (try a.f()).g()`); `std.math` is f64 only; no
+truncating cast, no rotate, no checked multiply, no integer maximum
+constant; a struct's methods must all be in its body; a top-level name
+of one file forbids the same local name in every file of the module; no
+pointer-to-integer conversion and no aligned allocation; casts at 8 to
+9 per 100 lines of numeric code. A change to any of these before those
+two cards is out of order.
+
+### After `kit-image` merges
+
+Not before, they change `kit/image/`: PNG decode by rows (the PNG peak
+was the largest of the five programs measured, 62.8 MB against 39.7 to
+60.2), and a dynamic-Huffman deflate for `encodePng` (PNG bytes 33% to
+38% above Go's and Zig's). Then P7 (K6): a tagged release with the kit
+and a written promise of what does not change in the core language.
 
 ## Phases
 
