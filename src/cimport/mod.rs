@@ -615,7 +615,7 @@ static SDKS: OnceLock<Mutex<HashMap<SdkKey, String>>> = OnceLock::new();
 
 /// `$SDKROOT`, else `xcrun --show-sdk-path`, asked once per process for each
 /// `DEVELOPER_DIR` and `PATH` (a failure, or an answer whose directory is
-/// gone, as after `xcode-select --switch`, is asked again next time).
+/// gone, as when that Xcode was moved or removed, is asked again next time).
 fn macos_sdk() -> Option<String> {
     if !cfg!(target_os = "macos") {
         return None;
@@ -858,10 +858,13 @@ End of search list.
         if first.is_some() {
             assert_eq!(XCRUN_SPAWNS.load(Ordering::Relaxed), spawns);
             // An answer whose directory is gone is asked again.
-            let key = (std::env::var_os("DEVELOPER_DIR"), std::env::var_os("PATH"));
-            let gone = "/nonexistent/aye-sdk".to_string();
-            SDKS.get().unwrap().lock().unwrap().insert(key, gone);
-            assert_eq!(macos_sdk(), first);
+            // With `SDKROOT` set, `xcrun` is never asked and there is no map.
+            if let Some(map) = SDKS.get() {
+                let key = (std::env::var_os("DEVELOPER_DIR"), std::env::var_os("PATH"));
+                let gone = "/nonexistent/aye-sdk".to_string();
+                map.lock().unwrap().insert(key, gone);
+                assert_eq!(macos_sdk(), first);
+            }
         }
     }
 }
