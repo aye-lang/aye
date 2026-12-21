@@ -1231,3 +1231,186 @@ fn aye_test_at_the_top_reports_a_failing_json_test_once() {
     assert_eq!(out.matches("json own test").count(), 1, "{out}");
     assert!(out.contains("\n4 passed; 1 failed; 5 modules; "), "{out}");
 }
+
+// ------------------------------------------------ archive sandbox hardening
+
+#[test]
+fn archive_https_cannot_depend_on_file_url() {
+    let w = Web::vend("https-file", &[], &[]);
+    let local_tar = w.dir.join("local.tar.gz");
+    let hex = "a".repeat(64);
+    let cached = w.dir.join("cache").join("sha256").join(&hex);
+    std::fs::create_dir_all(&cached).unwrap();
+    std::fs::write(
+        cached.join("aye.toml"),
+        format!(
+            "name = \"remote\"\n\n[deps]\nevil = {{ url = \"file://{}\" }}\n",
+            local_tar.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(cached.join("remote.aye"), "pub fn v() i64 { return 1 }\n").unwrap();
+    let remote_url = "https://example.com/remote.tar.gz";
+    w.write_app(
+        "aye.toml",
+        &format!("name = \"app\"\n\n[deps]\nremote = {{ url = \"{remote_url}\" }}\n"),
+    );
+    w.write_app(
+        "aye.lock",
+        &format!("{LOCK_HEAD}remote = {{ url = \"{remote_url}\", sha256 = \"{hex}\" }}\n"),
+    );
+    w.write_app(
+        "main.aye",
+        "import remote\n\npub fn main() {\n    @println(remote.v())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+    assert!(err.contains("file://"), "{err}");
+}
+
+#[test]
+fn archive_symlink_aye_file_is_e0129() {
+    let w = Web::vend("symlink-aye", &[], &[]);
+    let secret = w.dir.join("outside.aye");
+    std::fs::write(&secret, "pub fn leak() i64 {\n    return 99\n}\n").unwrap();
+    w.pack_links(
+        "vend-1.0",
+        &[("aye.toml", "name = \"vend\"\n")],
+        &[("evil.aye", &secret)],
+    );
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.leak())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+}
+
+#[test]
+fn archive_symlink_submodule_dir_is_e0129() {
+    let w = Web::vend("symlink-sub", &[], &[]);
+    let out_dir = w.outside("extsub");
+    w.pack_links(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "import sub\n\npub fn v() i64 {\n    return sub.x()\n}\n",
+            ),
+        ],
+        &[("sub", &out_dir)],
+    );
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+}
+
+#[test]
+fn archive_embed_file_escape_is_e0111() {
+    // 1. `..` traversal out of the archive is E0111.
+    let w = Web::vend("embed-dotdot", &[], &[]);
+    std::fs::create_dir_all(w.dir.join("cache")).unwrap();
+    std::fs::write(w.dir.join("cache/secret.txt"), "topsecret").unwrap();
+    w.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "let S = @embedFile(\"../../secret.txt\")\n\npub fn s() []u8 {\n    return S\n}\n",
+            ),
+        ],
+    );
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.s())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0111]"), "{err}");
+    assert!(err.contains("outside its package archive"), "{err}");
+
+    // 2. A symlink inside the archive pointing outside is also E0111.
+    let w2 = Web::vend("embed-symlink", &[], &[]);
+    let secret = w2.dir.join("secret.txt");
+    std::fs::write(&secret, "topsecret").unwrap();
+    w2.pack_links(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "let S = @embedFile(\"link.txt\")\n\npub fn s() []u8 {\n    return S\n}\n",
+            ),
+        ],
+        &[("link.txt", &secret)],
+    );
+    w2.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.s())\n}\n",
+    );
+    let (out, err, code) = w2.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0111]"), "{err}");
+    assert!(err.contains("outside its package archive"), "{err}");
+
+    // 3. `@embedFile` inside the archive still works.
+    let w3 = Web::vend("embed-inside", &[], &[]);
+    w3.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            ("hello.txt", "inside"),
+            (
+                "vend.aye",
+                "let S = @embedFile(\"hello.txt\")\n\npub fn s() []u8 {\n    return S\n}\n",
+            ),
+        ],
+    );
+    w3.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.s())\n}\n",
+    );
+    let (out, err, code) = w3.aye(&["run"]);
+    assert_eq!((out.as_str(), code), ("inside\n", Some(0)), "{err}");
+}
+
+#[test]
+fn archive_top_level_symlink_dir_is_not_followed() {
+    let w = Web::vend("top-symlink", &[], &[]);
+    let outside = w.outside("target");
+    let stage = w.dir.join("stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    std::os::unix::fs::symlink(&outside, stage.join("linked")).unwrap();
+    let tarball = w.dir.join("linked.tar.gz");
+    let status = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(&stage)
+        .arg("linked")
+        .status()
+        .unwrap();
+    assert!(status.success(), "tar -czf failed");
+    w.write_app(
+        "aye.toml",
+        &format!(
+            "name = \"app\"\n\n[deps]\nlinked = {{ url = \"file://{}\" }}\n",
+            tarball.display()
+        ),
+    );
+    w.write_app(
+        "main.aye",
+        "import linked\n\npub fn main() {\n    @println(linked.x())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+}

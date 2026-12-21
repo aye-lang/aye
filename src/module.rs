@@ -38,6 +38,8 @@ pub struct SourceFile {
     /// Part of a dependency, or a manifest (`aye.toml`): not tested by the
     /// program's tests, and `aye fix` never writes it.
     pub dep: bool,
+    /// Canonical root directory of the URL archive this file belongs to, if any.
+    pub archive: Option<PathBuf>,
 }
 
 /// std, embedded: (module, file name, source).
@@ -430,6 +432,8 @@ struct Pkg {
     /// Its `[deps]` keys with their packages; `None` when the dependency
     /// could not be had (already reported).
     keys: Vec<(String, Option<usize>)>,
+    /// Canonical root directory of the URL archive this package belongs to, if any.
+    archive: Option<PathBuf>,
 }
 
 struct Loader<'a> {
@@ -486,6 +490,7 @@ pub fn load(
             chain: String::new(),
             dir: base.to_path_buf(),
             keys: Vec::new(),
+            archive: None,
         }],
         cache,
         doc_tests,
@@ -798,6 +803,7 @@ impl Loader<'_> {
                     chain: p.chain.clone(),
                     dir: p.dir.clone(),
                     keys,
+                    archive: p.tree.map(|t| rooted.packages[t].id.clone()),
                 });
             }
         }
@@ -829,6 +835,21 @@ impl Loader<'_> {
         let files = if let Some(p) = pkg {
             let dir = self.dir_of(p, rel);
             let dep = p != 0;
+            let archive = self.pkgs[p].archive.clone();
+            if let Some(ref root) = archive
+                && let Ok(canon_dir) = std::fs::canonicalize(&dir)
+                && !canon_dir.starts_with(root)
+            {
+                self.report(Error::new(
+                    E0129,
+                    span,
+                    format!(
+                        "module `{path}` leads outside its archive; a package from an archive may use only files inside that archive"
+                    ),
+                ));
+                self.by_path.insert(path, None);
+                return None;
+            }
             match std::fs::read_dir(&dir) {
                 Ok(entries) => {
                     let mut paths: Vec<_> = entries
@@ -837,14 +858,28 @@ impl Loader<'_> {
                         .collect();
                     paths.sort();
                     let mut files = Vec::new();
-                    for p in paths {
-                        let name = p.to_string_lossy().into_owned();
-                        match std::fs::read_to_string(&p) {
+                    for fp in paths {
+                        let name = fp.to_string_lossy().into_owned();
+                        if let Some(ref root) = archive
+                            && let Ok(canon) = std::fs::canonicalize(&fp)
+                            && !canon.starts_with(root)
+                        {
+                            self.report(Error::new(
+                                E0129,
+                                span,
+                                format!(
+                                    "source file `{name}` leads outside its archive; a package from an archive may use only files inside that archive"
+                                ),
+                            ));
+                            continue;
+                        }
+                        match std::fs::read_to_string(&fp) {
                             Ok(text) => files.push(SourceFile {
                                 name,
                                 text,
                                 std: false,
                                 dep,
+                                archive: archive.clone(),
                             }),
                             Err(e) => self.report(Error::new(
                                 E0081,
@@ -867,6 +902,7 @@ impl Loader<'_> {
                         text: text.to_string(),
                         std: true,
                         dep: false,
+                        archive: None,
                     })
                     .collect(),
             )
@@ -1025,6 +1061,7 @@ impl Loader<'_> {
                                 text: imp.source,
                                 std: false,
                                 dep: false,
+                                archive: None,
                             };
                             let q = self.add_module(None, path.clone(), vec![file]);
                             // Not a module that `import` can find.

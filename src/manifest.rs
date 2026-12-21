@@ -61,6 +61,7 @@ impl ManifestFile {
                 text,
                 std: false,
                 dep: true,
+                archive: None,
             },
             dir: dir.to_path_buf(),
         }))
@@ -374,6 +375,7 @@ pub fn read_lock(dir: &Path) -> Result<Option<SourceFile>, String> {
         text,
         std: false,
         dep: true,
+        archive: None,
     }))
 }
 

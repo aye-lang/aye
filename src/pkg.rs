@@ -76,6 +76,9 @@ pub struct Package {
     /// The URL package whose archive's tree it is in (itself for a URL
     /// package); `None` for the developer's own tree.
     pub tree: Option<usize>,
+    /// True if this package (or its enclosing archive) came from an `https://`
+    /// URL; such packages may not depend on local `file://` URLs.
+    pub remote: bool,
 }
 
 impl Package {
@@ -139,6 +142,7 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEn
             keys: Vec::new(),
             manifest: Some(0),
             tree: None,
+            remote: false,
         }],
         files: vec![root],
         errors: Vec::new(),
@@ -191,8 +195,16 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEn
                 Source::Url(url) if bad => (url, true, To::Broken),
                 Source::Path(p) if bad => (p, false, To::Broken),
                 Source::Url(url) => {
-                    let to = url_dep(&mut g, &mut queue, &mut urls, &url, chain, span);
-                    (url, true, to)
+                    if g.packages[i].remote && url.starts_with("file://") {
+                        let msg = format!(
+                            "dependency `{chain}`: a package fetched over `https://` may not depend on a local `file://` URL (`{url}`)"
+                        );
+                        g.errors.push(Error::new(E0129, span, msg));
+                        (url, true, To::Broken)
+                    } else {
+                        let to = url_dep(&mut g, &mut queue, &mut urls, &url, chain, span);
+                        (url, true, to)
+                    }
                 }
                 Source::Path(p) => {
                     let tree = g.packages[i].tree;
@@ -258,12 +270,14 @@ fn path_dep(
             return To::Broken;
         }
     };
-    add_package(g, queue, id, dir, chain, tree, span)
+    let remote = tree.is_some_and(|t| g.packages[t].remote);
+    add_package(g, queue, id, dir, chain, tree, remote, span)
 }
 
 /// The package of the directory whose canonical form is `id`: a known one,
 /// or a new one named `chain` in the archive's tree `tree`, with its
 /// `aye.toml` read, and queued.
+#[allow(clippy::too_many_arguments)]
 fn add_package(
     g: &mut Graph,
     queue: &mut VecDeque<usize>,
@@ -271,9 +285,13 @@ fn add_package(
     dir: PathBuf,
     chain: String,
     tree: Option<usize>,
+    remote: bool,
     span: Span,
 ) -> To {
     if let Some(n) = g.packages.iter().position(|q| q.id == id) {
+        if remote {
+            g.packages[n].remote = true;
+        }
         return To::Package(n);
     }
     let manifest = match ManifestFile::read(&dir) {
@@ -294,6 +312,7 @@ fn add_package(
         keys: Vec::new(),
         manifest,
         tree,
+        remote,
     });
     queue.push_back(g.packages.len() - 1);
     To::Package(g.packages.len() - 1)
@@ -351,7 +370,8 @@ fn fetch_url(
             let id = std::fs::canonicalize(&got.dir).unwrap_or_else(|_| got.dir.clone());
             // A new URL package starts its own tree.
             let tree = Some(g.packages.len());
-            add_package(g, queue, id, got.dir, chain, tree, span)
+            let remote = url.starts_with("https://");
+            add_package(g, queue, id, got.dir, chain, tree, remote, span)
         }
         Err(fetch::Fail::Unavailable(why)) => {
             let msg = format!("dependency `{chain}`: {why}");

@@ -356,6 +356,7 @@ impl Root {
                 text,
                 std: false,
                 dep: false,
+                archive: None,
             });
         }
         Ok(Root {
@@ -383,6 +384,7 @@ impl Root {
                 text: src.to_string(),
                 std: false,
                 dep: false,
+                archive: None,
             }],
             base,
             doc_tests: false,
@@ -430,6 +432,7 @@ pub fn front_end(root: Root, need_main: Option<bool>) -> Checked {
         root.cache,
     );
     let names: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
+    let archives: Vec<Option<PathBuf>> = files.iter().map(|f| f.archive.clone()).collect();
     let diags = |errs: Vec<Error>| {
         let mut d: Vec<Diag> = errs.into_iter().map(|e| e.with_file(&names)).collect();
         d.sort_by_key(|d| (d.span.file, d.span.line, d.span.col));
@@ -446,11 +449,11 @@ pub fn front_end(root: Root, need_main: Option<bool>) -> Checked {
         });
         let layout = root.target.layout();
         let result = if root.members {
-            let (result, found) = sema::check_members(&ast, need_main, &names, layout);
+            let (result, found) = sema::check_members(&ast, need_main, &names, &archives, layout);
             members = found;
             result
         } else {
-            sema::check(&ast, need_main, &names, layout)
+            sema::check(&ast, need_main, &names, &archives, layout)
         };
         result.map_err(diags)
     });

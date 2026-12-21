@@ -1104,6 +1104,9 @@ struct Checker<'a> {
     optional_links: Vec<String>,
     /// The program's files, indexed by `Span::file`.
     files: Vec<String>,
+    /// Canonical archive root of each file (if loaded from a URL archive),
+    /// indexed by `Span::file`.
+    archives: Vec<Option<std::path::PathBuf>>,
     /// The target's integer widths.
     layout: Layout,
     /// The member accesses resolved so far, by the span of the member's
@@ -1124,9 +1127,10 @@ pub fn check(
     file: &ast::File,
     require_main: bool,
     files: &[String],
+    archives: &[Option<std::path::PathBuf>],
     layout: Layout,
 ) -> std::result::Result<Program, Vec<Error>> {
-    run(file, require_main, files, layout, None).0
+    run(file, require_main, files, archives, layout, None).0
 }
 
 /// Like `check`, and also the member accesses (`x.f`, `x.m()`) it
@@ -1136,12 +1140,20 @@ pub fn check_members(
     file: &ast::File,
     require_main: bool,
     files: &[String],
+    archives: &[Option<std::path::PathBuf>],
     layout: Layout,
 ) -> (
     std::result::Result<Program, Vec<Error>>,
     Vec<(Span, ResolvedMember)>,
 ) {
-    let (result, members) = run(file, require_main, files, layout, Some(Vec::new()));
+    let (result, members) = run(
+        file,
+        require_main,
+        files,
+        archives,
+        layout,
+        Some(Vec::new()),
+    );
     (result, members.unwrap_or_default())
 }
 
@@ -1149,11 +1161,13 @@ fn run(
     file: &ast::File,
     require_main: bool,
     files: &[String],
+    archives: &[Option<std::path::PathBuf>],
     layout: Layout,
     members: Members,
 ) -> (std::result::Result<Program, Vec<Error>>, Members) {
     let mut c = Checker {
         files: files.to_vec(),
+        archives: archives.to_vec(),
         structs: HashMap::new(),
         enums: HashMap::new(),
         sets: HashMap::from([(ALLOC_ERROR.to_string(), vec!["OutOfMemory".to_string()])]),
@@ -7850,6 +7864,32 @@ impl<'a> Checker<'a> {
             .unwrap_or(std::path::Path::new(""))
             .join(&path);
         let shown = full.to_string_lossy().into_owned();
+        if let Some(Some(root)) = self.archives.get(span.file as usize) {
+            let escapes = match std::fs::canonicalize(&full) {
+                Ok(c) => !c.starts_with(root),
+                Err(_) => {
+                    if full.symlink_metadata().is_ok() {
+                        true
+                    } else {
+                        let base = std::path::Path::new(file)
+                            .parent()
+                            .unwrap_or(std::path::Path::new(""));
+                        let canon_base =
+                            std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+                        !crate::pkg::normalize(&canon_base.join(&path)).starts_with(root)
+                    }
+                }
+            };
+            if escapes {
+                return err(
+                    E0111,
+                    arg.span,
+                    format!(
+                        "`@embedFile` cannot read `{shown}`: path leads outside its package archive"
+                    ),
+                );
+            }
+        }
         if full.is_dir() {
             return err(
                 E0111,

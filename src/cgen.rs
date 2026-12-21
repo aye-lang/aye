@@ -670,12 +670,32 @@ typedef struct __attribute__((aligned(16))) aye_alloc_hdr {
     int line, col, free_line, free_col;
     uint64_t state; /* AYE_LIVE or AYE_FREED */
 } aye_alloc_hdr;
+#ifndef __wasm32__
+extern int aye_rt_sched_yield(void) __asm__(AYE_SYM("sched_yield"));
+#endif
 typedef struct aye_General {
     aye_alloc_hdr *head, *tail;   /* live blocks, oldest first */
     aye_alloc_hdr *qhead, *qtail; /* freed blocks, oldest first */
     size_t qbytes;
     bool track;
+#ifndef __wasm32__
+    int lock;
+#endif
 } aye_General;
+AYE_RT void aye_general_lock(aye_General *g) {
+#ifndef __wasm32__
+    while (__atomic_exchange_n(&g->lock, 1, __ATOMIC_ACQUIRE)) aye_rt_sched_yield();
+#else
+    (void)g;
+#endif
+}
+AYE_RT void aye_general_unlock(aye_General *g) {
+#ifndef __wasm32__
+    __atomic_store_n(&g->lock, 0, __ATOMIC_RELEASE);
+#else
+    (void)g;
+#endif
+}
 AYE_RT void *aye_general_alloc(void *self, size_t size, size_t align, int line, int col) {
     aye_General *g = self;
     (void)align;
@@ -683,9 +703,11 @@ AYE_RT void *aye_general_alloc(void *self, size_t size, size_t align, int line, 
     if (size > SIZE_MAX - sizeof(aye_alloc_hdr)) return 0;
     aye_alloc_hdr *h = aye_rt_malloc(sizeof *h + size);
     if (!h) return 0;
+    aye_general_lock(g);
     *h = (aye_alloc_hdr){g->tail, 0, g, size, line, col, 0, 0, AYE_LIVE};
     if (g->tail) g->tail->next = h; else g->head = h;
     g->tail = h;
+    aye_general_unlock(g);
     return h + 1;
 }
 /* Give a quarantined block back to libc, after checking that nothing wrote
@@ -717,8 +739,13 @@ AYE_RT void aye_general_free(void *self, void *p, size_t size, int line, int col
         aye_rt_free(p);
         return;
     }
+    if ((uintptr_t)p % 16) {
+        aye_panic(line, col, "free of memory that this allocator did not allocate");
+    }
     aye_alloc_hdr *h = (aye_alloc_hdr *)p - 1;
-    if ((uintptr_t)p % 16 || h->owner != g || (h->state != AYE_LIVE && h->state != AYE_FREED)) {
+    aye_alloc_hdr *evict = 0;
+    aye_general_lock(g);
+    if (h->owner != g || (h->state != AYE_LIVE && h->state != AYE_FREED)) {
         aye_panic(line, col, "free of memory that this allocator did not allocate");
     }
     if (h->state == AYE_FREED) {
@@ -744,6 +771,12 @@ AYE_RT void aye_general_free(void *self, void *p, size_t size, int line, int col
         g->qhead = old->next;
         if (!g->qhead) g->qtail = 0;
         g->qbytes -= sizeof *old + old->size;
+        old->next = evict;
+        evict = old;
+    }
+    aye_general_unlock(g);
+    for (aye_alloc_hdr *old = evict, *next; old; old = next) {
+        next = old->next;
         aye_general_release(old);
     }
 }
@@ -754,8 +787,15 @@ AYE_RT aye_Allocator aye_general_allocator(aye_General *g) { return (aye_Allocat
    free all memory (checking the quarantined blocks). Returns the number of
    leaks. */
 AYE_RT size_t aye_general_deinit(aye_General *g) {
+    aye_general_lock(g);
+    aye_alloc_hdr *live = g->head;
+    aye_alloc_hdr *quar = g->qhead;
+    g->head = g->tail = 0;
+    g->qhead = g->qtail = 0;
+    g->qbytes = 0;
+    aye_general_unlock(g);
     size_t leaks = 0;
-    for (aye_alloc_hdr *h = g->head, *next; h; h = next) {
+    for (aye_alloc_hdr *h = live, *next; h; h = next) {
         next = h->next;
         if (!leaks) aye_rt_fflush(0);
         aye_rt_dprintf(2, "%s:%d:%d: leak: %llu bytes allocated here were never freed\n", AYE_FILE(h->col), h->line, AYE_COL(h->col), (unsigned long long)h->size);
@@ -763,11 +803,10 @@ AYE_RT size_t aye_general_deinit(aye_General *g) {
         h->state = 0;
         aye_rt_free(h);
     }
-    for (aye_alloc_hdr *h = g->qhead, *next; h; h = next) {
+    for (aye_alloc_hdr *h = quar, *next; h; h = next) {
         next = h->next;
         aye_general_release(h);
     }
-    *g = (aye_General){.track = g->track};
     return leaks;
 }
 
@@ -1173,18 +1212,16 @@ fail:
 }
 AYE_RT double aye_std_inf(void) { return __builtin_inf(); }
 AYE_RT double aye_std_nan(void) { return __builtin_nan(""); }
-/* std.json: `ecvt` of `x` >= 0: its first `n` (1 to 17) decimal digits,
-   correctly rounded, in a buffer that the next call overwrites, with the
-   decimal point's position in `*pt` and 0 in `*sg`. wasi-libc's `ecvt`
-   stops at 15 digits and glibc's rounds the 17th digit (`DBL_MAX` came
-   back as 1.7976931348623160e+308, which does not parse), so there it
-   comes from `snprintf` (freestanding: from JS's `toExponential`). */
-#if defined(__wasm32__) || defined(__linux__)
+/* std.text and std.json: the first `n` (1 to 17) decimal digits of `x` >= 0,
+   correctly rounded, written into the caller's `out` buffer (reentrant and
+   thread-safe, with no static buffer and no libc `ecvt`), with the decimal
+   point's position in `*pt` and 0 in `*sg`. Uses `snprintf` on hosted and
+   WASI targets (freestanding: JS's `toExponential`). */
 #ifndef AYE_FREESTANDING
 extern int aye_rt_snprintf(char *, size_t, const char *, ...) __asm__(AYE_SYM("snprintf"));
 #endif
-AYE_RT uint8_t *aye_std_ecvt(double x, int32_t n, int32_t *pt, int32_t *sg) {
-    static char buf[48];
+AYE_RT void aye_std_ecvt(double x, int32_t n, uint8_t *out, int32_t *pt, int32_t *sg) {
+    char buf[48];
 #ifdef AYE_FREESTANDING
     aye_js_fmt_double(buf, sizeof buf, x, n); /* d.ddde+X, from JS */
 #else
@@ -1192,29 +1229,17 @@ AYE_RT uint8_t *aye_std_ecvt(double x, int32_t n, int32_t *pt, int32_t *sg) {
 #endif
     int k = 0, i = 0;
     for (; buf[i] && buf[i] != 'e'; i++) {
-        if (buf[i] >= '0' && buf[i] <= '9') buf[k++] = buf[i];
+        if (buf[i] >= '0' && buf[i] <= '9') out[k++] = (uint8_t)buf[i];
     }
-    int e = 0, neg = buf[i + 1] == '-';
-    for (i += 2; buf[i]; i++) e = e * 10 + (buf[i] - '0');
-    buf[k] = 0;
+    int e = 0, neg = buf[i] && buf[i + 1] == '-';
+    if (buf[i]) {
+        for (i += 2; buf[i]; i++) e = e * 10 + (buf[i] - '0');
+    }
+    out[k] = 0;
     *pt = x == 0 ? 0 : (neg ? -e : e) + 1;
     *sg = 0;
-    return (uint8_t *)buf;
 }
-#else
-extern char *aye_rt_ecvt(double, int, int *, int *) __asm__(AYE_SYM("ecvt"));
-AYE_RT uint8_t *aye_std_ecvt(double x, int32_t n, int32_t *pt, int32_t *sg) {
-    return (uint8_t *)aye_rt_ecvt(x, n, pt, sg);
-}
-#endif
 #ifdef AYE_FREESTANDING
-/* std.text: `ecvt` of any `x` (`aye_std_ecvt` takes `x` >= 0) */
-uint8_t *aye_fs_ecvt(double, int32_t, int32_t *, int32_t *) __asm__("ecvt");
-uint8_t *aye_fs_ecvt(double x, int32_t n, int32_t *pt, int32_t *sg) {
-    uint8_t *d = aye_std_ecvt(x < 0 ? -x : x, n, pt, sg);
-    *sg = x < 0;
-    return d;
-}
 /* the clocks of the host: `env.aye_clock` (milliseconds) */
 AYE_RT uint64_t aye_std_monotonic_ns(void) { return (uint64_t)(aye_js_clock(1) * 1e6); }
 AYE_RT int32_t aye_std_realtime(int64_t *ts) {
@@ -1325,7 +1350,6 @@ static void aye_on_fault(int sig, void *info, void *ctx) {
             "panic: stack overflow (deep recursion: run it on a thread with a larger stack, std.thread.spawnWithStack)\n";
         static const char coro_msg[] =
             "panic: stack overflow (deep recursion in a coroutine: create it with a larger stack, std.coro.create)\n";
-        aye_rt_fflush(0);
         if (aye_coro_current) aye_rt_write(2, coro_msg, sizeof coro_msg - 1);
         else aye_rt_write(2, msg, sizeof msg - 1);
         aye_rt_abort();

@@ -8,8 +8,8 @@
 //! `#define`d numbers and strings, and type aliases for typedefs. The module
 //! loader parses that source like any other module and binds it to the name.
 //!
-//! The generated source is cached in `$AYE_CACHE_DIR/cimport` (default
-//! `~/.cache/aye/cimport`), keyed by the header, the flags, the libraries
+//! The generated source is cached in `$AYE_CACHE/cimport` (or
+//! `$AYE_CACHE_DIR/cimport`, default `~/.cache/aye/cimport`), keyed by the header, the flags, the libraries
 //! and the source file's directory, and checked against the modification
 //! times and sizes of every file the header included. A cached header needs
 //! no libclang. `aye cimport HEADER` prints the source.
@@ -148,19 +148,33 @@ fn prune(dir: &Path) {
     }
 }
 
-/// The cache directory: `$AYE_CACHE_DIR/cimport`, else under
-/// `$XDG_CACHE_HOME/aye` or `~/.cache/aye`, else the temporary directory.
-fn cache_dir() -> PathBuf {
-    let env = |k: &str| {
-        std::env::var_os(k)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let base = env("AYE_CACHE_DIR")
-        .or_else(|| env("XDG_CACHE_HOME").map(|d| d.join("aye")))
-        .or_else(|| env("HOME").map(|d| d.join(".cache").join("aye")))
-        .unwrap_or_else(|| std::env::temp_dir().join("aye-cache"));
+/// The cache directory: `$AYE_CACHE/cimport`, else `$AYE_CACHE_DIR/cimport`,
+/// else under `$XDG_CACHE_HOME/aye` or `~/.cache/aye`, else the temporary directory.
+fn cache_dir_from(
+    aye: Option<&str>,
+    aye_dir: Option<&str>,
+    xdg: Option<&str>,
+    home: Option<&str>,
+    tmp: &Path,
+) -> PathBuf {
+    let set = |v: Option<&str>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = set(aye)
+        .or_else(|| set(aye_dir))
+        .or_else(|| set(xdg).map(|d| d.join("aye")))
+        .or_else(|| set(home).map(|d| d.join(".cache").join("aye")))
+        .unwrap_or_else(|| tmp.join("aye-cache"));
     base.join("cimport")
+}
+
+fn cache_dir() -> PathBuf {
+    let env = |k: &str| std::env::var(k).ok();
+    cache_dir_from(
+        env("AYE_CACHE").as_deref(),
+        env("AYE_CACHE_DIR").as_deref(),
+        env("XDG_CACHE_HOME").as_deref(),
+        env("HOME").as_deref(),
+        &std::env::temp_dir(),
+    )
 }
 
 /// A file's modification time and size, which a cache entry must match.
@@ -275,4 +289,35 @@ fn clang_args(req: &Request) -> Vec<String> {
         args.push(format!("-I{}", brew.join("include").display()));
     }
     args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_dir_order() {
+        let tmp = Path::new("/tmp");
+        let r = |a, ad, x, h| cache_dir_from(a, ad, x, h, tmp);
+        assert_eq!(
+            r(Some("/a"), Some("/ad"), Some("/x"), Some("/h")),
+            PathBuf::from("/a/cimport")
+        );
+        assert_eq!(
+            r(None, Some("/ad"), Some("/x"), Some("/h")),
+            PathBuf::from("/ad/cimport")
+        );
+        assert_eq!(
+            r(Some(""), None, Some("/x"), Some("/h")),
+            PathBuf::from("/x/aye/cimport")
+        );
+        assert_eq!(
+            r(None, None, None, Some("/h")),
+            PathBuf::from("/h/.cache/aye/cimport")
+        );
+        assert_eq!(
+            r(None, None, None, None),
+            PathBuf::from("/tmp/aye-cache/cimport")
+        );
+    }
 }

@@ -1810,33 +1810,45 @@ fn cli_tsan(work: &Path) -> Result<(), String> {
         );
         return Ok(());
     };
-    let exe = work.join("threads_fanout_tsan");
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_aye"));
-    cmd.current_dir(root)
-        .args(["build", "tests/cases/threads_fanout.aye"])
-        .args(["--cflags", "-fsanitize=thread", "-o"])
-        .arg(&exe);
-    clang_first(&mut cmd, &dir)?;
-    let built = cmd.output().map_err(|e| e.to_string())?;
-    if !built.status.success() {
-        return Err(format!(
-            "`aye build --cflags -fsanitize=thread` failed: {}\n{}",
-            built.status,
-            String::from_utf8_lossy(&built.stderr)
-        ));
-    }
-    let out = output_within(&mut Command::new(&exe), 120)
-        .ok_or("the program did not finish within 120 s")?;
-    let want = read(&root.join("tests/cases/threads_fanout.out")).unwrap();
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    if !out.status.success() || stdout != want || !stderr.is_empty() {
-        return Err(format!(
-            "under ThreadSanitizer: {}\n--- stdout\n{stdout}--- stderr\n{stderr}",
-            out.status
-        ));
+    for (case, out_name) in [
+        (
+            "tests/cases/threads_fanout.aye",
+            "tests/cases/threads_fanout.out",
+        ),
+        (
+            "tests/cases/thread_runtime_safety.aye",
+            "tests/cases/thread_runtime_safety.out",
+        ),
+    ] {
+        let stem = Path::new(case).file_stem().unwrap().to_str().unwrap();
+        let exe = work.join(format!("{stem}_tsan"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_aye"));
+        cmd.current_dir(root)
+            .args(["build", case])
+            .args(["--cflags", "-fsanitize=thread", "-o"])
+            .arg(&exe);
+        clang_first(&mut cmd, &dir)?;
+        let built = cmd.output().map_err(|e| e.to_string())?;
+        if !built.status.success() {
+            return Err(format!(
+                "`aye build {case} --cflags -fsanitize=thread` failed: {}\n{}",
+                built.status,
+                String::from_utf8_lossy(&built.stderr)
+            ));
+        }
+        let out = output_within(&mut Command::new(&exe), 120)
+            .ok_or("the program did not finish within 120 s")?;
+        let want = read(&root.join(out_name)).unwrap();
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        if !out.status.success() || stdout != want || !stderr.is_empty() {
+            return Err(format!(
+                "{case} under ThreadSanitizer: {}\n--- stdout\n{stdout}--- stderr\n{stderr}",
+                out.status
+            ));
+        }
     }
     Ok(())
 }

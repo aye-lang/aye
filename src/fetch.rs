@@ -166,7 +166,7 @@ fn download(
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
     if let [one] = &entries[..] {
-        if one.is_dir() {
+        if one.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
             top = one.clone();
         }
     }
