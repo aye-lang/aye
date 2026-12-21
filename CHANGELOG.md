@@ -81,6 +81,22 @@ may still change between minor versions.
 - A float converts to an integer exactly when its value truncated toward
   zero fits: `-9223372036854775808.0 as i64` no longer fails as a constant
   (E0089) or panics at run time in debug and safe mode.
+- A package from a URL archive may use only files inside that archive,
+  with symbolic links resolved. E0129 now also covers an `aye.toml`, a
+  module directory or a `.aye` file that leads out of the archive; a
+  `@cimport` header or `-I`/`-F` flag outside it; a file that libclang
+  opened outside it and the trusted include directories, or whose opened
+  files cannot be verified (no dependency file from clang); and a
+  `file://` dependency of a package fetched over `https://`. An
+  `@embedFile` path out of the archive is E0111. A `@cimport` header name
+  with `"`, `<`, `>`, a line break or a NUL byte is E0113.
+- The `@cimport` cache uses `$AYE_CACHE/cimport` when `$AYE_CACHE_DIR` is
+  not set, so `$AYE_CACHE` moves both caches.
+- A tracked `General` allocator (debug mode or `--leak-check`) can be used
+  from several threads at once: its lists of blocks are behind a lock.
+  `std.text` and `std.json` format floats into the caller's buffer
+  instead of a shared static one, so threads that format floats at once
+  get the right digits.
 
 ### Tools
 
@@ -95,6 +111,11 @@ may still change between minor versions.
   the command line fails (a missing path, an unknown `--target` or
   `--module`, a bad flag): one diagnostic at line 0 of the path given,
   with no `code` unless the failure has one (E0117).
+- `aye lsp` checks a file opened from a fetched archive in the cache as
+  part of that archive (E0129 for what leads out of it), does not read an
+  `aye.toml` there that leads out, and writes no `aye.lock` into the
+  archive: it keeps that lock in memory, so the archive's URL dependencies
+  are fetched once per server.
 
 ## [0.1.0] - 2026-10-15
 

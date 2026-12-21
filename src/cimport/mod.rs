@@ -8,11 +8,22 @@
 //! `#define`d numbers and strings, and type aliases for typedefs. The module
 //! loader parses that source like any other module and binds it to the name.
 //!
-//! The generated source is cached in `$AYE_CACHE_DIR/cimport` (or
-//! `$AYE_CACHE/cimport`, default `~/.cache/aye/cimport`), keyed by the header, the flags, the libraries
-//! and the source file's directory, and checked against the modification
-//! times and sizes of every file the header included. A cached header needs
-//! no libclang. `aye cimport HEADER` prints the source.
+//! The generated source is cached in `$AYE_CACHE_DIR/cimport`, else
+//! `$AYE_CACHE/cimport`, else `$XDG_CACHE_HOME/aye/cimport` or
+//! `~/.cache/aye/cimport` (`cache_dir_from`), keyed by the header, the
+//! flags, the libraries, the source file's directory and the archive root,
+//! and checked against the modification times and sizes of every file the
+//! header included. A cached header needs no libclang. `aye cimport HEADER`
+//! prints the source.
+//!
+//! For a request from a URL archive, the header and the `-I`/`-F` flags
+//! must stay inside the archive (`validate_request`), and every file
+//! libclang opened must be inside it or under `trusted_include_roots`;
+//! without clang's dependency file the files cannot be verified and the
+//! import fails (E0129). A cache entry for such a request is used only when
+//! its listed files pass that check too; on a failed check libclang is
+//! loaded (its resource directory becomes trusted) and the check repeated,
+//! and only then is the entry made again.
 
 mod clang;
 mod generate;

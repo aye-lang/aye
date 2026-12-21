@@ -519,7 +519,16 @@ definition points into the generated `.aye` file in the cache
 (`~/.cache/aye/cimport`), made if the header was not imported before (this
 needs libclang the first time). A URL dependency is found in its fetched
 copy in the cache, if `aye.lock` pins it and it is there (`aye build` or
-`aye check` fetches it; the server never downloads).
+`aye check` fetches it; hover and go to definition never download, while
+the diagnostics fetch as `aye check` does).
+
+A file opened from a fetched archive in the cache (`<cache>/sha256/<hex>/`)
+is checked as part of that archive: it may use only files inside it
+(E0129, `aye spec deps`), and hover and go to definition do not follow a
+path or module out of it. An `aye.toml` there that leads out of the archive
+is E0129 and is not read. The server writes nothing into the archive: it
+keeps the `aye.lock` it resolves for such a file in memory until it exits,
+so the archive's URL dependencies are fetched once.
 
 To use it, give any editor with an LSP client the command `aye lsp`
 (no arguments) for the language `aye` and the file extension `.aye`.

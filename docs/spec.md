@@ -520,7 +520,11 @@ pub fn main() {
 - `@link("name")` at the top level links a C library: the flags of
   `pkg-config --cflags --libs name` when it knows `name`, else `-lname`;
   `@link("framework:Cocoa")` on macOS. `aye build`, `run` and `test` link
-  the libraries of every module.
+  the libraries of every module. A name that is not a plain package name
+  (letters, digits, `_`, `-`, `.` and `+`; not starting with `-`, without
+  `..`, not ending in `.pc`) is never passed to `pkg-config`: `@link`
+  uses `-lname`, `@linkOptional` takes it as not installed, and
+  `@cimport` gets no flags from it.
 - `@linkOptional("name")` links the library only where it is installed
   (`pkg-config` knows it, or clang can link `-lname`), so the program
   still builds where it is missing. `@hasLink("name")` is a `bool` known
@@ -593,6 +597,8 @@ pub fn main() {
   `z.compress`, `z.Z_OK`, `z.z_stream`.
 - Flags: `-Idir` (relative to the source file's directory), `-DNAME`,
   `-DNAME=value`, `-UNAME`, `-Fdir` (macOS frameworks) and `-std=c11`.
+  Any other flag, or one with a NUL byte, is E0112. A header name with
+  `"`, `<`, `>`, a line break or a NUL byte is E0113.
 - The header is looked for next to the source file, then on the include
   path: the `-I` flags, the `pkg-config --cflags` of the module's `@link`
   and `@linkOptional` libraries, the system's headers (the macOS SDK) and
@@ -625,9 +631,51 @@ pub fn main() {
 - libclang is loaded when a header is first read: next to the selected
   clang on macOS (the Command Line Tools), with `llvm-config` or in
   `/usr/lib/llvm-N` on Linux, or from `$LIBCLANG_PATH`. Missing: E0114.
-  The declarations are cached in `~/.cache/aye/cimport`
-  (`$AYE_CACHE_DIR/cimport` or `$AYE_CACHE/cimport`) until a file the header includes changes; a
-  cached header needs no libclang.
+  The declarations are cached in `$AYE_CACHE_DIR/cimport`, else
+  `$AYE_CACHE/cimport`, else `$XDG_CACHE_HOME/aye/cimport`, else
+  `~/.cache/aye/cimport`, else `aye-cache/cimport` in the temporary
+  directory (an empty variable counts as unset), until a file the header
+  includes changes; a cached header needs no libclang.
+- In a package from an archive (section 12, deps), `@cimport` may read
+  only files inside the archive and under trusted include directories.
+  Else E0129 at the `@cimport`:
+  - the header is absolute; or it is a file next to the source, or in an
+    `-I` or `-F` directory, that leads out of the archive; or it is not
+    next to the source and its path has `..`;
+  - an `-I` or `-F` directory is absolute or leads out of the archive;
+  - a file that libclang opened in either of its two parses (includes,
+    `#embed`, `__has_include`, `__has_embed`; in the first parse also the
+    file of a diagnostic) is neither inside the archive nor under a
+    trusted directory.
+
+  The opened files come from libclang's list of inclusions and from
+  clang's dependency file (`-MD -MF`), written in a new private directory
+  (`aye-dep-<hex>`, mode 0700) in the cimport cache, else in the
+  temporary directory, and removed after the parse. Without a dependency
+  file the files cannot be verified, so the import fails: E0129
+  `` `@cimport` header `x.h` could not verify files opened by libclang for its archive: <cause> ``,
+  where the cause is `no writable directory for its dependency file
+  (tried ...)` or `libclang wrote no dependency file`. The parse that
+  evaluates macros says `could not verify files opened during macro
+  evaluation`, or `could not verify macro evaluation` when that parse
+  fails. A header with errors and no dependency file is E0113
+  ``C header `x.h` failed to compile``; clang's messages are shown only
+  for errors in the archive or in trusted directories.
+- Trusted include directories: those of `/usr/include`,
+  `/usr/local/include`, `/usr/local/lib/clang`, `/usr/lib`, `/usr/lib64`
+  and `/Library/Developer` that exist; the macOS SDK (`$SDKROOT` or
+  `xcrun --show-sdk-path`) and the outermost `Developer` or
+  `CommandLineTools` directory above it; the `clang` resource directories
+  next to the loaded libclang and to `$LIBCLANG_PATH`; the search list
+  that `clang -E -v` prints and `clang -print-resource-dir` (the `clang`
+  next to `$LIBCLANG_PATH`, else on `PATH`); the directories in
+  `$C_INCLUDE_PATH` and `$CPATH`; Homebrew's `include`, `Cellar` and
+  `opt`; and the `-I`, `-isystem` and `-F` directories in the
+  `pkg-config --cflags` of the module's `@link` libraries.
+- A cache entry of a package from an archive is used only when every file
+  it lists passes this check. If the check fails, libclang is loaded (its
+  resource directory is then trusted) and the check is repeated; if it
+  still fails, the entry is made again.
 
 ## 5. Types
 
@@ -1591,9 +1639,22 @@ tinyjson = { url = "https://example.com/tinyjson-1.2.tar.gz" }
   on one `json`, it is `cli.json`, in errors in `web`'s code too.
 - A key that is `std`, a keyword, or also a directory of the same package
   is E0120: rename the key.
-- In a package from an archive, a `path` dependency must stay inside that
-  archive (`vendor/inner`), and may not be absolute: else E0129 at its
-  line. Packages that depend on each other in a circle (or a path back to
+- A package from an archive (a `url` dependency, and every package inside
+  its archive, such as `vendor/inner`) may use only files inside that
+  archive. Paths are compared with symbolic links resolved, so a link that
+  points out of the archive is outside it. Else E0129:
+  - a `path` dependency outside the archive, or an absolute one, at its
+    line;
+  - an `aye.toml` that leads out of the archive, at the line that reaches
+    its package;
+  - a module directory or `.aye` file that leads out, at the `import`;
+  - a `@cimport` header, flag or opened file (section 4, C headers), at
+    the `@cimport`.
+
+  A package fetched over `https://`, and every package inside its archive,
+  may not name a `file://` URL: E0129 at that line. An `@embedFile` path
+  that leads out of the archive is E0111.
+- Packages that depend on each other in a circle (or a path back to
   the app) are E0130, at the line that closes it:
   ``../b/aye.toml:4:1: error[E0130]: packages form a cycle: `app` -> `a` (path ../a) -> `a.b` (path ../b) -> `a` ``.
 - `aye build` (no path means `.`) downloads what is missing and writes
@@ -1739,7 +1800,8 @@ pub fn main() {
   @embedFile("ua.css")`, also in a function). The argument is a string
   literal, the path is relative to the directory of the source file that
   names it, and an absolute path, a missing file or a directory is E0111.
-  The bytes are kept as they are (no newline is added or removed).
+  In a package from an archive, a path that leads out of the archive is
+  E0111 too. The bytes are kept as they are (no newline is added or removed).
 - `@splat`, `@reduceAdd`, `@reduceMin`, `@reduceMax`, `@all`, `@any`,
   `@select`: section 5 (simd).
 - `@setSafety(false)`, `@setSafety(true)`: section 16.
