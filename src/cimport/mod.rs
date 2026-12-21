@@ -440,7 +440,10 @@ pub fn import(req: &Request) -> Result<Imported, Failure> {
                     .lines()
                     .filter_map(|l| l.split_once(' ').map(|(_, f)| f.to_string()))
                     .collect();
+                // The roots lack libclang's resource directory until libclang
+                // is loaded: load it and check again before regenerating.
                 check_inclusions(req, root, &files).is_ok()
+                    || (clang::lib().is_ok() && check_inclusions(req, root, &files).is_ok())
             }
             None => true,
         };

@@ -1827,6 +1827,84 @@ fn archive_cimport_outside_header_is_e0129() {
     }
 }
 
+/// An archived `@cimport` whose header includes `<stddef.h>` is generated
+/// once and reused by the next build, also where libclang's resource
+/// directory is trusted only once libclang is loaded: no `clang` on `PATH`,
+/// no SDK, and an `xcrun` that names only the toolchain's `clang`.
+#[cfg(target_os = "macos")]
+#[test]
+fn archive_cimport_builtin_header_reuses_its_cache_entry() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if no_libclang("archive_cimport_builtin_header_reuses_its_cache_entry") {
+        return;
+    }
+    let w = Web::vend("cimport-builtin-reuse", &[], &[]);
+    w.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "ok.h",
+                "#include <stddef.h>\n#define OK_MAGIC 7\nsize_t ok_len(void);\n",
+            ),
+            (
+                "vend.aye",
+                "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.OK_MAGIC as i64\n}\n",
+            ),
+        ],
+    );
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let clang = Command::new("xcrun")
+        .args(["--find", "clang"])
+        .output()
+        .unwrap();
+    let clang = String::from_utf8_lossy(&clang.stdout).trim().to_string();
+    let bin = w.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let xcrun = bin.join("xcrun");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1 $2\" = \"--find clang\" ] && echo '{clang}' && exit 0\nexit 1\n"
+    );
+    std::fs::write(&xcrun, script).unwrap();
+    std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for tool in ["curl", "tar"] {
+        std::os::unix::fs::symlink(Path::new("/usr/bin").join(tool), bin.join(tool)).unwrap();
+    }
+    let no_brew = w.dir.join("no-brew");
+    let check = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(w.app())
+            .env("AYE_CACHE", w.dir.join("cache"))
+            .env("AYE_CACHE_DIR", w.dir.join("cache"))
+            .env("PATH", &bin)
+            .env("HOMEBREW_PREFIX", &no_brew)
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("SDKROOT")
+            .env_remove("LIBCLANG_PATH")
+            .env_remove("C_INCLUDE_PATH")
+            .env_remove("CPATH")
+            .arg("check")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let entry = std::fs::read_dir(w.dir.join("cache/cimport"))
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|e| e == "aye"))
+            .expect("expected a cached .aye file");
+        std::fs::metadata(entry).unwrap().ino()
+    };
+    let first = check();
+    assert_eq!(check(), first, "the second build rewrote the cache entry");
+}
+
 #[test]
 fn archive_symlink_manifest_is_e0129() {
     let w = Web::vend("symlink-toml", &[], &[]);
