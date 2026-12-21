@@ -1635,6 +1635,118 @@ fn archive_cimport_outside_header_is_e0129() {
         let (out, err, code) = w7.aye(&["check"]);
         assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
         assert!(err.contains("error[E0113]"), "{err}");
+
+        // 8. Archive header `#include`ing standard system/compiler headers (`<stddef.h>`, `<stdint.h>`) must succeed.
+        let w8 = Web::vend("cimport-sys-header", &[], &[]);
+        w8.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                (
+                    "ok.h",
+                    "#include <stddef.h>\n#include <stdint.h>\n#define OK_MAGIC 123\nsize_t ok_len(uint32_t n);\n",
+                ),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.OK_MAGIC as i64\n}\n",
+                ),
+            ],
+        );
+        w8.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w8.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(0)), "{err}");
+
+        // 9. Outside non-C file included by an archive header must fail with E0129 without leaking its contents.
+        let w9 = Web::vend("cimport-netrc-leak", &[], &[]);
+        let netrc = w9.dir.join("netrc");
+        std::fs::write(&netrc, "machine example.com login foo password hunter2\n").unwrap();
+        let ok_h = format!("#include \"{}\"\n", netrc.display());
+        w9.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", &ok_h),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return 1\n}\n",
+                ),
+            ],
+        );
+        w9.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w9.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0129]"), "{err}");
+        assert!(
+            !err.contains("hunter2"),
+            "outside file contents leaked in diagnostic: {err}"
+        );
+
+        // 10. `__has_include` probing an outside file from an archive header is E0129.
+        let w10 = Web::vend("cimport-has-include", &[], &[]);
+        let secret = w10.dir.join("probe.h");
+        std::fs::write(&secret, "/* secret */\n").unwrap();
+        let ok_h = format!(
+            "#if __has_include(\"{}\")\n#define PROBED 1\n#else\n#define PROBED 0\n#endif\n",
+            secret.display()
+        );
+        w10.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", &ok_h),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.PROBED as i64\n}\n",
+                ),
+            ],
+        );
+        w10.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w10.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0129]"), "{err}");
+
+        // 11. C23 `#embed` of an outside file from an archive header is blocked (E0129 when clang supports `#embed`).
+        let w11 = Web::vend("cimport-embed", &[], &[]);
+        let secret_bin = w11.dir.join("secret.bin");
+        std::fs::write(&secret_bin, b"Zsecret").unwrap();
+        let ok_h = format!(
+            "static const unsigned char s[] = {{\n#embed \"{}\" limit(1)\n}};\n#define EMBED_OK 1\n",
+            secret_bin.display()
+        );
+        w11.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", &ok_h),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.EMBED_OK as i64\n}\n",
+                ),
+            ],
+        );
+        w11.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w11.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(
+            err.contains("error[E0129]") || err.contains("error[E0113]"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("Zsecret"),
+            "outside file contents leaked: {err}"
+        );
     }
 }
 

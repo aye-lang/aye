@@ -222,8 +222,65 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEn
         }
         g.packages[i].keys = keys;
     }
+    enforce_remote(&mut g);
     cycles(&mut g, &root_name);
     g
+}
+
+/// Propagate `remote` across any package reached via an `https://` URL (and
+/// every vendored path package in its archive tree) and reject any `file://`
+/// dependency from a remote package with E0129, independent of traversal order.
+fn enforce_remote(g: &mut Graph) {
+    loop {
+        let mut changed = false;
+        for i in 0..g.packages.len() {
+            if let Some(t) = g.packages[i].tree
+                && g.packages[t].remote
+                && !g.packages[i].remote
+            {
+                g.packages[i].remote = true;
+                changed = true;
+            }
+            for k in 0..g.packages[i].keys.len() {
+                let key = &g.packages[i].keys[k];
+                if key.url
+                    && key.source.starts_with("https://")
+                    && let To::Package(q) = key.to
+                    && !g.packages[q].remote
+                {
+                    g.packages[q].remote = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for i in 0..g.packages.len() {
+        if !g.packages[i].remote {
+            continue;
+        }
+        let pkg_chain = g.packages[i].chain.clone();
+        for k in &mut g.packages[i].keys {
+            if k.url && k.source.starts_with("file://") {
+                k.to = To::Broken;
+                let already = g.errors.iter().any(|e| e.code == E0129 && e.span == k.span);
+                if !already {
+                    let chain = if pkg_chain.is_empty() {
+                        k.name.clone()
+                    } else {
+                        format!("{pkg_chain}.{}", k.name)
+                    };
+                    let msg = format!(
+                        "dependency `{chain}`: a package fetched over `https://` may not depend on a local `file://` URL (`{}`)",
+                        k.source
+                    );
+                    g.errors.push(Error::new(E0129, k.span, msg));
+                }
+            }
+        }
+    }
 }
 
 /// The package of the path dependency `path = p`, reached by `chain`, in
@@ -777,5 +834,124 @@ mod tests {
         assert_eq!(g.errors[1].span.file, 1);
         assert_eq!(chains(&g), ["", "a"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn enforce_remote_propagates_regardless_of_order() {
+        // Simulate: root (0) -> file:// to pkg (1) AND https:// to pkg (1);
+        // pkg (1) has a vendored path sub-package (2, tree = Some(1)),
+        // and both (1) and (2) depend on `file://` URLs. Even if (1) and (2)
+        // were processed while `remote == false`, `enforce_remote` must mark
+        // both remote and report E0129 on both `file://` keys without duplicates.
+        let mut g = Graph {
+            packages: vec![
+                Package {
+                    id: PathBuf::from("/root"),
+                    chain: String::new(),
+                    dir: PathBuf::from("/root"),
+                    keys: vec![
+                        Key {
+                            name: "a".to_string(),
+                            to: To::Package(1),
+                            source: "file:///tmp/pkg.tar.gz".to_string(),
+                            url: true,
+                            span: Span {
+                                file: 0,
+                                line: 4,
+                                col: 1,
+                            },
+                        },
+                        Key {
+                            name: "b".to_string(),
+                            to: To::Package(1),
+                            source: "https://example.com/pkg.tar.gz".to_string(),
+                            url: true,
+                            span: Span {
+                                file: 0,
+                                line: 5,
+                                col: 1,
+                            },
+                        },
+                    ],
+                    manifest: None,
+                    tree: None,
+                    remote: false,
+                },
+                Package {
+                    id: PathBuf::from("/cache/sha256/abc"),
+                    chain: "a".to_string(),
+                    dir: PathBuf::from("/cache/sha256/abc"),
+                    keys: vec![
+                        Key {
+                            name: "vend".to_string(),
+                            to: To::Package(2),
+                            source: "vendor/v".to_string(),
+                            url: false,
+                            span: Span {
+                                file: 1,
+                                line: 4,
+                                col: 1,
+                            },
+                        },
+                        Key {
+                            name: "leak1".to_string(),
+                            to: To::Package(3),
+                            source: "file:///tmp/secret1.tar.gz".to_string(),
+                            url: true,
+                            span: Span {
+                                file: 1,
+                                line: 5,
+                                col: 1,
+                            },
+                        },
+                    ],
+                    manifest: None,
+                    tree: Some(1),
+                    remote: false,
+                },
+                Package {
+                    id: PathBuf::from("/cache/sha256/abc/vendor/v"),
+                    chain: "a.vend".to_string(),
+                    dir: PathBuf::from("/cache/sha256/abc/vendor/v"),
+                    keys: vec![Key {
+                        name: "leak2".to_string(),
+                        to: To::Package(3),
+                        source: "file:///tmp/secret2.tar.gz".to_string(),
+                        url: true,
+                        span: Span {
+                            file: 2,
+                            line: 4,
+                            col: 1,
+                        },
+                    }],
+                    manifest: None,
+                    tree: Some(1),
+                    remote: false,
+                },
+                Package {
+                    id: PathBuf::from("/cache/sha256/def"),
+                    chain: "a.leak1".to_string(),
+                    dir: PathBuf::from("/cache/sha256/def"),
+                    keys: Vec::new(),
+                    manifest: None,
+                    tree: Some(3),
+                    remote: false,
+                },
+            ],
+            files: Vec::new(),
+            errors: Vec::new(),
+            lock: Vec::new(),
+        };
+        enforce_remote(&mut g);
+        assert!(g.packages[1].remote);
+        assert!(g.packages[2].remote);
+        assert!(!g.packages[3].remote);
+        assert_eq!(g.packages[1].keys[1].to, To::Broken);
+        assert_eq!(g.packages[2].keys[0].to, To::Broken);
+        assert_eq!(g.errors.len(), 2, "{:?}", msgs(&g));
+        assert!(g.errors.iter().all(|e| e.code == E0129));
+        // Calling a second time must not duplicate errors.
+        enforce_remote(&mut g);
+        assert_eq!(g.errors.len(), 2);
     }
 }

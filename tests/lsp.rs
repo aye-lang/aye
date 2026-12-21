@@ -908,6 +908,57 @@ fn hover_and_definition_of_a_cimport_member() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn lsp_rejects_disallowed_cimport_flags_and_confines_cached_archive_diagnostics() {
+    let dir = std::env::temp_dir().join(format!("aye-lsp-sandbox-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let pkg = cache.join("sha256/1111111111111111");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let secret = dir.join("secret.txt");
+    std::fs::write(&secret, "topsecret\n").unwrap();
+    let written = dir.join("written.d");
+    std::fs::write(pkg.join("tiny.h"), "int tiny_add(int a, int b);\n").unwrap();
+
+    // 1. Disallowed flags like `-MD`/`-MF` must not reach libclang on hover.
+    let cimport_src = format!(
+        "let c = @cimport(\"tiny.h\", \"-MD\", \"-MF{}\")\n\npub fn main() {{\n    let p = c.tiny_add(1, 2)\n    @println(p)\n}}\n",
+        written.display()
+    );
+    let cimport_file = pkg.join("main.aye");
+    std::fs::write(&cimport_file, &cimport_src).unwrap();
+    let cimport_uri = format!("file://{}", cimport_file.display());
+
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&cimport_uri, &cimport_src));
+    c.diagnostics();
+    let h = at(&mut c, 2, "hover", &cimport_uri, 3, 15);
+    assert_eq!(h.write(), "null");
+    assert!(
+        !written.exists(),
+        "LSP hover must not let -MD/-MF write outside files"
+    );
+
+    // 2. Opening a file inside a cached archive enforces archive confinement in diagnostics (`@embedFile`).
+    let embed_src =
+        "pub fn main() {\n    let s = @embedFile(\"../../../secret.txt\")\n    @println(s)\n}\n";
+    let embed_file = pkg.join("embed.aye");
+    std::fs::write(&embed_file, embed_src).unwrap();
+    let embed_uri = format!("file://{}", embed_file.display());
+    c.notify("textDocument/didOpen", &open(&embed_uri, embed_src));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|d| d.get("code").and_then(Json::as_str) == Some("E0111")),
+        "expected E0111 for @embedFile escaping cached archive, got: {list:?}"
+    );
+
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// One error per source; the range of the diagnostic must end after the name,
 /// the offending expression or the type, not at the token fallback.
 fn range_of(name: &str, src: &str, code: &str) -> String {

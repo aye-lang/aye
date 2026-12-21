@@ -498,6 +498,11 @@ fn in_module(name: &str, path: &[String]) -> bool {
 fn root(path: &str, src: &str) -> Root {
     let mut root = Root::load(path).unwrap_or_else(|_| Root::single(path, src));
     root.files[0].text = src.to_string();
+    if let Some(archive) = nav::cached_archive_root(&root.base) {
+        for f in &mut root.files {
+            f.archive = Some(archive.clone());
+        }
+    }
     root
 }
 

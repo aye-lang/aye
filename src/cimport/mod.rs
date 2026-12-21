@@ -22,9 +22,10 @@ use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
-/// Bump when the generated source changes, so old cache entries are not used.
-const GENERATOR_VERSION: u32 = 2;
+/// Bump when the generated source or `.deps` tracking changes, so old cache entries are not used.
+const GENERATOR_VERSION: u32 = 3;
 
 /// A header to import.
 #[derive(Clone, Debug, Hash)]
@@ -69,10 +70,11 @@ pub fn libclang_available() -> bool {
 
 /// The flags that `@cimport` accepts: why `flag` is not one of them.
 pub fn check_flag(flag: &str) -> Result<(), String> {
-    let ok = ["-I", "-D", "-U", "-F"]
-        .iter()
-        .any(|p| flag.len() > 2 && flag.starts_with(p))
-        || flag.starts_with("-std=") && flag.len() > 5;
+    let ok = !flag.contains('\0')
+        && (["-I", "-D", "-U", "-F"]
+            .iter()
+            .any(|p| flag.len() > 2 && flag.starts_with(p))
+            || flag.starts_with("-std=") && flag.len() > 5);
     if ok {
         Ok(())
     } else {
@@ -96,8 +98,9 @@ pub fn is_valid_pkg_name(name: &str) -> bool {
 }
 
 /// Check `req` before touching the cache or libclang: reject header syntax
-/// injection (`"`, `<`, `>`, CR/LF/NUL) for every request, and confine header
-/// names and `-I`/`-F` flags when the request comes from a URL archive.
+/// injection (`"`, `<`, `>`, CR/LF/NUL) and disallowed clang flags for every
+/// request, and confine header names and `-I`/`-F` flags when the request
+/// comes from a URL archive.
 fn validate_request(req: &Request) -> Result<(), Failure> {
     if req.header.is_empty()
         || req
@@ -109,6 +112,9 @@ fn validate_request(req: &Request) -> Result<(), Failure> {
             "invalid C header name `{}`",
             req.header
         )));
+    }
+    for flag in &req.flags {
+        check_flag(flag).map_err(Failure::Header)?;
     }
     let Some(ref root) = req.archive else {
         return Ok(());
@@ -175,8 +181,8 @@ fn validate_request(req: &Request) -> Result<(), Failure> {
 }
 
 /// Canonical directories whose headers an archived package may transitively
-/// `#include` (system/SDK/toolchain headers, Homebrew headers, and `pkg-config`
-/// include directories of valid `@link` libraries).
+/// `#include` (system/SDK/toolchain headers, libclang's resource directory,
+/// Homebrew headers, and `pkg-config` include directories of valid `@link` libraries).
 fn trusted_include_roots(req: &Request) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut push = |p: PathBuf| {
@@ -188,6 +194,7 @@ fn trusted_include_roots(req: &Request) -> Vec<PathBuf> {
     for p in [
         "/usr/include",
         "/usr/local/include",
+        "/usr/local/lib/clang",
         "/usr/lib",
         "/usr/lib64",
         "/Library/Developer",
@@ -200,17 +207,30 @@ fn trusted_include_roots(req: &Request) -> Vec<PathBuf> {
     if let Some(sdk) = macos_sdk() {
         let sdk_path = PathBuf::from(&sdk);
         push(sdk_path.clone());
-        // Include the enclosing Developer / CommandLineTools dir so Xcode's
-        // versioned clang resource headers (`stddef.h`, etc.) are trusted too.
-        for anc in sdk_path.ancestors() {
-            if anc
-                .file_name()
-                .is_some_and(|n| n == "Developer" || n == "CommandLineTools")
-            {
-                push(anc.to_path_buf());
-                break;
-            }
+        // Include the outermost enclosing Developer / CommandLineTools dir so
+        // Xcode.app's toolchain clang resource headers (`Contents/Developer/Toolchains/.../usr/lib/clang/N/include`)
+        // are trusted alongside `Platforms/MacOSX.platform/Developer/SDKs/...`.
+        if let Some(dev) = sdk_path
+            .ancestors()
+            .filter(|anc| {
+                anc.file_name()
+                    .is_some_and(|n| n == "Developer" || n == "CommandLineTools")
+            })
+            .last()
+        {
+            push(dev.to_path_buf());
         }
+    }
+    for d in clang::loaded_resource_dirs() {
+        push(d);
+    }
+    if let Some(p) = std::env::var_os("LIBCLANG_PATH") {
+        for d in clang::resource_dirs_for(Path::new(&p)) {
+            push(d);
+        }
+    }
+    if let Some(d) = clang_resource_dir() {
+        push(d);
     }
     if let Some(brew) = homebrew_prefix() {
         for sub in ["include", "Cellar", "opt"] {
@@ -234,21 +254,47 @@ fn trusted_include_roots(req: &Request) -> Vec<PathBuf> {
     roots
 }
 
-/// Verify that every file libclang opened for an archived package is either
-/// inside `root` or inside a trusted system/library include root.
-fn check_inclusions(req: &Request, root: &Path, files: &[String]) -> Result<(), Failure> {
-    let trusted = trusted_include_roots(req);
+fn clang_resource_dir() -> Option<PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let o = Command::new("clang")
+            .arg("-print-resource-dir")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        let p = PathBuf::from(s);
+        p.exists().then_some(p)
+    })
+    .clone()
+}
+
+pub(super) fn is_file_allowed(file: &str, root: &Path, trusted: &[PathBuf]) -> bool {
+    std::fs::canonicalize(file)
+        .is_ok_and(|c| c.starts_with(root) || trusted.iter().any(|t| c.starts_with(t)))
+}
+
+pub(super) fn check_files_allowed(
+    header: &str,
+    root: &Path,
+    trusted: &[PathBuf],
+    files: &[String],
+) -> Result<(), Failure> {
     for f in files {
-        let allowed = std::fs::canonicalize(f)
-            .is_ok_and(|c| c.starts_with(root) || trusted.iter().any(|t| c.starts_with(t)));
-        if !allowed {
+        if !is_file_allowed(f, root, trusted) {
             return Err(Failure::Archive(format!(
-                "`@cimport` header `{}` included `{f}`, which leads outside its archive; a package from an archive may include only headers inside that archive or system headers",
-                req.header
+                "`@cimport` header `{header}` opened `{f}`, which leads outside its archive; a package from an archive may read only headers inside that archive or system headers"
             )));
         }
     }
     Ok(())
+}
+
+/// Verify that every file libclang opened for an archived package is either
+/// inside `root` or inside a trusted system/library include root.
+fn check_inclusions(req: &Request, root: &Path, files: &[String]) -> Result<(), Failure> {
+    let trusted = trusted_include_roots(req);
+    check_files_allowed(&req.header, root, &trusted, files)
 }
 
 /// The header's declarations as Aye source: from the cache when it is
@@ -292,9 +338,6 @@ pub fn import(req: &Request) -> Result<Imported, Failure> {
         return Ok(Imported { source, path });
     }
     let (source, files) = generate(req)?;
-    if let Some(ref root) = req.archive {
-        check_inclusions(req, root, &files)?;
-    }
     let deps: String = files
         .iter()
         .filter_map(|f| Some(format!("{} {f}\n", stamp_of(Path::new(f))?)))
@@ -396,11 +439,9 @@ pub fn generate(req: &Request) -> Result<(String, Vec<String>), Failure> {
     } else {
         format!("#include <{}>\n", req.header)
     };
-    let (source, files) =
-        generate::run(lib, &req.header, &include, &args).map_err(Failure::Header)?;
-    if let Some(ref root) = req.archive {
-        check_inclusions(req, root, &files)?;
-    }
+    let trusted = req.archive.as_ref().map(|_| trusted_include_roots(req));
+    let allowed = req.archive.as_deref().zip(trusted.as_deref());
+    let (source, files) = generate::run(lib, &req.header, &include, &args, allowed)?;
     Ok((source, files))
 }
 
@@ -573,5 +614,34 @@ mod tests {
                 "expected Header failure for {bad:?}"
             );
         }
+
+        for bad_flag in [
+            "-MD",
+            "-MF/tmp/written.d",
+            "-include/etc/passwd",
+            "-o/tmp/out",
+            "-Ifoo\0bar",
+        ] {
+            let req = Request {
+                header: "ok.h".to_string(),
+                flags: vec![bad_flag.to_string()],
+                dir: PathBuf::from("."),
+                links: Vec::new(),
+                archive: None,
+            };
+            assert!(
+                matches!(validate_request(&req), Err(Failure::Header(_))),
+                "expected Header failure for flag {bad_flag:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_clang_depfile_escapes() {
+        let dep = "aye_cimport.o: \\\n  /sdk/SDKSettings.json \\\n  aye_cimport.c \\\n  /tmp/a\\ b\\#c$$d.bin \\\n  /tmp/x\\\\\\ y.h\n";
+        assert_eq!(
+            generate::parse_depfile(dep),
+            vec!["/sdk/SDKSettings.json", "/tmp/a b#c$d.bin", "/tmp/x\\ y.h",]
+        );
     }
 }

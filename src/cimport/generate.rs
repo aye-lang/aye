@@ -5,35 +5,163 @@
 //! also declares `__auto_type __aye_m_N = (MACRO);` for each object-like
 //! macro, so that libclang evaluates the ones that are constants.
 
+use super::Failure;
 use super::clang::*;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_int};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempDepFile {
+    path: PathBuf,
+}
+
+impl TempDepFile {
+    fn new() -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("aye-cimport-dep-{}-{n}.d", std::process::id()));
+        Self { path }
+    }
+}
+
+impl Drop for TempDepFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Parse a Clang Makefile dependency file (`-MD -MF`) into the paths of files
+/// opened by the preprocessor (headers, `#embed`, `__has_include`, `__has_embed`).
+pub(super) fn parse_depfile(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    // Skip `<target>:`.
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] != b':' {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return Vec::new();
+    }
+    i += 1;
+    let mut out = Vec::new();
+    let mut cur = Vec::new();
+    let flush = |cur: &mut Vec<u8>, out: &mut Vec<String>| {
+        if !cur.is_empty() {
+            let s = String::from_utf8_lossy(cur).into_owned();
+            if s != "aye_cimport.c" {
+                out.push(s);
+            }
+            cur.clear();
+        }
+    };
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\n' | b'\r' => {
+                flush(&mut cur, &mut out);
+                i += 1;
+            }
+            b'\\' => {
+                let start = i;
+                while i < bytes.len() && bytes[i] == b'\\' {
+                    i += 1;
+                }
+                let run = i - start;
+                if i < bytes.len() && (bytes[i] == b'\n' || bytes[i] == b'\r') {
+                    // `\` before newline is a line continuation.
+                    cur.extend(std::iter::repeat_n(b'\\', run - 1));
+                    flush(&mut cur, &mut out);
+                    if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                } else if i < bytes.len() && matches!(bytes[i], b' ' | b'#') {
+                    // Clang's `PrintFilename` doubles preceding backslashes and adds
+                    // one more before `' '` or `'#'`.
+                    cur.extend(std::iter::repeat_n(b'\\', run / 2));
+                    if run % 2 == 1 {
+                        cur.push(bytes[i]);
+                        i += 1;
+                    } else if bytes[i] == b' ' {
+                        flush(&mut cur, &mut out);
+                        i += 1;
+                    } else {
+                        cur.push(b'#');
+                        i += 1;
+                    }
+                } else {
+                    cur.extend(std::iter::repeat_n(b'\\', run));
+                }
+            }
+            b'$' if bytes.get(i + 1) == Some(&b'$') => {
+                cur.push(b'$');
+                i += 2;
+            }
+            b => {
+                cur.push(b);
+                i += 1;
+            }
+        }
+    }
+    flush(&mut cur, &mut out);
+    out
+}
 
 /// Generate the source for `header`, included by the line `include`.
+/// When `allowed` is `Some((root, trusted))`, every file libclang opened
+/// (inclusions, `#embed`, `__has_include`, `__has_embed`, and diagnostic
+/// locations) is verified before clang errors or output are returned.
 pub fn run(
     lib: &Lib,
     header: &str,
     include: &str,
     args: &[String],
-) -> Result<(String, Vec<String>), String> {
+    allowed: Option<(&Path, &[PathBuf])>,
+) -> Result<(String, Vec<String>), Failure> {
     let index = unsafe { (lib.clang_createIndex)(0, 0) };
-    let tu = parse(lib, index, include, args)?;
-    if let Some(e) = errors(lib, tu, header) {
+    let (tu, dep1) = parse_with_deps(lib, index, include, args).map_err(Failure::Header)?;
+    let inclusions = lib.inclusions(tu);
+    let mut files: Vec<String> = inclusions.iter().map(|(f, _)| f.clone()).collect();
+    if let Some(ref d) = dep1 {
+        files.extend(d.iter().cloned());
+    }
+    for i in 0..unsafe { (lib.clang_getNumDiagnostics)(tu) } {
+        let d = unsafe { (lib.clang_getDiagnostic)(tu, i) };
+        let (f, _, _) = lib.place(unsafe { (lib.clang_getDiagnosticLocation)(d) });
+        if !f.is_empty() && f != "aye_cimport.c" {
+            files.push(f);
+        }
+        unsafe { (lib.clang_disposeDiagnostic)(d) };
+    }
+    files.retain(|f| !f.is_empty() && f != "aye_cimport.c");
+    files.sort();
+    files.dedup();
+    if let Some((root, trusted)) = allowed
+        && let Err(e) = super::check_files_allowed(header, root, trusted, &files)
+    {
         unsafe { (lib.clang_disposeTranslationUnit)(tu) };
         return Err(e);
     }
-    let inclusions = lib.inclusions(tu);
-    let mut files: Vec<String> = inclusions.iter().map(|(f, _)| f.clone()).collect();
-    files.sort();
-    files.dedup();
+    if let Some(e) = errors(lib, tu, header, allowed, dep1.is_some()) {
+        unsafe { (lib.clang_disposeTranslationUnit)(tu) };
+        return Err(Failure::Header(e));
+    }
+    if allowed.is_some() && dep1.is_none() {
+        unsafe { (lib.clang_disposeTranslationUnit)(tu) };
+        return Err(Failure::Archive(format!(
+            "`@cimport` header `{header}` could not verify files opened by libclang for its archive"
+        )));
+    }
     let canon = |s: &str| std::fs::canonicalize(s).unwrap_or_else(|_| PathBuf::from(s));
     let Some(main_name) = inclusions
         .iter()
         .find(|(_, by)| by.is_none())
         .map(|(f, _)| f.clone())
     else {
-        return Err(format!("`{header}` included nothing"));
+        unsafe { (lib.clang_disposeTranslationUnit)(tu) };
+        return Err(Failure::Header(format!("`{header}` included nothing")));
     };
     // A header of a library (found next to the source, or through `-I`)
     // brings the declarations of every header it includes, but not those of
@@ -100,11 +228,39 @@ pub fn run(
     for c in &top {
         g.top_level(*c);
     }
-    let values = g.macro_values(index, include, args);
+    let (values, dep2) = match g.macro_values(index, header, include, args, allowed) {
+        Ok(v) => v,
+        Err(e) => {
+            unsafe { (lib.clang_disposeTranslationUnit)(tu) };
+            return Err(e);
+        }
+    };
+    if !dep2.is_empty() {
+        files.extend(dep2);
+        files.sort();
+        files.dedup();
+    }
     // The records' cursors belong to the first translation unit.
     let source = g.render(header, &values);
     unsafe { (lib.clang_disposeTranslationUnit)(tu) };
     Ok((source, files))
+}
+
+fn parse_with_deps(
+    lib: &Lib,
+    index: CXIndex,
+    source: &str,
+    args: &[String],
+) -> Result<(CXTranslationUnit, Option<Vec<String>>), String> {
+    let dep = TempDepFile::new();
+    let mut full_args = args.to_vec();
+    full_args.push("-MD".to_string());
+    full_args.push(format!("-MF{}", dep.path.display()));
+    let tu = parse(lib, index, source, &full_args)?;
+    let dep_files = std::fs::read_to_string(&dep.path)
+        .ok()
+        .map(|s| parse_depfile(&s));
+    Ok((tu, dep_files))
 }
 
 fn parse(
@@ -144,7 +300,13 @@ fn parse(
 }
 
 /// The header's errors as a message, if it has any.
-fn errors(lib: &Lib, tu: CXTranslationUnit, header: &str) -> Option<String> {
+fn errors(
+    lib: &Lib,
+    tu: CXTranslationUnit,
+    header: &str,
+    allowed: Option<(&Path, &[PathBuf])>,
+    has_depfile: bool,
+) -> Option<String> {
     let mut found = Vec::new();
     for i in 0..unsafe { (lib.clang_getNumDiagnostics)(tu) } {
         let d = unsafe { (lib.clang_getDiagnostic)(tu, i) };
@@ -160,6 +322,20 @@ fn errors(lib: &Lib, tu: CXTranslationUnit, header: &str) -> Option<String> {
         return Some(format!(
             "C header `{header}` not found: it is looked for next to the source file, then on the include path (add a directory with \"-Idir\", or `@link` the library so that its `pkg-config --cflags` are used)"
         ));
+    }
+    if let Some((root, trusted)) = allowed {
+        if !has_depfile {
+            // A fatal error stopped libclang from writing the depfile, so we
+            // cannot verify every `#embed` / `__has_include` opened before it;
+            // withhold diagnostic text to prevent content leakage.
+            return Some(format!("C header `{header}` failed to compile"));
+        }
+        found.retain(|(f, ..)| {
+            f.is_empty() || f == "aye_cimport.c" || super::is_file_allowed(f, root, trusted)
+        });
+        if found.is_empty() {
+            return Some(format!("C header `{header}` failed to compile"));
+        }
     }
     // Paths under the working directory are shown relative to it.
     let cwd = std::env::current_dir()
@@ -916,11 +1092,18 @@ impl Gen<'_> {
     // ------------------------------------------------------------- macros
 
     /// The values of the macros that are constants: integers, floats and
-    /// strings.
-    fn macro_values(&mut self, index: CXIndex, include: &str, args: &[String]) -> Vec<Value> {
+    /// strings, plus any files opened while evaluating them.
+    fn macro_values(
+        &mut self,
+        index: CXIndex,
+        header: &str,
+        include: &str,
+        args: &[String],
+        allowed: Option<(&Path, &[PathBuf])>,
+    ) -> Result<(Vec<Value>, Vec<String>), Failure> {
         let mut values: Vec<Value> = vec![None; self.macros.len()];
         if self.macros.is_empty() {
-            return values;
+            return Ok((values, Vec::new()));
         }
         let mut src = include.to_string();
         for (i, m) in self.macros.iter().enumerate() {
@@ -930,9 +1113,41 @@ impl Gen<'_> {
         }
         let mut args = args.to_vec();
         args.push("-ferror-limit=0".to_string());
-        let Ok(tu) = parse(self.lib, index, &src, &args) else {
-            return values;
+        let (tu, dep2) = match parse_with_deps(self.lib, index, &src, &args) {
+            Ok(v) => v,
+            Err(_) => {
+                if allowed.is_some() {
+                    return Err(Failure::Archive(format!(
+                        "`@cimport` header `{header}` could not verify macro evaluation for its archive"
+                    )));
+                }
+                return Ok((values, Vec::new()));
+            }
         };
+        let mut opened: Vec<String> = self
+            .lib
+            .inclusions(tu)
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect();
+        if let Some(ref d) = dep2 {
+            opened.extend(d.iter().cloned());
+        }
+        opened.retain(|f| !f.is_empty() && f != "aye_cimport.c");
+        opened.sort();
+        opened.dedup();
+        if let Some((root, trusted)) = allowed {
+            if dep2.is_none() {
+                unsafe { (self.lib.clang_disposeTranslationUnit)(tu) };
+                return Err(Failure::Archive(format!(
+                    "`@cimport` header `{header}` could not verify files opened during macro evaluation for its archive"
+                )));
+            }
+            if let Err(e) = super::check_files_allowed(header, root, trusted, &opened) {
+                unsafe { (self.lib.clang_disposeTranslationUnit)(tu) };
+                return Err(e);
+            }
+        }
         let lib = self.lib;
         // Macros that are not constants are errors here (a type, a call, a
         // statement); libclang must not evaluate those (it may crash).
@@ -1015,7 +1230,7 @@ impl Gen<'_> {
             unsafe { (lib.clang_EvalResult_dispose)(r) };
         }
         unsafe { (lib.clang_disposeTranslationUnit)(tu) };
-        values
+        Ok((values, opened))
     }
 
     // ------------------------------------------------------------- output

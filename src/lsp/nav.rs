@@ -304,7 +304,7 @@ fn typed(path: &str, text: &str, it: &Item, me: &Rc<Src>) -> Option<Found> {
 /// If `dir` lies inside `<cache>/sha256/<hex>/...`, return the canonical root
 /// `<cache>/sha256/<hex>` so LSP enforces archive confinement even when a user
 /// opens a cached dependency file directly.
-fn cached_archive_root(dir: &Path) -> Option<PathBuf> {
+pub(super) fn cached_archive_root(dir: &Path) -> Option<PathBuf> {
     let sha = std::fs::canonicalize(fetch::cache_root()?.join("sha256")).ok()?;
     let canon = std::fs::canonicalize(dir).ok()?;
     let rel = canon.strip_prefix(&sha).ok()?;

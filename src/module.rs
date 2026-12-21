@@ -484,13 +484,14 @@ pub fn load(
     manifest: Option<ManifestFile>,
     cache: Option<PathBuf>,
 ) -> (Vec<SourceFile>, Result<ast::File, Vec<Error>>) {
+    let root_archive = root.first().and_then(|f| f.archive.clone());
     let mut l = Loader {
         base,
         pkgs: vec![Pkg {
             chain: String::new(),
             dir: base.to_path_buf(),
             keys: Vec::new(),
-            archive: None,
+            archive: root_archive,
         }],
         cache,
         doc_tests,
