@@ -214,8 +214,9 @@ fn lookup(uri: &str, path: &str, text: &str, line: u32, character: u32) -> Optio
         return Some((range, found));
     }
     let r = Resolver {
-        deps: deps(&base),
+        deps: deps(&base, me.archive.as_deref()),
         base,
+        archive: me.archive.clone(),
     };
     // `a.b.` before the name.
     let mut chain: Vec<&str> = Vec::new();
@@ -316,7 +317,15 @@ pub(super) fn cached_archive_root(dir: &Path) -> Option<PathBuf> {
 /// The dependencies of the `aye.toml` in `dir`: (key, directory, archive root).
 /// A URL dependency is there only if `aye.lock` pins its URL and the tree of
 /// that hash is a real directory in the cache.
-fn deps(dir: &Path) -> Vec<(String, PathBuf, Option<PathBuf>)> {
+fn deps(dir: &Path, root_archive: Option<&Path>) -> Vec<(String, PathBuf, Option<PathBuf>)> {
+    if let Some(root) = root_archive {
+        let toml = dir.join(manifest::FILE);
+        if toml.symlink_metadata().is_ok()
+            && !std::fs::canonicalize(&toml).is_ok_and(|c| c.starts_with(root))
+        {
+            return Vec::new();
+        }
+    }
     let Ok(Some(mf)) = ManifestFile::read(dir) else {
         return Vec::new();
     };
@@ -329,8 +338,18 @@ fn deps(dir: &Path) -> Vec<(String, PathBuf, Option<PathBuf>)> {
         .into_iter()
         .filter_map(|d| match d.source {
             Source::Path(p) => {
-                let dir = mf.dir.join(p);
-                Some((d.key, std::fs::canonicalize(&dir).unwrap_or(dir), None))
+                let dir = mf.dir.join(&p);
+                if let Some(root) = root_archive
+                    && (Path::new(&p).is_absolute()
+                        || !std::fs::canonicalize(&dir).is_ok_and(|c| c.starts_with(root)))
+                {
+                    return None;
+                }
+                Some((
+                    d.key,
+                    std::fs::canonicalize(&dir).unwrap_or(dir),
+                    root_archive.map(Path::to_path_buf),
+                ))
             }
             Source::Url(url) => {
                 let lock = locked.get_or_insert_with(|| {
@@ -356,6 +375,8 @@ fn deps(dir: &Path) -> Vec<(String, PathBuf, Option<PathBuf>)> {
 struct Resolver {
     /// The directory that `import` paths start from.
     base: PathBuf,
+    /// Canonical archive root of the open document, if it lies inside a cached URL archive.
+    archive: Option<PathBuf>,
     /// The dependencies: (key, directory, optional canonical archive root).
     deps: Vec<(String, PathBuf, Option<PathBuf>)>,
 }
@@ -397,7 +418,7 @@ impl Resolver {
                 let rest = path.split_once('.').map_or("", |(_, r)| r);
                 (dep.join(rest.replace('.', "/")), archive.clone())
             }
-            None => (self.base.join(path.replace('.', "/")), None),
+            None => (self.base.join(path.replace('.', "/")), self.archive.clone()),
         };
         if let Some(ref root) = archive
             && !std::fs::canonicalize(&dir).is_ok_and(|c| c.starts_with(root))

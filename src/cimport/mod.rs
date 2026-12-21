@@ -17,12 +17,13 @@
 mod clang;
 mod generate;
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 
 /// Bump when the generated source or `.deps` tracking changes, so old cache entries are not used.
 const GENERATOR_VERSION: u32 = 3;
@@ -181,8 +182,9 @@ fn validate_request(req: &Request) -> Result<(), Failure> {
 }
 
 /// Canonical directories whose headers an archived package may transitively
-/// `#include` (system/SDK/toolchain headers, libclang's resource directory,
-/// Homebrew headers, and `pkg-config` include directories of valid `@link` libraries).
+/// `#include` (clang's own system/env search list, SDK/toolchain headers,
+/// libclang's resource directory, Homebrew headers, and `pkg-config` include
+/// directories of valid `@link` libraries).
 fn trusted_include_roots(req: &Request) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut push = |p: PathBuf| {
@@ -229,8 +231,19 @@ fn trusted_include_roots(req: &Request) -> Vec<PathBuf> {
             push(d);
         }
     }
-    if let Some(d) = clang_resource_dir() {
-        push(d);
+    for d in clang_system_search_dirs() {
+        if d.exists() {
+            push(d);
+        }
+    }
+    for var in ["C_INCLUDE_PATH", "CPATH"] {
+        if let Some(val) = std::env::var_os(var) {
+            for p in std::env::split_paths(&val) {
+                if !p.as_os_str().is_empty() && p != Path::new(".") && p.exists() {
+                    push(p);
+                }
+            }
+        }
     }
     if let Some(brew) = homebrew_prefix() {
         for sub in ["include", "Cellar", "opt"] {
@@ -254,19 +267,108 @@ fn trusted_include_roots(req: &Request) -> Vec<PathBuf> {
     roots
 }
 
-fn clang_resource_dir() -> Option<PathBuf> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let o = Command::new("clang")
-            .arg("-print-resource-dir")
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
+/// Find the `clang` executable matching `LIBCLANG_PATH` if one sits next to it,
+/// else `"clang"` on `PATH`.
+fn clang_exe() -> PathBuf {
+    if let Some(p) = std::env::var_os("LIBCLANG_PATH") {
+        let p = PathBuf::from(p);
+        let lib_dir = if p.is_dir() {
+            Some(p.as_path())
+        } else {
+            p.parent()
+        };
+        if let Some(bin) = lib_dir.and_then(Path::parent).map(|u| u.join("bin/clang"))
+            && bin.is_file()
+        {
+            return bin;
+        }
+    }
+    PathBuf::from("clang")
+}
+
+/// Parse the `#include "..."` and `#include <...>` search directories printed
+/// by `clang -E -v`.
+fn parse_clang_search_dirs(stderr: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut in_list = false;
+    for line in stderr.lines() {
+        let t = line.trim();
+        if t == "#include \"...\" search starts here:" || t == "#include <...> search starts here:"
+        {
+            in_list = true;
+            continue;
+        }
+        if t == "End of search list." {
+            in_list = false;
+            continue;
+        }
+        if in_list && !t.is_empty() {
+            let dir = t.strip_suffix(" (framework directory)").unwrap_or(t).trim();
+            if !dir.is_empty() && dir != "." {
+                out.push(PathBuf::from(dir));
+            }
+        }
+    }
+    out
+}
+
+/// Query clang's actual system include search directories (`clang -E -v`) and
+/// resource directory (`clang -print-resource-dir`), cached by the environment
+/// variables that affect them so repeated builds avoid spawning subprocesses
+/// while environment changes (`SDKROOT`, `C_INCLUDE_PATH`, `CPATH`, etc.) are
+/// observed immediately.
+fn clang_system_search_dirs() -> Vec<PathBuf> {
+    type Key = (
+        PathBuf,
+        Option<String>,
+        Option<OsString>,
+        Option<OsString>,
+        Option<OsString>,
+    );
+    static CACHE: OnceLock<Mutex<HashMap<Key, Vec<PathBuf>>>> = OnceLock::new();
+    let exe = clang_exe();
+    let sdk = macos_sdk();
+    let key: Key = (
+        exe.clone(),
+        sdk.clone(),
+        std::env::var_os("C_INCLUDE_PATH"),
+        std::env::var_os("CPATH"),
+        std::env::var_os("NIX_CFLAGS_COMPILE"),
+    );
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock()
+        && let Some(dirs) = guard.get(&key)
+    {
+        return dirs.clone();
+    }
+    let mut dirs = Vec::new();
+    let mut cmd = Command::new(&exe);
+    if let Some(ref s) = sdk {
+        cmd.arg(format!("-isysroot{s}"));
+    }
+    if let Ok(o) = cmd
+        .args(["-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"])
+        .stdin(Stdio::null())
+        .output()
+    {
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        dirs.extend(parse_clang_search_dirs(&stderr));
+    }
+    if let Ok(o) = Command::new(&exe)
+        .arg("-print-resource-dir")
+        .stdin(Stdio::null())
+        .output()
+        && o.status.success()
+    {
         let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        let p = PathBuf::from(s);
-        p.exists().then_some(p)
-    })
-    .clone()
+        if !s.is_empty() {
+            dirs.push(PathBuf::from(s));
+        }
+    }
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(key, dirs.clone());
+    }
+    dirs
 }
 
 pub(super) fn is_file_allowed(file: &str, root: &Path, trusted: &[PathBuf]) -> bool {
@@ -328,14 +430,23 @@ pub fn import(req: &Request) -> Result<Imported, Failure> {
         l.split_once(' ')
             .is_some_and(|(stamp, file)| stamp_of(Path::new(file)).as_deref() == Some(stamp))
     }) {
-        if let Some(ref root) = req.archive {
-            let files: Vec<String> = deps
-                .lines()
-                .filter_map(|l| l.split_once(' ').map(|(_, f)| f.to_string()))
-                .collect();
-            check_inclusions(req, root, &files)?;
+        // If an archived entry's recorded `.deps` fail the current environment's
+        // inclusion check (e.g. `SDKROOT` or toolchain changed since caching),
+        // treat the cache entry as stale and regenerate + re-verify it instead
+        // of permanently failing until the user deletes the cache.
+        let cache_ok = match req.archive {
+            Some(ref root) => {
+                let files: Vec<String> = deps
+                    .lines()
+                    .filter_map(|l| l.split_once(' ').map(|(_, f)| f.to_string()))
+                    .collect();
+                check_inclusions(req, root, &files).is_ok()
+            }
+            None => true,
+        };
+        if cache_ok {
+            return Ok(Imported { source, path });
         }
-        return Ok(Imported { source, path });
     }
     let (source, files) = generate(req)?;
     let deps: String = files
@@ -642,6 +753,32 @@ mod tests {
         assert_eq!(
             generate::parse_depfile(dep),
             vec!["/sdk/SDKSettings.json", "/tmp/a b#c$d.bin", "/tmp/x\\ y.h",]
+        );
+    }
+
+    #[test]
+    fn parses_clang_search_dirs() {
+        let stderr = "\
+ignoring nonexistent directory \"/nope\"
+#include \"...\" search starts here:
+ .
+#include <...> search starts here:
+ /opt/local/include
+ /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/include
+ /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks (framework directory)
+End of search list.
+";
+        assert_eq!(
+            parse_clang_search_dirs(stderr),
+            vec![
+                PathBuf::from("/opt/local/include"),
+                PathBuf::from(
+                    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/21/include"
+                ),
+                PathBuf::from(
+                    "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks"
+                ),
+            ]
         );
     }
 }

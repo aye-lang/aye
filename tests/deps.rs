@@ -1659,6 +1659,83 @@ fn archive_cimport_outside_header_is_e0129() {
         let (out, err, code) = w8.aye(&["check"]);
         assert_eq!((out.as_str(), code), ("", Some(0)), "{err}");
 
+        // 8b. Stale archive cache entry whose `.deps` points to an untrusted path
+        // (e.g. after switching SDKROOT/toolchain) must regenerate instead of
+        // getting permanently stuck in E0129.
+        let cimport_cache = w8.dir.join("cache/cimport");
+        let extra = w8.dir.join("stale_sdk_header.h");
+        std::fs::write(&extra, "/* stale */\n").unwrap();
+        let meta = std::fs::metadata(&extra).unwrap();
+        let t = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let stamp = format!("{}.{:09}:{}", t.as_secs(), t.subsec_nanos(), meta.len());
+        let deps_file = std::fs::read_dir(&cimport_cache)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|e| e == "deps"))
+            .expect("expected cached .deps file");
+        let mut deps_text = std::fs::read_to_string(&deps_file).unwrap();
+        deps_text.push_str(&format!("{stamp} {}\n", extra.display()));
+        std::fs::write(&deps_file, &deps_text).unwrap();
+        let (out, err, code) = w8.aye(&["check"]);
+        assert_eq!(
+            (out.as_str(), code),
+            ("", Some(0)),
+            "stale archive cache should regenerate, got: {err}"
+        );
+
+        // 8c. Archive header including a header found via `C_INCLUDE_PATH` succeeds.
+        let w8c = Web::vend("cimport-c-include-path", &[], &[]);
+        let cinc = w8c.dir.join("custom_sys_inc");
+        std::fs::create_dir_all(&cinc).unwrap();
+        std::fs::write(cinc.join("custom_sys.h"), "#define CUSTOM_SYS_VAL 55\n").unwrap();
+        w8c.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", "#include <custom_sys.h>\n#define OK_VAL CUSTOM_SYS_VAL\n"),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.OK_VAL as i64\n}\n",
+                ),
+            ],
+        );
+        w8c.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(w8c.app())
+            .env("AYE_CACHE", w8c.dir.join("cache"))
+            .env("AYE_CACHE_DIR", w8c.dir.join("cache"))
+            .env("C_INCLUDE_PATH", &cinc)
+            .arg("check")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "C_INCLUDE_PATH system header should be trusted: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // 8d. `aye cimport` still succeeds when TMPDIR (and even cache/HOME) are unwritable.
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_aye"))
+            .env("TMPDIR", "/nonexistent_aye_tmpdir_12345")
+            .env("AYE_CACHE_DIR", "/nonexistent_aye_cache_12345")
+            .env("AYE_CACHE", "/nonexistent_aye_cache_12345")
+            .env("HOME", "/nonexistent_aye_home_12345")
+            .args(["cimport", "stddef.h"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "aye cimport with unwritable TMPDIR/cache failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
         // 9. Outside non-C file included by an archive header must fail with E0129 without leaking its contents.
         let w9 = Web::vend("cimport-netrc-leak", &[], &[]);
         let netrc = w9.dir.join("netrc");

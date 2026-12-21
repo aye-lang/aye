@@ -955,6 +955,24 @@ fn lsp_rejects_disallowed_cimport_flags_and_confines_cached_archive_diagnostics(
         "expected E0111 for @embedFile escaping cached archive, got: {list:?}"
     );
 
+    // 3. Opening a file inside a cached archive must not follow a symlinked submodule outside the archive.
+    let out_sub = dir.join("outside_sub");
+    std::fs::create_dir_all(&out_sub).unwrap();
+    std::fs::write(
+        out_sub.join("sub.aye"),
+        "pub fn secret_fn() i64 {\n    return 9\n}\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&out_sub, pkg.join("sub")).unwrap();
+    let sub_src = "import sub\n\npub fn main() {\n    @println(sub.secret_fn())\n}\n";
+    let sub_file = pkg.join("caller.aye");
+    std::fs::write(&sub_file, sub_src).unwrap();
+    let sub_uri = format!("file://{}", sub_file.display());
+    c.notify("textDocument/didOpen", &open(&sub_uri, sub_src));
+    c.diagnostics();
+    let d = at(&mut c, 3, "definition", &sub_uri, 3, 20);
+    assert_eq!(d.write(), "null");
+
     c.finish();
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -804,7 +804,10 @@ impl Loader<'_> {
                     chain: p.chain.clone(),
                     dir: p.dir.clone(),
                     keys,
-                    archive: p.tree.map(|t| rooted.packages[t].id.clone()),
+                    archive: p
+                        .tree
+                        .map(|t| rooted.packages[t].id.clone())
+                        .or_else(|| self.pkgs[0].archive.clone()),
                 });
             }
         }

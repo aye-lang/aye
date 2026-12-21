@@ -9,26 +9,97 @@ use super::Failure;
 use super::clang::*;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_int};
+use std::fs::DirBuilder;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 struct TempDepFile {
+    dir: PathBuf,
     path: PathBuf,
 }
 
-impl TempDepFile {
-    fn new() -> Self {
+fn random_hex_16() -> String {
+    let mut bytes = [0u8; 16];
+    let got_urandom = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok();
+    if !got_urandom {
+        use std::collections::hash_map::RandomState;
+        use std::hash::BuildHasher;
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("aye-cimport-dep-{}-{n}.d", std::process::id()));
-        Self { path }
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        for chunk in bytes.chunks_mut(8) {
+            let v = RandomState::new().hash_one((std::process::id(), seq, now));
+            chunk.copy_from_slice(&v.to_ne_bytes());
+        }
+    }
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+impl TempDepFile {
+    /// Create a private `0700` directory with an unpredictable name for the
+    /// clang `-MD -MF` dependency file, preferring the cimport cache directory
+    /// and falling back to `std::env::temp_dir()`. Returns `None` if neither
+    /// location is writable.
+    fn create() -> Option<Self> {
+        let mut parents = Vec::new();
+        let cache = super::cache_dir();
+        if std::fs::create_dir_all(&cache).is_ok() {
+            parents.push(cache);
+        }
+        let tmp = std::env::temp_dir();
+        if !parents.contains(&tmp) {
+            parents.push(tmp);
+        }
+        for parent in parents {
+            for _ in 0..8 {
+                let dir = parent.join(format!("aye-dep-{}", random_hex_16()));
+                let mut builder = DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                match builder.create(&dir) {
+                    Ok(()) => {
+                        let path = dir.join("deps.d");
+                        // Verify file creation works here before handing the
+                        // path to libclang, then remove the probe so clang's
+                        // presence/absence of output remains observable.
+                        let ok = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&path)
+                            .is_ok();
+                        let _ = std::fs::remove_file(&path);
+                        if ok {
+                            return Some(Self { dir, path });
+                        }
+                        let _ = std::fs::remove_dir_all(&dir);
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+        None
     }
 }
 
 impl Drop for TempDepFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -252,7 +323,10 @@ fn parse_with_deps(
     source: &str,
     args: &[String],
 ) -> Result<(CXTranslationUnit, Option<Vec<String>>), String> {
-    let dep = TempDepFile::new();
+    let Some(dep) = TempDepFile::create() else {
+        let tu = parse(lib, index, source, args)?;
+        return Ok((tu, None));
+    };
     let mut full_args = args.to_vec();
     full_args.push("-MD".to_string());
     full_args.push(format!("-MF{}", dep.path.display()));
