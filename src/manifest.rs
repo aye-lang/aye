@@ -100,6 +100,14 @@ impl ManifestFile {
     }
 }
 
+/// Is there an `aye.toml` in `dir` that leads outside the archive whose
+/// canonical root is `root` (a symbolic link out of it)?
+pub(crate) fn leaves_archive(dir: &Path, root: &Path) -> bool {
+    let toml = dir.join(FILE);
+    toml.symlink_metadata().is_ok()
+        && !std::fs::canonicalize(&toml).is_ok_and(|c| c.starts_with(root))
+}
+
 const SHAPE: &str = "expected `name = \"app\"`, then `[deps]` with lines such as `util = { path = \"../util\" }` or `lib = { url = \"https://example.com/lib.tar.gz\" }`";
 
 /// Is `s` an identifier (`[A-Za-z_][A-Za-z0-9_]*`)?

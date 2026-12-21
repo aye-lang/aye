@@ -23,7 +23,7 @@ use crate::ast::{self, ArmBody, ExprKind, Item as AstItem, StmtKind, TypeExprKin
 use crate::codes::*;
 use crate::diag::{Error, Span};
 use crate::driver::Target;
-use crate::manifest::ManifestFile;
+use crate::manifest::{self, ManifestFile};
 use crate::{cimport, fetch, lexer, parser, pkg};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -513,7 +513,22 @@ pub fn load(
     };
     l.add_module(Some(0), String::new(), root);
     if let Some(mf) = manifest {
-        l.add_deps(mf);
+        if l.pkgs[0]
+            .archive
+            .as_deref()
+            .is_some_and(|root| manifest::leaves_archive(&mf.dir, root))
+        {
+            l.report(Error::new(
+                E0129,
+                Span::new(1, 1),
+                format!(
+                    "`{}` leads outside its archive; a package from an archive may use only files inside that archive",
+                    manifest::FILE
+                ),
+            ));
+        } else {
+            l.add_deps(mf);
+        }
     }
     let mut m = 0;
     while m < l.modules.len() {

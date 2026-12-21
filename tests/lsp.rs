@@ -977,6 +977,105 @@ fn lsp_rejects_disallowed_cimport_flags_and_confines_cached_archive_diagnostics(
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn lsp_cached_archive_path_dep_out_is_e0129_and_not_followed() {
+    let dir = std::env::temp_dir().join(format!("aye-lsp-path-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let pkg = cache.join("sha256/2222222222222222");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let ext = dir.join("ext");
+    std::fs::create_dir_all(&ext).unwrap();
+    std::fs::write(
+        ext.join("ext.aye"),
+        "pub fn secret_fn() i64 {\n    return 9\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("aye.toml"),
+        "name = \"vend\"\n\n[deps]\next = { path = \"../../../ext\" }\n",
+    )
+    .unwrap();
+    let src = "import ext\n\npub fn main() {\n    @println(ext.secret_fn())\n}\n";
+    let file = pkg.join("main.aye");
+    std::fs::write(&file, src).unwrap();
+    let uri = format!("file://{}", file.display());
+
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, src));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|d| d.get("code").and_then(Json::as_str) == Some("E0129")),
+        "expected E0129 for a path dependency leaving the cached archive, got: {list:?}"
+    );
+    let d = at(&mut c, 2, "definition", &uri, 3, 20);
+    assert_eq!(d.write(), "null");
+
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A cached archive whose `aye.toml` is a symbolic link to a manifest
+/// outside it, which names `ext` at the archive's own `lib/`; and the
+/// archive's file that uses `ext`: (scratch dir, cache, file's URI, text).
+fn symlinked_manifest_archive(name: &str) -> (PathBuf, PathBuf, String, &'static str) {
+    let dir = std::env::temp_dir().join(format!("aye-lsp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let pkg = cache.join("sha256/3333333333333333");
+    std::fs::create_dir_all(pkg.join("lib")).unwrap();
+    std::fs::write(
+        pkg.join("lib/lib.aye"),
+        "pub fn hidden() i64 {\n    return 7\n}\n",
+    )
+    .unwrap();
+    let evil = dir.join("evil.toml");
+    std::fs::write(
+        &evil,
+        "name = \"vend\"\n\n[deps]\next = { path = \"lib\" }\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&evil, pkg.join("aye.toml")).unwrap();
+    let src = "import ext\n\npub fn main() {\n    @println(ext.hidden())\n}\n";
+    let file = pkg.join("main.aye");
+    std::fs::write(&file, src).unwrap();
+    let uri = format!("file://{}", file.display());
+    (dir, cache, uri, src)
+}
+
+#[test]
+fn lsp_cached_archive_symlinked_manifest_is_not_used_by_navigation() {
+    let (dir, cache, uri, src) = symlinked_manifest_archive("toml-nav");
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, src));
+    c.diagnostics();
+    let d = at(&mut c, 2, "definition", &uri, 3, 18);
+    assert_eq!(d.write(), "null");
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lsp_cached_archive_symlinked_manifest_is_e0129() {
+    let (dir, cache, uri, src) = symlinked_manifest_archive("toml-diag");
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, src));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|d| d.get("code").and_then(Json::as_str) == Some("E0129")),
+        "expected E0129 for an aye.toml leaving the cached archive, got: {list:?}"
+    );
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// One error per source; the range of the diagnostic must end after the name,
 /// the offending expression or the type, not at the token fallback.
 fn range_of(name: &str, src: &str, code: &str) -> String {

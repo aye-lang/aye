@@ -318,13 +318,8 @@ pub(super) fn cached_archive_root(dir: &Path) -> Option<PathBuf> {
 /// A URL dependency is there only if `aye.lock` pins its URL and the tree of
 /// that hash is a real directory in the cache.
 fn deps(dir: &Path, root_archive: Option<&Path>) -> Vec<(String, PathBuf, Option<PathBuf>)> {
-    if let Some(root) = root_archive {
-        let toml = dir.join(manifest::FILE);
-        if toml.symlink_metadata().is_ok()
-            && !std::fs::canonicalize(&toml).is_ok_and(|c| c.starts_with(root))
-        {
-            return Vec::new();
-        }
+    if root_archive.is_some_and(|root| manifest::leaves_archive(dir, root)) {
+        return Vec::new();
     }
     let Ok(Some(mf)) = ManifestFile::read(dir) else {
         return Vec::new();
