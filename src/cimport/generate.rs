@@ -49,19 +49,18 @@ fn random_hex_16() -> String {
 impl TempDepFile {
     /// Create a private `0700` directory with an unpredictable name for the
     /// clang `-MD -MF` dependency file, preferring the cimport cache directory
-    /// and falling back to `std::env::temp_dir()`. Returns `None` if neither
-    /// location is writable.
-    fn create() -> Option<Self> {
+    /// and falling back to `std::env::temp_dir()`. Returns the directories
+    /// tried if neither location is writable.
+    fn create() -> Result<Self, Vec<PathBuf>> {
         let mut parents = Vec::new();
         let cache = super::cache_dir();
-        if std::fs::create_dir_all(&cache).is_ok() {
-            parents.push(cache);
-        }
+        let _ = std::fs::create_dir_all(&cache);
+        parents.push(cache);
         let tmp = std::env::temp_dir();
         if !parents.contains(&tmp) {
             parents.push(tmp);
         }
-        for parent in parents {
+        for parent in &parents {
             for _ in 0..8 {
                 let dir = parent.join(format!("aye-dep-{}", random_hex_16()));
                 let mut builder = DirBuilder::new();
@@ -83,7 +82,7 @@ impl TempDepFile {
                             .is_ok();
                         let _ = std::fs::remove_file(&path);
                         if ok {
-                            return Some(Self { dir, path });
+                            return Ok(Self { dir, path });
                         }
                         let _ = std::fs::remove_dir_all(&dir);
                         break;
@@ -93,7 +92,7 @@ impl TempDepFile {
                 }
             }
         }
-        None
+        Err(parents)
     }
 }
 
@@ -195,7 +194,7 @@ pub fn run(
     let (tu, dep1) = parse_with_deps(lib, index, include, args).map_err(Failure::Header)?;
     let inclusions = lib.inclusions(tu);
     let mut files: Vec<String> = inclusions.iter().map(|(f, _)| f.clone()).collect();
-    if let Some(ref d) = dep1 {
+    if let Ok(ref d) = dep1 {
         files.extend(d.iter().cloned());
     }
     for i in 0..unsafe { (lib.clang_getNumDiagnostics)(tu) } {
@@ -215,14 +214,14 @@ pub fn run(
         unsafe { (lib.clang_disposeTranslationUnit)(tu) };
         return Err(e);
     }
-    if let Some(e) = errors(lib, tu, header, allowed, dep1.is_some()) {
+    if let Some(e) = errors(lib, tu, header, allowed, dep1.is_ok()) {
         unsafe { (lib.clang_disposeTranslationUnit)(tu) };
         return Err(Failure::Header(e));
     }
-    if allowed.is_some() && dep1.is_none() {
+    if let (Some(_), Err(why)) = (allowed, &dep1) {
         unsafe { (lib.clang_disposeTranslationUnit)(tu) };
         return Err(Failure::Archive(format!(
-            "`@cimport` header `{header}` could not verify files opened by libclang for its archive"
+            "`@cimport` header `{header}` could not verify files opened by libclang for its archive: {why}"
         )));
     }
     let canon = |s: &str| std::fs::canonicalize(s).unwrap_or_else(|_| PathBuf::from(s));
@@ -317,23 +316,33 @@ pub fn run(
     Ok((source, files))
 }
 
+/// The translation unit, and the files of its dependency file or why there
+/// are none.
 fn parse_with_deps(
     lib: &Lib,
     index: CXIndex,
     source: &str,
     args: &[String],
-) -> Result<(CXTranslationUnit, Option<Vec<String>>), String> {
-    let Some(dep) = TempDepFile::create() else {
-        let tu = parse(lib, index, source, args)?;
-        return Ok((tu, None));
+) -> Result<(CXTranslationUnit, Result<Vec<String>, String>), String> {
+    let dep = match TempDepFile::create() {
+        Ok(dep) => dep,
+        Err(tried) => {
+            let tu = parse(lib, index, source, args)?;
+            let tried: Vec<String> = tried.iter().map(|d| format!("`{}`", d.display())).collect();
+            let why = format!(
+                "no writable directory for its dependency file (tried {})",
+                tried.join(", ")
+            );
+            return Ok((tu, Err(why)));
+        }
     };
     let mut full_args = args.to_vec();
     full_args.push("-MD".to_string());
     full_args.push(format!("-MF{}", dep.path.display()));
     let tu = parse(lib, index, source, &full_args)?;
     let dep_files = std::fs::read_to_string(&dep.path)
-        .ok()
-        .map(|s| parse_depfile(&s));
+        .map(|s| parse_depfile(&s))
+        .map_err(|_| "libclang wrote no dependency file".to_string());
     Ok((tu, dep_files))
 }
 
@@ -1204,17 +1213,17 @@ impl Gen<'_> {
             .into_iter()
             .map(|(f, _)| f)
             .collect();
-        if let Some(ref d) = dep2 {
+        if let Ok(ref d) = dep2 {
             opened.extend(d.iter().cloned());
         }
         opened.retain(|f| !f.is_empty() && f != "aye_cimport.c");
         opened.sort();
         opened.dedup();
         if let Some((root, trusted)) = allowed {
-            if dep2.is_none() {
+            if let Err(why) = &dep2 {
                 unsafe { (self.lib.clang_disposeTranslationUnit)(tu) };
                 return Err(Failure::Archive(format!(
-                    "`@cimport` header `{header}` could not verify files opened during macro evaluation for its archive"
+                    "`@cimport` header `{header}` could not verify files opened during macro evaluation for its archive: {why}"
                 )));
             }
             if let Err(e) = super::check_files_allowed(header, root, trusted, &opened) {

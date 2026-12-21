@@ -1722,11 +1722,15 @@ fn archive_cimport_outside_header_is_e0129() {
         );
 
         // 8d. `aye cimport` still succeeds when TMPDIR (and even cache/HOME) are unwritable.
+        // A path below a regular file cannot be created, not even by root.
+        let file = w8c.dir.join("a-file");
+        std::fs::write(&file, "").unwrap();
+        let blocked = file.join("sub");
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_aye"))
-            .env("TMPDIR", "/nonexistent_aye_tmpdir_12345")
-            .env("AYE_CACHE_DIR", "/nonexistent_aye_cache_12345")
-            .env("AYE_CACHE", "/nonexistent_aye_cache_12345")
-            .env("HOME", "/nonexistent_aye_home_12345")
+            .env("TMPDIR", &blocked)
+            .env("AYE_CACHE_DIR", &blocked)
+            .env("AYE_CACHE", &blocked)
+            .env("HOME", &blocked)
             .args(["cimport", "stddef.h"])
             .output()
             .unwrap();
@@ -1735,6 +1739,33 @@ fn archive_cimport_outside_header_is_e0129() {
             "aye cimport with unwritable TMPDIR/cache failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+
+        // 8e. An archived `@cimport` with no writable directory for its
+        // dependency file is E0129 naming the directories it tried.
+        let w8e = Web::vend("cimport-no-depfile-dir", &[], &[]);
+        w8e.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", "#define OK_MAGIC 7\n"),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.OK_MAGIC as i64\n}\n",
+                ),
+            ],
+        );
+        w8e.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let cimport_cache = w8e.dir.join("cache/cimport");
+        std::fs::create_dir_all(w8e.dir.join("cache")).unwrap();
+        std::fs::write(&cimport_cache, "").unwrap();
+        let (out, err, code) = w8e.aye_env(&["check"], &[("TMPDIR", &blocked)]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0129]"), "{err}");
+        assert!(err.contains(&cimport_cache.display().to_string()), "{err}");
+        assert!(err.contains(&blocked.display().to_string()), "{err}");
 
         // 9. Outside non-C file included by an archive header must fail with E0129 without leaking its contents.
         let w9 = Web::vend("cimport-netrc-leak", &[], &[]);

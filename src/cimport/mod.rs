@@ -316,7 +316,8 @@ fn parse_clang_search_dirs(stderr: &str) -> Vec<PathBuf> {
 /// resource directory (`clang -print-resource-dir`), cached by the environment
 /// variables that affect them so repeated builds avoid spawning subprocesses
 /// while environment changes (`SDKROOT`, `C_INCLUDE_PATH`, `CPATH`, etc.) are
-/// observed immediately.
+/// observed immediately. A `clang` that could not be run is not cached: it is
+/// tried again next time.
 fn clang_system_search_dirs() -> Vec<PathBuf> {
     type Key = (
         PathBuf,
@@ -346,14 +347,14 @@ fn clang_system_search_dirs() -> Vec<PathBuf> {
     if let Some(ref s) = sdk {
         cmd.arg(format!("-isysroot{s}"));
     }
-    if let Ok(o) = cmd
+    let Ok(o) = cmd
         .args(["-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"])
         .stdin(Stdio::null())
         .output()
-    {
-        let stderr = String::from_utf8_lossy(&o.stderr);
-        dirs.extend(parse_clang_search_dirs(&stderr));
-    }
+    else {
+        return dirs;
+    };
+    dirs.extend(parse_clang_search_dirs(&String::from_utf8_lossy(&o.stderr)));
     if let Ok(o) = Command::new(&exe)
         .arg("-print-resource-dir")
         .stdin(Stdio::null())
@@ -472,7 +473,8 @@ pub fn import(req: &Request) -> Result<Imported, Failure> {
 }
 
 /// Remove cache entries not written for 30 days (a header that is still
-/// imported is written again when it changes, so old entries are stale).
+/// imported is written again when it changes, so old entries are stale),
+/// and `aye-dep-*` directories left as old by a parse that was killed.
 fn prune(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -485,7 +487,14 @@ fn prune(dir: &Path) {
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age > month);
-        if old {
+        if !old {
+            continue;
+        }
+        let dep_dir = e.file_type().is_ok_and(|t| t.is_dir())
+            && e.file_name().to_string_lossy().starts_with("aye-dep-");
+        if dep_dir {
+            let _ = std::fs::remove_dir_all(e.path());
+        } else {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -585,21 +594,39 @@ pub fn link_cflags(links: &[String]) -> Vec<String> {
     args
 }
 
+#[cfg(test)]
+static XCRUN_SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `$SDKROOT`, else `xcrun --show-sdk-path`, asked once per process for each
+/// `DEVELOPER_DIR` and `PATH` (a failure is asked again next time).
 fn macos_sdk() -> Option<String> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    std::env::var("SDKROOT")
+    if let Some(s) = std::env::var("SDKROOT").ok().filter(|s| !s.is_empty()) {
+        return Some(s);
+    }
+    type Key = (Option<OsString>, Option<OsString>);
+    static CACHE: OnceLock<Mutex<HashMap<Key, String>>> = OnceLock::new();
+    let key: Key = (std::env::var_os("DEVELOPER_DIR"), std::env::var_os("PATH"));
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock()
+        && let Some(sdk) = guard.get(&key)
+    {
+        return Some(sdk.clone());
+    }
+    #[cfg(test)]
+    XCRUN_SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let o = Command::new("xcrun")
+        .args(["--show-sdk-path"])
+        .output()
         .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let o = Command::new("xcrun")
-                .args(["--show-sdk-path"])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())?;
-            Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
-        })
+        .filter(|o| o.status.success())?;
+    let sdk = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(key, sdk.clone());
+    }
+    Some(sdk)
 }
 
 fn homebrew_prefix() -> Option<PathBuf> {
@@ -783,5 +810,37 @@ End of search list.
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn prune_removes_old_dep_dirs_and_keeps_fresh_ones() {
+        let dir = std::env::temp_dir().join(format!("aye-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (old, fresh) = (dir.join("aye-dep-0000"), dir.join("aye-dep-1111"));
+        for d in [&old, &fresh] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("deps.d"), "x: y\n").unwrap();
+        }
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 24 * 3600);
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        prune(&dir);
+        let (old_left, fresh_left) = (old.exists(), fresh.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!old_left, "an old aye-dep directory was kept");
+        assert!(fresh_left, "a fresh aye-dep directory was removed");
+    }
+
+    #[test]
+    fn macos_sdk_asks_xcrun_once_per_environment() {
+        use std::sync::atomic::Ordering;
+        let first = macos_sdk();
+        let spawns = XCRUN_SPAWNS.load(Ordering::Relaxed);
+        assert_eq!(macos_sdk(), first);
+        if first.is_some() {
+            assert_eq!(XCRUN_SPAWNS.load(Ordering::Relaxed), spawns);
+        }
     }
 }
