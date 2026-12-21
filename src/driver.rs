@@ -616,6 +616,9 @@ pub fn link_available(name: &str) -> bool {
             .iter()
             .any(|d| Path::new(d).join(format!("{fw}.framework")).exists());
     }
+    if !crate::cimport::is_valid_pkg_name(name) {
+        return false;
+    }
     if Command::new("pkg-config")
         .args(["--exists", name])
         .status()
@@ -1265,18 +1268,19 @@ pub fn link_flags(links: &[String]) -> Vec<String> {
             flags.extend(["-framework".to_string(), fw.to_string()]);
             continue;
         }
-        match Command::new("pkg-config")
-            .args(["--cflags", "--libs", l])
-            .output()
+        if crate::cimport::is_valid_pkg_name(l)
+            && let Ok(o) = Command::new("pkg-config")
+                .args(["--cflags", "--libs", l])
+                .output()
+            && o.status.success()
         {
-            Ok(o) if o.status.success() => {
-                flags.extend(
-                    String::from_utf8_lossy(&o.stdout)
-                        .split_whitespace()
-                        .map(String::from),
-                );
-            }
-            _ => flags.push(format!("-l{l}")),
+            flags.extend(
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .map(String::from),
+            );
+        } else {
+            flags.push(format!("-l{l}"));
         }
     }
     flags

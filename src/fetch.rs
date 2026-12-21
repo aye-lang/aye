@@ -86,7 +86,7 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 }
 
 /// Is `p` a real directory (not a symbolic link)?
-fn is_real_dir(p: &Path) -> bool {
+pub(crate) fn is_real_dir(p: &Path) -> bool {
     p.symlink_metadata().is_ok_and(|m| m.file_type().is_dir())
 }
 

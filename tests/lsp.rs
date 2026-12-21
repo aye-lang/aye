@@ -828,6 +828,42 @@ fn hover_and_definition_in_a_url_dependency() {
     assert_eq!(d.write(), "null");
     c.finish();
     assert!(!cache.join("sha256").exists());
+
+    // A symlinked `.aye` file inside a cached URL archive must not be read by LSP.
+    let outside = dir.join("outside.aye");
+    std::fs::write(
+        &outside,
+        "pub fn count(text: []u8) i64 {\n    return 1\n}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(&hex).unwrap();
+    std::os::unix::fs::symlink(&outside, hex.join("tinyjson.aye")).unwrap();
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, &src));
+    c.diagnostics();
+    let d = at(&mut c, 2, "definition", &uri, 6, 23);
+    assert_eq!(d.write(), "null");
+    c.finish();
+
+    // A symlinked cache root itself must not be followed by LSP.
+    let out_dir = dir.join("outside_pkg");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(
+        out_dir.join("tinyjson.aye"),
+        "pub fn count(text: []u8) i64 {\n    return 1\n}\n",
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&hex).unwrap();
+    std::os::unix::fs::symlink(&out_dir, &hex).unwrap();
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, &src));
+    c.diagnostics();
+    let d = at(&mut c, 2, "definition", &uri, 6, 23);
+    assert_eq!(d.write(), "null");
+    c.finish();
+
     let _ = std::fs::remove_dir_all(dir);
 }
 

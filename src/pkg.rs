@@ -294,6 +294,24 @@ fn add_package(
         }
         return To::Package(n);
     }
+    if let Some(t) = tree {
+        let (root, archive_chain) = if t == g.packages.len() {
+            (id.as_path(), chain.as_str())
+        } else {
+            (g.packages[t].id.as_path(), g.packages[t].chain.as_str())
+        };
+        let toml = dir.join(manifest::FILE);
+        if toml.symlink_metadata().is_ok()
+            && !std::fs::canonicalize(&toml).is_ok_and(|c| c.starts_with(root))
+        {
+            let msg = format!(
+                "dependency `{chain}`: `{}` leads outside the archive of `{archive_chain}`; a package from an archive may use only files inside that archive",
+                manifest::FILE
+            );
+            g.errors.push(Error::new(E0129, span, msg));
+            return To::Broken;
+        }
+    }
     let manifest = match ManifestFile::read(&dir) {
         Err(msg) => {
             g.errors.push(Error::new(E0121, span, msg));

@@ -91,6 +91,8 @@ struct Src {
     /// The directory of the file (relative headers start there); empty if
     /// unknown.
     dir: PathBuf,
+    /// Canonical archive root if this file belongs to a URL archive dependency.
+    archive: Option<PathBuf>,
 }
 
 /// What a name stands for.
@@ -203,6 +205,7 @@ fn lookup(uri: &str, path: &str, text: &str, line: u32, character: u32) -> Optio
         .to_path_buf();
     let mut me = index(&scan, text, Some(uri.to_string()));
     me.dir = base.clone();
+    me.archive = cached_archive_root(&base);
     let me = Rc::new(me);
     if t >= 1
         && items[t - 1].tok == Tok::Dot
@@ -298,10 +301,22 @@ fn typed(path: &str, text: &str, it: &Item, me: &Rc<Src>) -> Option<Found> {
     Some(Found::Item(src, decl))
 }
 
-/// The dependencies of the `aye.toml` in `dir`: (key, directory). A URL
-/// dependency is there only if `aye.lock` pins its URL and the tree of that
-/// hash is in the cache.
-fn deps(dir: &Path) -> Vec<(String, PathBuf)> {
+/// If `dir` lies inside `<cache>/sha256/<hex>/...`, return the canonical root
+/// `<cache>/sha256/<hex>` so LSP enforces archive confinement even when a user
+/// opens a cached dependency file directly.
+fn cached_archive_root(dir: &Path) -> Option<PathBuf> {
+    let sha = std::fs::canonicalize(fetch::cache_root()?.join("sha256")).ok()?;
+    let canon = std::fs::canonicalize(dir).ok()?;
+    let rel = canon.strip_prefix(&sha).ok()?;
+    let first = rel.components().next()?;
+    let root = sha.join(first.as_os_str());
+    fetch::is_real_dir(&root).then_some(root)
+}
+
+/// The dependencies of the `aye.toml` in `dir`: (key, directory, archive root).
+/// A URL dependency is there only if `aye.lock` pins its URL and the tree of
+/// that hash is a real directory in the cache.
+fn deps(dir: &Path) -> Vec<(String, PathBuf, Option<PathBuf>)> {
     let Ok(Some(mf)) = ManifestFile::read(dir) else {
         return Vec::new();
     };
@@ -315,7 +330,7 @@ fn deps(dir: &Path) -> Vec<(String, PathBuf)> {
         .filter_map(|d| match d.source {
             Source::Path(p) => {
                 let dir = mf.dir.join(p);
-                Some((d.key, std::fs::canonicalize(&dir).unwrap_or(dir)))
+                Some((d.key, std::fs::canonicalize(&dir).unwrap_or(dir), None))
             }
             Source::Url(url) => {
                 let lock = locked.get_or_insert_with(|| {
@@ -328,7 +343,10 @@ fn deps(dir: &Path) -> Vec<(String, PathBuf)> {
                 });
                 let entry = lock.iter().find(|e| e.key == d.key && e.url == url)?;
                 let dir = fetch::cached_dir(cache.as_ref()?, &entry.sha256);
-                dir.is_dir().then_some((d.key, dir))
+                fetch::is_real_dir(&dir).then(|| {
+                    let root = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                    (d.key, dir, Some(root))
+                })
             }
         })
         .collect()
@@ -338,8 +356,8 @@ fn deps(dir: &Path) -> Vec<(String, PathBuf)> {
 struct Resolver {
     /// The directory that `import` paths start from.
     base: PathBuf,
-    /// The dependencies: (key, directory).
-    deps: Vec<(String, PathBuf)>,
+    /// The dependencies: (key, directory, optional canonical archive root).
+    deps: Vec<(String, PathBuf, Option<PathBuf>)>,
 }
 
 /// The directory that holds `std/` on disk: this compiler's source tree,
@@ -374,13 +392,18 @@ impl Resolver {
             return out;
         }
         let first = path.split('.').next().unwrap_or("");
-        let dir = match self.deps.iter().find(|(key, _)| key == first) {
-            Some((_, dep)) => {
+        let (dir, archive) = match self.deps.iter().find(|(key, ..)| key == first) {
+            Some((_, dep, archive)) => {
                 let rest = path.split_once('.').map_or("", |(_, r)| r);
-                dep.join(rest.replace('.', "/"))
+                (dep.join(rest.replace('.', "/")), archive.clone())
             }
-            None => self.base.join(path.replace('.', "/")),
+            None => (self.base.join(path.replace('.', "/")), None),
         };
+        if let Some(ref root) = archive
+            && !std::fs::canonicalize(&dir).is_ok_and(|c| c.starts_with(root))
+        {
+            return out;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return out;
         };
@@ -390,8 +413,18 @@ impl Resolver {
             .collect();
         files.sort();
         for f in files {
-            if let Ok(text) = std::fs::read_to_string(&f) {
-                out.extend(source(&text, Some(file_uri(&f))));
+            if let Some(ref root) = archive
+                && !std::fs::canonicalize(&f).is_ok_and(|c| c.starts_with(root))
+            {
+                continue;
+            }
+            if let Ok(text) = std::fs::read_to_string(&f)
+                && let Ok(scan) = fmt::scan(&text)
+            {
+                let mut src = index(&scan, &text, Some(file_uri(&f)));
+                src.dir = dir.clone();
+                src.archive = archive.clone();
+                out.push(Rc::new(src));
             }
         }
         out
@@ -459,6 +492,7 @@ fn generated(src: &Src, c: &(String, String, Vec<String>)) -> Option<Rc<Src>> {
         flags: c.2.clone(),
         dir: src.dir.clone(),
         links: src.links.clone(),
+        archive: src.archive.clone(),
     };
     let imp = cimport::import(&req).ok()?;
     source(&imp.source, Some(file_uri(&imp.path)))
@@ -540,6 +574,7 @@ fn index(scan: &Scan, text: &str, uri: Option<String>) -> Src {
         cimports,
         links,
         dir: PathBuf::new(),
+        archive: None,
     }
 }
 

@@ -837,8 +837,8 @@ impl Loader<'_> {
             let dep = p != 0;
             let archive = self.pkgs[p].archive.clone();
             if let Some(ref root) = archive
-                && let Ok(canon_dir) = std::fs::canonicalize(&dir)
-                && !canon_dir.starts_with(root)
+                && dir.symlink_metadata().is_ok()
+                && !std::fs::canonicalize(&dir).is_ok_and(|c| c.starts_with(root))
             {
                 self.report(Error::new(
                     E0129,
@@ -861,8 +861,7 @@ impl Loader<'_> {
                     for fp in paths {
                         let name = fp.to_string_lossy().into_owned();
                         if let Some(ref root) = archive
-                            && let Ok(canon) = std::fs::canonicalize(&fp)
-                            && !canon.starts_with(root)
+                            && !std::fs::canonicalize(&fp).is_ok_and(|c| c.starts_with(root))
                         {
                             self.report(Error::new(
                                 E0129,
@@ -1028,85 +1027,12 @@ impl Loader<'_> {
                 .parent()
                 .unwrap_or(Path::new(""))
                 .to_path_buf();
-            if let Some(ref root) = self.files[file].archive {
-                let canon_dir = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-                let header_path = Path::new(&d.header);
-                let local = dir.join(header_path);
-                let header_escapes = if header_path.is_absolute() {
-                    true
-                } else if local.symlink_metadata().is_ok() {
-                    !std::fs::canonicalize(&local).is_ok_and(|c| c.starts_with(root))
-                } else {
-                    header_path
-                        .components()
-                        .any(|c| matches!(c, std::path::Component::ParentDir))
-                        && !pkg::normalize(&canon_dir.join(header_path)).starts_with(root)
-                };
-                if header_escapes {
-                    self.report(Error::new(
-                        E0129,
-                        d.call_span,
-                        format!(
-                            "`@cimport` header `{}` leads outside its archive; a package from an archive may name only headers inside that archive or system headers",
-                            d.header
-                        ),
-                    ));
-                    continue;
-                }
-                let mut flag_escaped = false;
-                for flag in &d.flags {
-                    if let Some(p) = flag.strip_prefix("-I").or_else(|| flag.strip_prefix("-F")) {
-                        let p = Path::new(p.trim());
-                        let full = dir.join(p);
-                        let escapes = if p.is_absolute() {
-                            true
-                        } else {
-                            match std::fs::canonicalize(&full) {
-                                Ok(c) => !c.starts_with(root),
-                                Err(_) => {
-                                    full.symlink_metadata().is_ok()
-                                        || !pkg::normalize(&canon_dir.join(p)).starts_with(root)
-                                }
-                            }
-                        };
-                        if escapes {
-                            self.report(Error::new(
-                                E0129,
-                                d.call_span,
-                                format!(
-                                    "`@cimport` flag `{flag}` leads outside its archive; a package from an archive may name only paths inside that archive"
-                                ),
-                            ));
-                            flag_escaped = true;
-                            break;
-                        }
-                        let inc_header = full.join(header_path);
-                        if inc_header.symlink_metadata().is_ok()
-                            && !std::fs::canonicalize(&inc_header)
-                                .is_ok_and(|c| c.starts_with(root))
-                        {
-                            self.report(Error::new(
-                                E0129,
-                                d.call_span,
-                                format!(
-                                    "`@cimport` header `{}` leads outside its archive; a package from an archive may name only headers inside that archive or system headers",
-                                    d.header
-                                ),
-                            ));
-                            flag_escaped = true;
-                            break;
-                        }
-                    }
-                }
-                if flag_escaped {
-                    continue;
-                }
-            }
             let req = cimport::Request {
                 header: d.header.clone(),
                 flags: d.flags.clone(),
                 dir,
                 links: links.clone(),
+                archive: self.files[file].archive.clone(),
             };
             let key = format!("{req:?}");
             let q = match self.cimported.get(&key) {
@@ -1149,6 +1075,10 @@ impl Loader<'_> {
                         }
                         Err(cimport::Failure::Header(msg)) => {
                             self.report(Error::new(E0113, d.call_span, msg));
+                            None
+                        }
+                        Err(cimport::Failure::Archive(msg)) => {
+                            self.report(Error::new(E0129, d.call_span, msg));
                             None
                         }
                     };

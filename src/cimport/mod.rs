@@ -39,6 +39,9 @@ pub struct Request {
     /// The module's `@link` and `@linkOptional` libraries: their
     /// `pkg-config --cflags` are used.
     pub links: Vec<String>,
+    /// Canonical root directory of the enclosing URL archive, if any: headers,
+    /// `-I`/`-F` flags, and every non-system included file must stay inside it.
+    pub archive: Option<PathBuf>,
 }
 
 /// Why a header cannot be imported.
@@ -48,6 +51,8 @@ pub enum Failure {
     NoLibclang(String),
     /// The header is missing or does not compile (E0113).
     Header(String),
+    /// A header, flag, or included file escapes its package archive (E0129).
+    Archive(String),
 }
 
 /// What `@cimport` makes of a header: the Aye source and the file it is
@@ -77,9 +82,179 @@ pub fn check_flag(flag: &str) -> Result<(), String> {
     }
 }
 
+/// Is `name` a plain library/pkg-config package name (not a `.pc` file path or flag)?
+pub fn is_valid_pkg_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.ends_with(".pc")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+'))
+}
+
+/// Check `req` before touching the cache or libclang: reject header syntax
+/// injection (`"`, `<`, `>`, CR/LF/NUL) for every request, and confine header
+/// names and `-I`/`-F` flags when the request comes from a URL archive.
+fn validate_request(req: &Request) -> Result<(), Failure> {
+    if req.header.is_empty()
+        || req
+            .header
+            .bytes()
+            .any(|b| matches!(b, b'"' | b'<' | b'>' | b'\n' | b'\r' | 0))
+    {
+        return Err(Failure::Header(format!(
+            "invalid C header name `{}`",
+            req.header
+        )));
+    }
+    let Some(ref root) = req.archive else {
+        return Ok(());
+    };
+    let header_path = Path::new(&req.header);
+    if header_path.is_absolute() {
+        return Err(Failure::Archive(format!(
+            "`@cimport` header `{}` leads outside its archive; a package from an archive may name only headers inside that archive or system headers",
+            req.header
+        )));
+    }
+    let local = req.dir.join(header_path);
+    if local.symlink_metadata().is_ok() {
+        if !std::fs::canonicalize(&local).is_ok_and(|c| c.starts_with(root)) {
+            return Err(Failure::Archive(format!(
+                "`@cimport` header `{}` leads outside its archive; a package from an archive may name only headers inside that archive or system headers",
+                req.header
+            )));
+        }
+    } else if header_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        // Not a file inside the archive: clang would resolve `#include <...>`
+        // against system/Homebrew include paths, where `..` can traverse anywhere.
+        return Err(Failure::Archive(format!(
+            "`@cimport` header `{}` uses `..` outside its archive; a package from an archive may name only headers inside that archive or system headers",
+            req.header
+        )));
+    }
+    let canon_dir = std::fs::canonicalize(&req.dir).unwrap_or_else(|_| req.dir.clone());
+    for flag in &req.flags {
+        if let Some(p) = flag.strip_prefix("-I").or_else(|| flag.strip_prefix("-F")) {
+            let p = Path::new(p.trim());
+            let full = req.dir.join(p);
+            let escapes = if p.is_absolute() {
+                true
+            } else {
+                match std::fs::canonicalize(&full) {
+                    Ok(c) => !c.starts_with(root),
+                    Err(_) => {
+                        full.symlink_metadata().is_ok()
+                            || !crate::pkg::normalize(&canon_dir.join(p)).starts_with(root)
+                    }
+                }
+            };
+            if escapes {
+                return Err(Failure::Archive(format!(
+                    "`@cimport` flag `{flag}` leads outside its archive; a package from an archive may name only paths inside that archive"
+                )));
+            }
+            let inc_header = full.join(header_path);
+            if inc_header.symlink_metadata().is_ok()
+                && !std::fs::canonicalize(&inc_header).is_ok_and(|c| c.starts_with(root))
+            {
+                return Err(Failure::Archive(format!(
+                    "`@cimport` header `{}` leads outside its archive; a package from an archive may name only headers inside that archive or system headers",
+                    req.header
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Canonical directories whose headers an archived package may transitively
+/// `#include` (system/SDK/toolchain headers, Homebrew headers, and `pkg-config`
+/// include directories of valid `@link` libraries).
+fn trusted_include_roots(req: &Request) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push = |p: PathBuf| {
+        let c = std::fs::canonicalize(&p).unwrap_or(p);
+        if !roots.contains(&c) {
+            roots.push(c);
+        }
+    };
+    for p in [
+        "/usr/include",
+        "/usr/local/include",
+        "/usr/lib",
+        "/usr/lib64",
+        "/Library/Developer",
+    ] {
+        let path = Path::new(p);
+        if path.exists() {
+            push(path.to_path_buf());
+        }
+    }
+    if let Some(sdk) = macos_sdk() {
+        let sdk_path = PathBuf::from(&sdk);
+        push(sdk_path.clone());
+        // Include the enclosing Developer / CommandLineTools dir so Xcode's
+        // versioned clang resource headers (`stddef.h`, etc.) are trusted too.
+        for anc in sdk_path.ancestors() {
+            if anc
+                .file_name()
+                .is_some_and(|n| n == "Developer" || n == "CommandLineTools")
+            {
+                push(anc.to_path_buf());
+                break;
+            }
+        }
+    }
+    if let Some(brew) = homebrew_prefix() {
+        for sub in ["include", "Cellar", "opt"] {
+            let d = brew.join(sub);
+            if d.exists() {
+                push(d);
+            }
+        }
+    }
+    for flag in link_cflags(&req.links) {
+        for prefix in ["-isystem", "-I", "-F"] {
+            if let Some(rest) = flag.strip_prefix(prefix) {
+                let rest = rest.trim();
+                if !rest.is_empty() {
+                    push(PathBuf::from(rest));
+                }
+                break;
+            }
+        }
+    }
+    roots
+}
+
+/// Verify that every file libclang opened for an archived package is either
+/// inside `root` or inside a trusted system/library include root.
+fn check_inclusions(req: &Request, root: &Path, files: &[String]) -> Result<(), Failure> {
+    let trusted = trusted_include_roots(req);
+    for f in files {
+        let allowed = std::fs::canonicalize(f)
+            .is_ok_and(|c| c.starts_with(root) || trusted.iter().any(|t| c.starts_with(t)));
+        if !allowed {
+            return Err(Failure::Archive(format!(
+                "`@cimport` header `{}` included `{f}`, which leads outside its archive; a package from an archive may include only headers inside that archive or system headers",
+                req.header
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The header's declarations as Aye source: from the cache when it is
 /// fresh, else generated and cached.
 pub fn import(req: &Request) -> Result<Imported, Failure> {
+    validate_request(req)?;
     let dir = cache_dir();
     let stem: String = Path::new(&req.header)
         .file_stem()
@@ -107,9 +282,19 @@ pub fn import(req: &Request) -> Result<Imported, Failure> {
         l.split_once(' ')
             .is_some_and(|(stamp, file)| stamp_of(Path::new(file)).as_deref() == Some(stamp))
     }) {
+        if let Some(ref root) = req.archive {
+            let files: Vec<String> = deps
+                .lines()
+                .filter_map(|l| l.split_once(' ').map(|(_, f)| f.to_string()))
+                .collect();
+            check_inclusions(req, root, &files)?;
+        }
         return Ok(Imported { source, path });
     }
     let (source, files) = generate(req)?;
+    if let Some(ref root) = req.archive {
+        check_inclusions(req, root, &files)?;
+    }
     let deps: String = files
         .iter()
         .filter_map(|f| Some(format!("{} {f}\n", stamp_of(Path::new(f))?)))
@@ -197,6 +382,7 @@ fn stamp_of(p: &Path) -> Option<String> {
 /// Generate the Aye source of a header, without the cache: the source and
 /// every file the header included.
 pub fn generate(req: &Request) -> Result<(String, Vec<String>), Failure> {
+    validate_request(req)?;
     let lib = clang::lib().map_err(|e| {
         Failure::NoLibclang(format!(
             "cannot load libclang, which `@cimport` needs to read C headers ({e}); install the Xcode command line tools or LLVM (libclang), or set LIBCLANG_PATH to the library or its directory"
@@ -210,7 +396,12 @@ pub fn generate(req: &Request) -> Result<(String, Vec<String>), Failure> {
     } else {
         format!("#include <{}>\n", req.header)
     };
-    generate::run(lib, &req.header, &include, &args).map_err(Failure::Header)
+    let (source, files) =
+        generate::run(lib, &req.header, &include, &args).map_err(Failure::Header)?;
+    if let Some(ref root) = req.archive {
+        check_inclusions(req, root, &files)?;
+    }
+    Ok((source, files))
 }
 
 /// The `pkg-config --cflags` of `links` that `@cimport` passes to clang
@@ -218,7 +409,7 @@ pub fn generate(req: &Request) -> Result<(String, Vec<String>), Failure> {
 pub fn link_cflags(links: &[String]) -> Vec<String> {
     let mut args = Vec::new();
     for l in links {
-        if l.starts_with("framework:") {
+        if l.starts_with("framework:") || !is_valid_pkg_name(l) {
             continue;
         }
         if let Ok(o) = Command::new("pkg-config").args(["--cflags", l]).output()
@@ -237,6 +428,36 @@ pub fn link_cflags(links: &[String]) -> Vec<String> {
         }
     }
     args
+}
+
+fn macos_sdk() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    std::env::var("SDKROOT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let o = Command::new("xcrun")
+                .args(["--show-sdk-path"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())?;
+            Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        })
+}
+
+fn homebrew_prefix() -> Option<PathBuf> {
+    std::env::var("HOMEBREW_PREFIX")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            ["/opt/homebrew", "/usr/local"]
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| p.join("include").is_dir() && p.join("bin/brew").exists())
+        })
 }
 
 /// The clang flags for a request: the request's own (relative `-I` and
@@ -260,33 +481,12 @@ fn clang_args(req: &Request) -> Vec<String> {
         }
     }
     args.extend(link_cflags(&req.links));
-    if cfg!(target_os = "macos") && !args.iter().any(|a| a.starts_with("-isysroot")) {
-        let sdk = std::env::var("SDKROOT")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                let o = Command::new("xcrun")
-                    .args(["--show-sdk-path"])
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())?;
-                Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            });
-        if let Some(sdk) = sdk {
-            args.push(format!("-isysroot{sdk}"));
-        }
+    if !args.iter().any(|a| a.starts_with("-isysroot"))
+        && let Some(sdk) = macos_sdk()
+    {
+        args.push(format!("-isysroot{sdk}"));
     }
-    let brew = std::env::var("HOMEBREW_PREFIX")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            ["/opt/homebrew", "/usr/local"]
-                .iter()
-                .map(PathBuf::from)
-                .find(|p| p.join("include").is_dir() && p.join("bin/brew").exists())
-        });
-    if let Some(brew) = brew {
+    if let Some(brew) = homebrew_prefix() {
         args.push(format!("-I{}", brew.join("include").display()));
     }
     args
@@ -341,5 +541,37 @@ mod tests {
         let raw = OsStr::from_bytes(b"/tmp/latin\xffhome");
         let got = cache_dir_from(None, None, None, Some(raw), Path::new("/tmp"));
         assert_eq!(got, PathBuf::from(raw).join(".cache/aye/cimport"));
+    }
+
+    #[test]
+    fn rejects_invalid_pkg_names_and_header_injection() {
+        assert!(is_valid_pkg_name("zlib"));
+        assert!(is_valid_pkg_name("glib-2.0"));
+        assert!(is_valid_pkg_name("gtk+-3.0"));
+        assert!(!is_valid_pkg_name(""));
+        assert!(!is_valid_pkg_name("-evil"));
+        assert!(!is_valid_pkg_name("/tmp/evil.pc"));
+        assert!(!is_valid_pkg_name("evil.pc"));
+        assert!(!is_valid_pkg_name("../evil"));
+
+        for bad in [
+            "",
+            "a.h>\n#include \"/etc/passwd\"\n//",
+            "a.h\"",
+            "a<b.h",
+            "a.h\r\n",
+        ] {
+            let req = Request {
+                header: bad.to_string(),
+                flags: Vec::new(),
+                dir: PathBuf::from("."),
+                links: Vec::new(),
+                archive: None,
+            };
+            assert!(
+                matches!(validate_request(&req), Err(Failure::Header(_))),
+                "expected Header failure for {bad:?}"
+            );
+        }
     }
 }

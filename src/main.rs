@@ -986,6 +986,7 @@ fn cimport_cmd(args: Vec<String>) -> ExitCode {
         flags,
         dir: PathBuf::from("."),
         links,
+        archive: None,
     };
     match aye::cimport::generate(&req) {
         Ok((source, _)) => {
@@ -996,6 +997,7 @@ fn cimport_cmd(args: Vec<String>) -> ExitCode {
             let (code, msg) = match f {
                 aye::cimport::Failure::NoLibclang(m) => (codes::E0114, m),
                 aye::cimport::Failure::Header(m) => (codes::E0113, m),
+                aye::cimport::Failure::Archive(m) => (codes::E0129, m),
             };
             eprintln!("error[{code}]: {msg}");
             ExitCode::FAILURE

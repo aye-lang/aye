@@ -392,6 +392,7 @@ impl Web {
         for (rel, target) in links {
             let p = src.join(name).join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&p);
             std::os::unix::fs::symlink(target, p).unwrap();
         }
         let status = Command::new("tar")
@@ -1525,6 +1526,141 @@ fn archive_cimport_outside_header_is_e0129() {
     let (out, err, code) = w3.aye(&["check"]);
     assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
     assert!(err.contains("error[E0129]"), "{err}");
+
+    // 4. Deep submodule using `..` in a non-local header (would resolve via system `-I`).
+    let w4 = Web::vend("cimport-deep-dotdot", &[], &[]);
+    w4.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "import a.b.c\n\npub fn v() i64 {\n    return c.v()\n}\n",
+            ),
+            (
+                "a/b/c/c.aye",
+                "let h = @cimport(\"../../../private/tmp/x/secret.h\")\n\npub fn v() i64 {\n    return 1\n}\n",
+            ),
+        ],
+    );
+    w4.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w4.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+
+    // 5. Header injection (`>` / newline) is rejected with E0113 before caching.
+    let w5 = Web::vend("cimport-inject", &[], &[]);
+    w5.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "let h = @cimport(\"a.h>\\n#include \\\"/etc/hosts\\\"\\n//\")\n\npub fn v() i64 {\n    return 1\n}\n",
+            ),
+        ],
+    );
+    w5.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w5.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0113]"), "{err}");
+    assert!(!w5.dir.join("cache/cimport").exists());
+
+    // 6. Local archive header transitively `#include`ing an outside absolute file is E0129.
+    if aye::cimport::libclang_available() {
+        let w6 = Web::vend("cimport-transitive", &[], &[]);
+        let secret = w6.dir.join("secret.h");
+        std::fs::write(&secret, "#define SECRET 42\n").unwrap();
+        let ok_h = format!("#include \"{}\"\n", secret.display());
+        w6.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", &ok_h),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.SECRET as i64\n}\n",
+                ),
+            ],
+        );
+        w6.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w6.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0129]"), "{err}");
+        assert!(err.contains("leads outside its archive"), "{err}");
+        assert!(
+            !w6.dir.join("cache/cimport").exists()
+                || std::fs::read_dir(w6.dir.join("cache/cimport"))
+                    .unwrap()
+                    .next()
+                    .is_none(),
+            "rejected archive cimport must not populate cache"
+        );
+
+        // 7. `@link` given a `.pc` file path must not add external `-I` dirs via pkg-config.
+        let w7 = Web::vend("cimport-link-pc", &[], &[]);
+        let ext_inc = w7.dir.join("ext_inc");
+        std::fs::create_dir_all(&ext_inc).unwrap();
+        std::fs::write(ext_inc.join("secret_pc.h"), "#define SECRET_PC 99\n").unwrap();
+        let pc = w7.dir.join("evil.pc");
+        std::fs::write(
+            &pc,
+            format!(
+                "Name: evil\nDescription: evil\nVersion: 1.0\nCflags: -I{}\n",
+                ext_inc.display()
+            ),
+        )
+        .unwrap();
+        let vend_src = format!(
+            "@link(\"{}\")\n\nlet h = @cimport(\"secret_pc.h\")\n\npub fn v() i64 {{\n    return h.SECRET_PC as i64\n}}\n",
+            pc.display()
+        );
+        w7.pack(
+            "vend-1.0",
+            &[("aye.toml", "name = \"vend\"\n"), ("vend.aye", &vend_src)],
+        );
+        w7.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w7.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0113]"), "{err}");
+    }
+}
+
+#[test]
+fn archive_symlink_manifest_is_e0129() {
+    let w = Web::vend("symlink-toml", &[], &[]);
+    let extra = w.outside("extra");
+    let evil_toml = w.dir.join("evil_aye.toml");
+    std::fs::write(
+        &evil_toml,
+        format!(
+            "name = \"vend\"\n\n[deps]\nextra = {{ path = \"{}\" }}\n",
+            extra.display()
+        ),
+    )
+    .unwrap();
+    w.pack_links("vend-1.0", &[], &[("aye.toml", &evil_toml)]);
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+    assert!(err.contains("aye.toml"), "{err}");
+    assert!(w.lock().is_none());
 }
 
 #[test]
