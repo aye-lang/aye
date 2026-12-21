@@ -357,10 +357,7 @@ fn add_package(
         } else {
             (g.packages[t].id.as_path(), g.packages[t].chain.as_str())
         };
-        let toml = dir.join(manifest::FILE);
-        if toml.symlink_metadata().is_ok()
-            && !std::fs::canonicalize(&toml).is_ok_and(|c| c.starts_with(root))
-        {
+        if manifest::leaves_archive(&dir, root) {
             let msg = format!(
                 "dependency `{chain}`: `{}` leads outside the archive of `{archive_chain}`; a package from an archive may use only files inside that archive",
                 manifest::FILE
@@ -528,11 +525,11 @@ pub struct Rooted {
 }
 
 /// Read the root's `aye.lock` (only when its manifest `root` parses: O4),
-/// [`resolve`] the graph with it and `cache`, and write `aye.lock` from the
-/// graph when the whole graph was had (point 8), announcing each new line
-/// on stderr. A lock that cannot be read is reported at the top of
-/// `aye.toml`, and no URL is fetched then.
-pub fn resolve_root(root: ManifestFile, cache: Option<&Path>) -> Rooted {
+/// [`resolve`] the graph with it and `cache`, and, with `write`, write
+/// `aye.lock` from the graph when the whole graph was had (point 8),
+/// announcing each new line on stderr. A lock that cannot be read is
+/// reported at the top of `aye.toml`, and no URL is fetched then.
+pub fn resolve_root(root: ManifestFile, cache: Option<&Path>, write: bool) -> Rooted {
     let dir = root.dir.clone();
     // `old` is `None` when the lock cannot be read.
     let mut old: Option<Vec<LockEntry>> = Some(Vec::new());
@@ -574,7 +571,7 @@ pub fn resolve_root(root: ManifestFile, cache: Option<&Path>) -> Rooted {
         e.span.file = lock_id as u16;
         errors.push(e);
     }
-    if let (Some(old), true) = (old, complete) {
+    if let (Some(old), true) = (old, complete && write) {
         let span = packages[0].keys.first().map_or(Span::new(1, 1), |k| k.span);
         if let Err(msg) = write_lock(&dir, old, entries, exists) {
             errors.push(Error::new(E0121, span, msg));

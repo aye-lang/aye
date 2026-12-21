@@ -512,23 +512,21 @@ pub fn load(
         bound: Vec::new(),
     };
     l.add_module(Some(0), String::new(), root);
-    if let Some(mf) = manifest {
-        if l.pkgs[0]
-            .archive
-            .as_deref()
-            .is_some_and(|root| manifest::leaves_archive(&mf.dir, root))
-        {
-            l.report(Error::new(
-                E0129,
-                Span::new(1, 1),
-                format!(
-                    "`{}` leads outside its archive; a package from an archive may use only files inside that archive",
-                    manifest::FILE
-                ),
-            ));
-        } else {
-            l.add_deps(mf);
-        }
+    if l.pkgs[0]
+        .archive
+        .as_deref()
+        .is_some_and(|root| manifest::leaves_archive(base, root))
+    {
+        l.report(Error::new(
+            E0129,
+            Span::new(1, 1),
+            format!(
+                "`{}` leads outside its archive; a package from an archive may use only files inside that archive",
+                manifest::FILE
+            ),
+        ));
+    } else if let Some(mf) = manifest {
+        l.add_deps(mf);
     }
     let mut m = 0;
     while m < l.modules.len() {
@@ -777,12 +775,13 @@ impl Loader<'_> {
 
     /// Build the package graph of the root module's manifest `mf` with its
     /// `aye.lock` (`pkg::resolve_root`, which fetches URL packages at any
-    /// depth and writes the lock when the whole graph was had). Every
+    /// depth and writes the lock when the whole graph was had, but never
+    /// into a cached archive). Every
     /// manifest becomes an aux file, then the lock; the errors are reported
     /// in them.
     fn add_deps(&mut self, mf: ManifestFile) {
         let cache = self.cache.clone().or_else(fetch::cache_root);
-        let rooted = pkg::resolve_root(mf, cache.as_deref());
+        let rooted = pkg::resolve_root(mf, cache.as_deref(), self.pkgs[0].archive.is_none());
         let base = self.files.len() as u16;
         for f in rooted.files {
             self.add_aux(f);

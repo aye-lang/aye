@@ -206,7 +206,7 @@ impl Deps {
     fn graph(&mut self) -> Result<&[Package], String> {
         if self.graph.is_none() {
             let mf = self.manifest.take().expect("a key means a manifest");
-            let rooted = pkg::resolve_root(mf, fetch::cache_root().as_deref());
+            let rooted = pkg::resolve_root(mf, fetch::cache_root().as_deref(), true);
             if rooted.errors.is_empty() {
                 self.graph = Some(Some(rooted.packages));
             } else {

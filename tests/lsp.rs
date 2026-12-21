@@ -1076,6 +1076,95 @@ fn lsp_cached_archive_symlinked_manifest_is_e0129() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn lsp_cached_archive_bad_manifest_out_is_only_e0129() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("aye-lsp-toml-bad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let src = "pub fn main() {\n    @println(1)\n}\n";
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    // The outside file is not TOML; in the second archive it cannot be read either.
+    for (i, hex) in ["4444444444444444", "5555555555555555"].iter().enumerate() {
+        let pkg = cache.join("sha256").join(hex);
+        std::fs::create_dir_all(&pkg).unwrap();
+        let evil = dir.join(format!("evil{i}.toml"));
+        std::fs::write(&evil, "name = [not toml\n").unwrap();
+        if i == 1 {
+            std::fs::set_permissions(&evil, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        std::os::unix::fs::symlink(&evil, pkg.join("aye.toml")).unwrap();
+        let file = pkg.join("main.aye");
+        std::fs::write(&file, src).unwrap();
+        let uri = format!("file://{}", file.display());
+        c.notify("textDocument/didOpen", &open(&uri, src));
+        let p = c.diagnostics();
+        let list = p.get("diagnostics").unwrap().as_array().unwrap();
+        let codes: Vec<_> = list
+            .iter()
+            .map(|d| d.get("code").and_then(Json::as_str))
+            .collect();
+        assert_eq!(codes, [Some("E0129")], "{list:?}");
+    }
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lsp_cached_archive_with_url_dep_writes_nothing_into_it() {
+    let dir = std::env::temp_dir().join(format!("aye-lsp-url-dep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let pkg = cache.join("sha256/6666666666666666");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let u = dir.join("src/u-1.0");
+    std::fs::create_dir_all(&u).unwrap();
+    std::fs::write(u.join("u.aye"), "pub fn v() i64 {\n    return 1\n}\n").unwrap();
+    let tarball = dir.join("u.tar.gz");
+    let status = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(dir.join("src"))
+        .arg("u-1.0")
+        .status()
+        .unwrap();
+    assert!(status.success(), "tar -czf failed");
+    std::fs::write(
+        pkg.join("aye.toml"),
+        format!(
+            "name = \"vend\"\n\n[deps]\nu = {{ url = \"file://{}\" }}\n",
+            tarball.display()
+        ),
+    )
+    .unwrap();
+    let src = "import u\n\npub fn main() {\n    @println(u.v())\n}\n";
+    let file = pkg.join("main.aye");
+    std::fs::write(&file, src).unwrap();
+    let uri = format!("file://{}", file.display());
+    let listing = || {
+        let mut names: Vec<_> = std::fs::read_dir(&pkg)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listing();
+
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, src));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    assert_eq!(listing(), before);
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// One error per source; the range of the diagnostic must end after the name,
 /// the offending expression or the type, not at the token fallback.
 fn range_of(name: &str, src: &str, code: &str) -> String {
