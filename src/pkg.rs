@@ -37,6 +37,7 @@ use crate::manifest::{self, LockEntry, ManifestFile, Source};
 use crate::module::SourceFile;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 /// What a key of a package names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -524,33 +525,51 @@ pub struct Rooted {
     pub errors: Vec<Error>,
 }
 
+/// The locks [`resolve_root`] keeps in place of writing `aye.lock`
+/// (`write` false), by the canonical directory of the root: what this
+/// process resolved once is not fetched again.
+static KEPT: OnceLock<Mutex<HashMap<PathBuf, Vec<LockEntry>>>> = OnceLock::new();
+
 /// Read the root's `aye.lock` (only when its manifest `root` parses: O4),
 /// [`resolve`] the graph with it and `cache`, and, with `write`, write
 /// `aye.lock` from the graph when the whole graph was had (point 8),
-/// announcing each new line on stderr. A lock that cannot be read is
-/// reported at the top of `aye.toml`, and no URL is fetched then.
+/// announcing each new line on stderr; without `write`, keep that lock in
+/// [`KEPT`] and use it in place of `aye.lock` the next time. A lock that
+/// cannot be read is reported at the top of `aye.toml`, and no URL is
+/// fetched then.
 pub fn resolve_root(root: ManifestFile, cache: Option<&Path>, write: bool) -> Rooted {
     let dir = root.dir.clone();
+    let id = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+    let kept = KEPT.get_or_init(|| Mutex::new(HashMap::new()));
     // `old` is `None` when the lock cannot be read.
     let mut old: Option<Vec<LockEntry>> = Some(Vec::new());
     let mut lock = None;
     let mut lock_errors = Vec::new();
     if manifest::parse(&root.file.text).is_ok() {
-        match manifest::read_lock(&dir) {
-            Err(msg) => {
-                old = None;
-                lock_errors.push(Error::new(E0119, Span::new(1, 1), msg));
-            }
-            Ok(None) => {}
-            Ok(Some(file)) => {
-                match manifest::parse_lock(&file.text) {
-                    Ok(entries) => old = Some(entries.into_iter().map(|(e, _)| e).collect()),
-                    Err(errs) => {
-                        old = None;
-                        lock_errors = errs;
-                    }
+        let remembered = if write {
+            None
+        } else {
+            kept.lock().ok().and_then(|m| m.get(&id).cloned())
+        };
+        if remembered.is_some() {
+            old = remembered;
+        } else {
+            match manifest::read_lock(&dir) {
+                Err(msg) => {
+                    old = None;
+                    lock_errors.push(Error::new(E0119, Span::new(1, 1), msg));
                 }
-                lock = Some(file);
+                Ok(None) => {}
+                Ok(Some(file)) => {
+                    match manifest::parse_lock(&file.text) {
+                        Ok(entries) => old = Some(entries.into_iter().map(|(e, _)| e).collect()),
+                        Err(errs) => {
+                            old = None;
+                            lock_errors = errs;
+                        }
+                    }
+                    lock = Some(file);
+                }
             }
         }
     }
@@ -571,10 +590,14 @@ pub fn resolve_root(root: ManifestFile, cache: Option<&Path>, write: bool) -> Ro
         e.span.file = lock_id as u16;
         errors.push(e);
     }
-    if let (Some(old), true) = (old, complete && write) {
-        let span = packages[0].keys.first().map_or(Span::new(1, 1), |k| k.span);
-        if let Err(msg) = write_lock(&dir, old, entries, exists) {
-            errors.push(Error::new(E0121, span, msg));
+    if let (Some(old), true) = (old, complete) {
+        if write {
+            let span = packages[0].keys.first().map_or(Span::new(1, 1), |k| k.span);
+            if let Err(msg) = write_lock(&dir, old, entries, exists) {
+                errors.push(Error::new(E0121, span, msg));
+            }
+        } else if let Ok(mut m) = kept.lock() {
+            m.insert(id, entries);
         }
     }
     Rooted {

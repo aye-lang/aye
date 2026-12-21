@@ -1111,9 +1111,14 @@ fn lsp_cached_archive_bad_manifest_out_is_only_e0129() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[test]
-fn lsp_cached_archive_with_url_dep_writes_nothing_into_it() {
-    let dir = std::env::temp_dir().join(format!("aye-lsp-url-dep-{}", std::process::id()));
+/// The text of the cached archive's file in [`url_dep_archive`].
+const URL_DEP_SRC: &str = "import u\n\npub fn main() {\n    @println(u.v())\n}\n";
+
+/// A cached archive whose `aye.toml` names `u` at a `file://` tarball, and
+/// its file `main.aye` (text `URL_DEP_SRC`) that uses `u`: (scratch dir,
+/// cache, archive root, tarball, file's URI).
+fn url_dep_archive(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("aye-lsp-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let cache = dir.join("cache");
     let pkg = cache.join("sha256/6666666666666666");
@@ -1140,27 +1145,79 @@ fn lsp_cached_archive_with_url_dep_writes_nothing_into_it() {
         ),
     )
     .unwrap();
-    let src = "import u\n\npub fn main() {\n    @println(u.v())\n}\n";
     let file = pkg.join("main.aye");
-    std::fs::write(&file, src).unwrap();
+    std::fs::write(&file, URL_DEP_SRC).unwrap();
     let uri = format!("file://{}", file.display());
-    let listing = || {
-        let mut names: Vec<_> = std::fs::read_dir(&pkg)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        names.sort();
-        names
-    };
-    let before = listing();
+    (dir, cache, pkg, tarball, uri)
+}
+
+/// The sorted names in `dir`.
+fn listing(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn lsp_cached_archive_with_url_dep_writes_nothing_into_it() {
+    let (dir, cache, pkg, _, uri) = url_dep_archive("url-dep");
+    let before = listing(&pkg);
 
     let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
     c.initialize();
-    c.notify("textDocument/didOpen", &open(&uri, src));
+    c.notify("textDocument/didOpen", &open(&uri, URL_DEP_SRC));
     let p = c.diagnostics();
     let list = p.get("diagnostics").unwrap().as_array().unwrap();
     assert!(list.is_empty(), "{list:?}");
-    assert_eq!(listing(), before);
+    assert_eq!(listing(&pkg), before);
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lsp_cached_archive_url_dep_is_fetched_once_per_server() {
+    let (dir, cache, pkg, tarball, uri) = url_dep_archive("url-once");
+    let before = listing(&pkg);
+
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, URL_DEP_SRC));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    // The second run uses what the first one resolved: a tarball with
+    // other bytes now is not fetched, so no new tree appears in the cache.
+    let hashes = listing(&cache.join("sha256"));
+    std::fs::write(
+        dir.join("src/u-1.0/u.aye"),
+        "pub fn v() i64 {\n    return 2\n}\n",
+    )
+    .unwrap();
+    let status = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(dir.join("src"))
+        .arg("u-1.0")
+        .status()
+        .unwrap();
+    assert!(status.success(), "tar -czf failed");
+    let change = format!(
+        r#"{{"textDocument":{{"uri":{},"version":2}},"contentChanges":[{{"text":{}}}]}}"#,
+        aye::diag::json_str(&uri),
+        aye::diag::json_str(URL_DEP_SRC)
+    );
+    c.notify("textDocument/didChange", &change);
+    let p = c.diagnostics();
+    assert_eq!(p.get("version").and_then(Json::as_i64), Some(2));
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    assert_eq!(listing(&pkg), before);
+    assert_eq!(listing(&cache.join("sha256")), hashes);
     c.finish();
     let _ = std::fs::remove_dir_all(dir);
 }
