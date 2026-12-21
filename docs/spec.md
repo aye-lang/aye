@@ -626,7 +626,7 @@ pub fn main() {
   clang on macOS (the Command Line Tools), with `llvm-config` or in
   `/usr/lib/llvm-N` on Linux, or from `$LIBCLANG_PATH`. Missing: E0114.
   The declarations are cached in `~/.cache/aye/cimport`
-  (`$AYE_CACHE_DIR/cimport`) until a file the header includes changes; a
+  (`$AYE_CACHE_DIR/cimport` or `$AYE_CACHE/cimport`) until a file the header includes changes; a
   cached header needs no libclang.
 
 ## 5. Types

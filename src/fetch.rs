@@ -85,18 +85,32 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     })
 }
 
+/// Is `p` a real directory (not a symbolic link)?
+fn is_real_dir(p: &Path) -> bool {
+    p.symlink_metadata().is_ok_and(|m| m.file_type().is_dir())
+}
+
+/// Remove a cache entry that is not a real directory (for example a symbolic
+/// link left by an older compiler) so the archive can be unpacked cleanly.
+fn clear_non_dir(p: &Path) {
+    if p.symlink_metadata().is_ok() && !is_real_dir(p) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 /// Download `url`, unpack it, and move the tree into the cache. With
 /// `locked`, a locked and cached archive is used without a download, and a
 /// downloaded one must hash to it. Nothing enters the cache on a mismatch.
 pub fn fetch(cache: &Path, url: &str, locked: Option<&str>) -> Result<Got, Fail> {
     if let Some(hex) = locked {
         let dir = cached_dir(cache, hex);
-        if dir.is_dir() {
+        if is_real_dir(&dir) {
             return Ok(Got {
                 dir,
                 sha256: hex.to_string(),
             });
         }
+        clear_non_dir(&dir);
     }
     let tmp = cache.join("tmp");
     let unavailable =
@@ -142,12 +156,13 @@ fn download(
         return Err(Fail::Mismatch { got: hex });
     }
     let dest = cached_dir(cache, &hex);
-    if dest.is_dir() {
+    if is_real_dir(&dest) {
         return Ok(Got {
             dir: dest,
             sha256: hex,
         });
     }
+    clear_non_dir(&dest);
     std::fs::create_dir_all(unpacked)
         .map_err(|e| unavailable(format!("cannot create {}: {e}", unpacked.display())))?;
     run(
@@ -166,7 +181,7 @@ fn download(
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
     if let [one] = &entries[..] {
-        if one.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
+        if is_real_dir(one) {
             top = one.clone();
         }
     }
@@ -174,7 +189,7 @@ fn download(
         .map_err(|e| unavailable(format!("cannot create {}: {e}", cache.display())))?;
     if let Err(e) = std::fs::rename(&top, &dest) {
         // Another process may have put the same tree there first.
-        if !dest.is_dir() {
+        if !is_real_dir(&dest) {
             return Err(unavailable(format!(
                 "cannot move the tree to {}: {e}",
                 dest.display()

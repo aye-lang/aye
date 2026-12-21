@@ -52,7 +52,7 @@ fn load(path: &str) -> Result<Modules, String> {
     } else {
         let p = Path::new(path);
         if p.is_dir() {
-            collect(p, path, "", &mut modules)?;
+            collect(p, path, "", None, &mut modules)?;
             if modules.is_empty() {
                 return Err(format!("aye: {path} has no .aye files"));
             }
@@ -178,9 +178,18 @@ impl Deps {
             .collect::<Vec<_>>()
             .join(".");
         let dir = pkg.dir.join(segs[i..].join("/"));
+        let archive = pkg.tree.map(|t| packages[t].id.as_path());
+        if let Some(root) = archive
+            && let Ok(c) = std::fs::canonicalize(&dir)
+            && !c.starts_with(root)
+        {
+            return Err(format!(
+                "aye: module `{shown}` leads outside its archive; a package from an archive may use only files inside that archive"
+            ));
+        }
         let mut modules = Vec::new();
         if dir.is_dir() {
-            collect(&dir, &shown, &shown, &mut modules)?;
+            collect(&dir, &shown, &shown, archive, &mut modules)?;
         }
         if modules.is_empty() {
             return Err(format!(
@@ -246,6 +255,7 @@ fn collect(
     dir: &Path,
     root: &str,
     prefix: &str,
+    archive: Option<&Path>,
     out: &mut Vec<(String, Vec<(String, String)>)>,
 ) -> Result<(), String> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -259,6 +269,13 @@ fn collect(
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "aye"))
     {
         let file = p.to_string_lossy().into_owned();
+        if let Some(ar) = archive
+            && !std::fs::canonicalize(p).is_ok_and(|c| c.starts_with(ar))
+        {
+            return Err(format!(
+                "aye: source file `{file}` leads outside its archive; a package from an archive may use only files inside that archive"
+            ));
+        }
         let text =
             std::fs::read_to_string(p).map_err(|e| format!("aye: cannot read {file}: {e}"))?;
         files.push((file, text));
@@ -281,7 +298,14 @@ fn collect(
             } else {
                 format!("{prefix}.{sub}")
             };
-            collect(p, root, &prefix, out)?;
+            if let Some(ar) = archive
+                && !std::fs::canonicalize(p).is_ok_and(|c| c.starts_with(ar))
+            {
+                return Err(format!(
+                    "aye: module `{prefix}` leads outside its archive; a package from an archive may use only files inside that archive"
+                ));
+            }
+            collect(p, root, &prefix, archive, out)?;
         }
     }
     Ok(())

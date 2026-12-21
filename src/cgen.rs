@@ -1240,6 +1240,14 @@ AYE_RT void aye_std_ecvt(double x, int32_t n, uint8_t *out, int32_t *pt, int32_t
     *sg = 0;
 }
 #ifdef AYE_FREESTANDING
+/* compatibility for freestanding programs calling libc `ecvt` directly */
+uint8_t *aye_fs_ecvt(double, int32_t, int32_t *, int32_t *) __asm__("ecvt");
+uint8_t *aye_fs_ecvt(double x, int32_t n, int32_t *pt, int32_t *sg) {
+    static uint8_t buf[48];
+    aye_std_ecvt(x < 0 ? -x : x, n, buf, pt, sg);
+    *sg = x < 0;
+    return buf;
+}
 /* the clocks of the host: `env.aye_clock` (milliseconds) */
 AYE_RT uint64_t aye_std_monotonic_ns(void) { return (uint64_t)(aye_js_clock(1) * 1e6); }
 AYE_RT int32_t aye_std_realtime(int64_t *ts) {
@@ -1350,6 +1358,7 @@ static void aye_on_fault(int sig, void *info, void *ctx) {
             "panic: stack overflow (deep recursion: run it on a thread with a larger stack, std.thread.spawnWithStack)\n";
         static const char coro_msg[] =
             "panic: stack overflow (deep recursion in a coroutine: create it with a larger stack, std.coro.create)\n";
+        aye_rt_fflush(0);
         if (aye_coro_current) aye_rt_write(2, coro_msg, sizeof coro_msg - 1);
         else aye_rt_write(2, msg, sizeof msg - 1);
         aye_rt_abort();
