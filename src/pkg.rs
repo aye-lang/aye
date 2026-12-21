@@ -530,13 +530,23 @@ pub struct Rooted {
 /// process resolved once is not fetched again.
 static KEPT: OnceLock<Mutex<HashMap<PathBuf, Vec<LockEntry>>>> = OnceLock::new();
 
+/// The lock [`resolve_root`] keeps for the root whose canonical directory
+/// is `id`, if it keeps one: what navigation may use where no `aye.lock`
+/// is written, without a download of its own.
+pub fn kept(id: &Path) -> Vec<LockEntry> {
+    KEPT.get()
+        .and_then(|m| m.lock().ok()?.get(id).cloned())
+        .unwrap_or_default()
+}
+
 /// Read the root's `aye.lock` (only when its manifest `root` parses: O4),
 /// [`resolve`] the graph with it and `cache`, and, with `write`, write
 /// `aye.lock` from the graph when the whole graph was had (point 8),
 /// announcing each new line on stderr; without `write`, keep that lock in
-/// [`KEPT`] and use it in place of `aye.lock` the next time. A lock that
-/// cannot be read is reported at the top of `aye.toml`, and no URL is
-/// fetched then.
+/// [`KEPT`] and use it in place of `aye.lock` the next time; a kept pin
+/// that no longer matches (E0122) drops that lock, so the next time
+/// resolves afresh. A lock that cannot be read is reported at the top of
+/// `aye.toml`, and no URL is fetched then.
 pub fn resolve_root(root: ManifestFile, cache: Option<&Path>, write: bool) -> Rooted {
     let dir = root.dir.clone();
     let id = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
@@ -545,6 +555,7 @@ pub fn resolve_root(root: ManifestFile, cache: Option<&Path>, write: bool) -> Ro
     let mut old: Option<Vec<LockEntry>> = Some(Vec::new());
     let mut lock = None;
     let mut lock_errors = Vec::new();
+    let mut used_kept = false;
     if manifest::parse(&root.file.text).is_ok() {
         let remembered = if write {
             None
@@ -552,6 +563,7 @@ pub fn resolve_root(root: ManifestFile, cache: Option<&Path>, write: bool) -> Ro
             kept.lock().ok().and_then(|m| m.get(&id).cloned())
         };
         if remembered.is_some() {
+            used_kept = true;
             old = remembered;
         } else {
             match manifest::read_lock(&dir) {
@@ -580,6 +592,12 @@ pub fn resolve_root(root: ManifestFile, cache: Option<&Path>, write: bool) -> Ro
         lock: entries,
     } = resolve(root, cache, old.as_deref());
     let complete = errors.is_empty();
+    if used_kept
+        && errors.iter().any(|e| e.code == E0122)
+        && let Ok(mut m) = kept.lock()
+    {
+        m.remove(&id);
+    }
     let mut files: Vec<SourceFile> = files.into_iter().map(|f| f.file).collect();
     let exists = lock.is_some();
     let lock_id = lock.map_or(0, |f| {

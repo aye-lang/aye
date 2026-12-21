@@ -1188,9 +1188,20 @@ fn lsp_cached_archive_url_dep_is_fetched_once_per_server() {
     let p = c.diagnostics();
     let list = p.get("diagnostics").unwrap().as_array().unwrap();
     assert!(list.is_empty(), "{list:?}");
+    // Navigation finds `u.v` in the tree the first run fetched, though no
+    // `aye.lock` pins it on disk.
+    let hashes = listing(&cache.join("sha256"));
+    let tree = hashes.iter().find(|h| h.as_os_str() != "6666666666666666");
+    let want = cache.join("sha256").join(tree.unwrap()).join("u.aye");
+    let want = std::fs::canonicalize(want).unwrap();
+    for (id, character) in [(2, 15), (3, 13)] {
+        let d = at(&mut c, id, "definition", &uri, 3, character);
+        let got = d.get("uri").and_then(Json::as_str).map(str::to_string);
+        let got = got.and_then(|u| std::fs::canonicalize(u.trim_start_matches("file://")).ok());
+        assert_eq!(got.as_ref(), Some(&want), "{}", d.write());
+    }
     // The second run uses what the first one resolved: a tarball with
     // other bytes now is not fetched, so no new tree appears in the cache.
-    let hashes = listing(&cache.join("sha256"));
     std::fs::write(
         dir.join("src/u-1.0/u.aye"),
         "pub fn v() i64 {\n    return 2\n}\n",
@@ -1218,6 +1229,28 @@ fn lsp_cached_archive_url_dep_is_fetched_once_per_server() {
     assert!(list.is_empty(), "{list:?}");
     assert_eq!(listing(&pkg), before);
     assert_eq!(listing(&cache.join("sha256")), hashes);
+    // With the kept pin's tree gone, the new bytes do not match it: the run
+    // that finds so drops the pin, and the next one fetches afresh.
+    std::fs::remove_dir_all(want.parent().unwrap()).unwrap();
+    for version in [3, 4] {
+        let change = format!(
+            r#"{{"textDocument":{{"uri":{},"version":{version}}},"contentChanges":[{{"text":{}}}]}}"#,
+            aye::diag::json_str(&uri),
+            aye::diag::json_str(URL_DEP_SRC)
+        );
+        c.notify("textDocument/didChange", &change);
+        let p = c.diagnostics();
+        assert_eq!(p.get("version").and_then(Json::as_i64), Some(version));
+        let list = p.get("diagnostics").unwrap().as_array().unwrap();
+        assert!(version == 3 || list.is_empty(), "{list:?}");
+    }
+    let fresh: Vec<_> = listing(&cache.join("sha256"))
+        .into_iter()
+        .filter(|h| !hashes.contains(h))
+        .collect();
+    assert_eq!(fresh.len(), 1, "{fresh:?}");
+    let text = std::fs::read_to_string(cache.join("sha256").join(&fresh[0]).join("u.aye"));
+    assert!(text.unwrap().contains("return 2"));
     c.finish();
     let _ = std::fs::remove_dir_all(dir);
 }

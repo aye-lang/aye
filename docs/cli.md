@@ -519,8 +519,10 @@ definition points into the generated `.aye` file in the cache
 (`~/.cache/aye/cimport`), made if the header was not imported before (this
 needs libclang the first time). A URL dependency is found in its fetched
 copy in the cache, if `aye.lock` pins it and it is there (`aye build` or
-`aye check` fetches it; hover and go to definition never download, while
-the diagnostics fetch as `aye check` does).
+`aye check` fetches it). The diagnostics fetch and write `aye.lock` as
+`aye check` does, and so do hover and go to definition on a name after a
+dot (`u.v`), which check the document to find its type; on any other name
+they never download.
 
 A file opened from a fetched archive in the cache (`<cache>/sha256/<hex>/`)
 is checked as part of that archive: it may use only files inside it
@@ -528,7 +530,9 @@ is checked as part of that archive: it may use only files inside it
 path or module out of it. An `aye.toml` there that leads out of the archive
 is E0129 and is not read. The server writes nothing into the archive: it
 keeps the `aye.lock` it resolves for such a file in memory until it exits,
-so the archive's URL dependencies are fetched once.
+so the archive's URL dependencies are fetched once, and hover and go to
+definition find them through that lock. A kept hash that no longer matches
+(E0122) is dropped, and the next check fetches again.
 
 To use it, give any editor with an LSP client the command `aye lsp`
 (no arguments) for the language `aye` and the file extension `.aye`.

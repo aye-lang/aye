@@ -55,6 +55,7 @@ use crate::fmt::{self, Br, Item, Role, Scan};
 use crate::lexer::{Kw, Tok};
 use crate::manifest::{self, ManifestFile, Source};
 use crate::module::STD_FILES;
+use crate::pkg;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -316,7 +317,8 @@ pub(super) fn cached_archive_root(dir: &Path) -> Option<PathBuf> {
 
 /// The dependencies of the `aye.toml` in `dir`: (key, directory, archive root).
 /// A URL dependency is there only if `aye.lock` pins its URL and the tree of
-/// that hash is a real directory in the cache.
+/// that hash is a real directory in the cache; in a cached archive, which
+/// gets no `aye.lock`, the lock the server keeps for it pins it too.
 fn deps(dir: &Path, root_archive: Option<&Path>) -> Vec<(String, PathBuf, Option<PathBuf>)> {
     if root_archive.is_some_and(|root| manifest::leaves_archive(dir, root)) {
         return Vec::new();
@@ -348,19 +350,26 @@ fn deps(dir: &Path, root_archive: Option<&Path>) -> Vec<(String, PathBuf, Option
             }
             Source::Url(url) => {
                 let lock = locked.get_or_insert_with(|| {
-                    manifest::read_lock(&mf.dir)
+                    let mut es: Vec<manifest::LockEntry> = manifest::read_lock(&mf.dir)
                         .ok()
                         .flatten()
                         .and_then(|f| manifest::parse_lock(&f.text).ok())
                         .map(|es| es.into_iter().map(|(e, _)| e).collect())
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    if root_archive.is_some() {
+                        let id = std::fs::canonicalize(&mf.dir).unwrap_or_else(|_| mf.dir.clone());
+                        es.extend(pkg::kept(&id));
+                    }
+                    es
                 });
-                let entry = lock.iter().find(|e| e.key == d.key && e.url == url)?;
-                let dir = fetch::cached_dir(cache.as_ref()?, &entry.sha256);
-                fetch::is_real_dir(&dir).then(|| {
-                    let root = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-                    (d.key, dir, Some(root))
-                })
+                let cache = cache.as_ref()?;
+                let dir = lock
+                    .iter()
+                    .filter(|e| e.key == d.key && e.url == url)
+                    .map(|e| fetch::cached_dir(cache, &e.sha256))
+                    .find(|dir| fetch::is_real_dir(dir))?;
+                let root = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                Some((d.key, dir, Some(root)))
             }
         })
         .collect()

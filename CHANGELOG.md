@@ -115,7 +115,8 @@ may still change between minor versions.
   part of that archive (E0129 for what leads out of it), does not read an
   `aye.toml` there that leads out, and writes no `aye.lock` into the
   archive: it keeps that lock in memory, so the archive's URL dependencies
-  are fetched once per server.
+  are fetched once per server, and hover and go to definition find them
+  through it.
 
 ## [0.1.0] - 2026-10-15
 

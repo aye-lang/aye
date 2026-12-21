@@ -608,8 +608,14 @@ pub fn link_cflags(links: &[String]) -> Vec<String> {
 #[cfg(test)]
 static XCRUN_SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+type SdkKey = (Option<OsString>, Option<OsString>);
+
+/// The SDK paths [`macos_sdk`] had from `xcrun`, by `DEVELOPER_DIR` and `PATH`.
+static SDKS: OnceLock<Mutex<HashMap<SdkKey, String>>> = OnceLock::new();
+
 /// `$SDKROOT`, else `xcrun --show-sdk-path`, asked once per process for each
-/// `DEVELOPER_DIR` and `PATH` (a failure is asked again next time).
+/// `DEVELOPER_DIR` and `PATH` (a failure, or an answer whose directory is
+/// gone, as after `xcode-select --switch`, is asked again next time).
 fn macos_sdk() -> Option<String> {
     if !cfg!(target_os = "macos") {
         return None;
@@ -617,12 +623,11 @@ fn macos_sdk() -> Option<String> {
     if let Some(s) = std::env::var("SDKROOT").ok().filter(|s| !s.is_empty()) {
         return Some(s);
     }
-    type Key = (Option<OsString>, Option<OsString>);
-    static CACHE: OnceLock<Mutex<HashMap<Key, String>>> = OnceLock::new();
-    let key: Key = (std::env::var_os("DEVELOPER_DIR"), std::env::var_os("PATH"));
-    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key: SdkKey = (std::env::var_os("DEVELOPER_DIR"), std::env::var_os("PATH"));
+    let map = SDKS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = map.lock()
         && let Some(sdk) = guard.get(&key)
+        && Path::new(sdk).is_dir()
     {
         return Some(sdk.clone());
     }
@@ -852,6 +857,11 @@ End of search list.
         assert_eq!(macos_sdk(), first);
         if first.is_some() {
             assert_eq!(XCRUN_SPAWNS.load(Ordering::Relaxed), spawns);
+            // An answer whose directory is gone is asked again.
+            let key = (std::env::var_os("DEVELOPER_DIR"), std::env::var_os("PATH"));
+            let gone = "/nonexistent/aye-sdk".to_string();
+            SDKS.get().unwrap().lock().unwrap().insert(key, gone);
+            assert_eq!(macos_sdk(), first);
         }
     }
 }
