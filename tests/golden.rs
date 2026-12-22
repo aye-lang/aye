@@ -111,8 +111,8 @@ mod common;
 /// How many wasm32-wasip1 jobs skipped themselves.
 static WASM_SKIPPED: AtomicUsize = AtomicUsize::new(0);
 
-/// Names of the jobs that take seconds, not a fraction of one: they build
-/// big programs or wait for timeouts.
+/// Names of the jobs that take seconds, not a fraction of one, the slowest
+/// first: they build big programs or wait for timeouts.
 const SLOW: &[&str] = &[
     "many_instances",
     "http_",
@@ -2720,7 +2720,11 @@ fn main() {
             tree_shake_tests,
         );
         // The slow cases first: they start at once and spread over the shards.
-        jobs.sort_by_key(|(n, _)| !SLOW.iter().any(|s| n.contains(s)));
+        jobs.sort_by_key(|(n, _)| {
+            SLOW.iter()
+                .position(|s| n.contains(s))
+                .unwrap_or(SLOW.len())
+        });
         if let Some((i, n)) = shard {
             jobs = jobs
                 .into_iter()

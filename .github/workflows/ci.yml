@@ -83,9 +83,11 @@ jobs:
         part: [golden 1/2, golden 2/2, rest]
     steps:
       - uses: actions/checkout@v4
+      # Not 22, as on Linux: its V8 sometimes crashes here when it collects
+      # garbage under a wasm program with a big heap (docs/decisions.md).
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
       - uses: ./.github/actions/toolchain
         with:
           packages: llvm lld wasi-libc wasi-runtimes sdl2 freetype
