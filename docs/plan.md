@@ -29,7 +29,10 @@ local Mac pulls and does macOS-only work through PRs (merged with
 `gh pr merge --squash` once all CI jobs pass; the repo has no branch
 protection, so never use `--auto`). The downstream check (job `downstream`,
 Linux) runs on pushes to main, not on PRs; run `sh scripts/downstream.sh`
-locally before merging a PR that changes `src/` or `std/`.
+locally before merging a PR that changes `src/` or `std/`. The macOS jobs
+also run only on pushes to main since 2026-12-22 (GitHub starts them late):
+watch the run on main after a merge, and for macOS-only changes run
+`gh workflow run ci.yml --ref <branch>` and wait for it before merging.
 
 CI since 2026-12-22: `golden` runs in shards (`AYE_GOLDEN_SHARD=i/n`,
 tests/golden.rs) and the other test targets in jobs of their own

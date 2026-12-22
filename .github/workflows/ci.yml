@@ -3,8 +3,11 @@
 # test target in `rest` (on Linux, `framework` has its own job). `rest` asks
 # cargo for the targets, so a new test file runs without a change here. The
 # macOS jobs only run while the repo is public: Actions minutes are free
-# there, and on a private repo macOS minutes count ten times. They are few on
-# purpose: GitHub often starts a macOS job 5 or 10 minutes late. A push or PR
+# there, and on a private repo macOS minutes count ten times. They run on
+# pushes to main (and by hand), not on pull requests, and are few on purpose:
+# GitHub often starts a macOS job 5 or 10 minutes late, or never. For a pull
+# request that changes macOS-only code, run this workflow by hand on its
+# branch before merging (`gh workflow run ci.yml --ref <branch>`). A push or PR
 # that changes only docs (everything under docs/ except docs/spec.md, which
 # is compiled in, and root-level *.md) does not run it: the last matching
 # `paths` pattern wins. The `downstream` jobs (Linux only; the Mac covers
@@ -33,9 +36,10 @@ on:
       - '!*.md'
   workflow_dispatch:
 
+# On main a run is not cancelled: only there do the macOS jobs run.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux:
@@ -74,7 +78,7 @@ jobs:
 
   macos:
     name: macos (${{ matrix.part }})
-    if: ${{ !github.event.repository.private }}
+    if: ${{ github.event_name != 'pull_request' && !github.event.repository.private }}
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
