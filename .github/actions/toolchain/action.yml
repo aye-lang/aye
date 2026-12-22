@@ -1,0 +1,55 @@
+# The system packages and wasi-sdk of a CI job, and cargo's target
+# directory, all from caches (scripts/ci/packages.sh makes the packages').
+name: toolchain
+description: Install what an Aye CI job needs, from caches
+inputs:
+  packages:
+    description: The apt or Homebrew packages
+    required: true
+  wasi:
+    description: Whether to install wasi-sdk (Linux; on macOS Homebrew has it)
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: env
+      shell: bash
+      run: |
+        list=$(echo "${{ inputs.packages }}" | cat - scripts/ci/packages.sh | cksum | cut -d' ' -f1)
+        echo "packages=packages-$ImageOS-$ImageVersion-${{ runner.arch }}-$list" >> "$GITHUB_OUTPUT"
+        echo "wasi=$(sed -n 's/^WASI_SDK=//p' scripts/setup-ubuntu.sh)" >> "$GITHUB_OUTPUT"
+        echo "target=target-${{ runner.os }}-$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      with:
+        path: ~/packages.tar.zst
+        key: ${{ steps.env.outputs.packages }}
+    - shell: bash
+      run: sh scripts/ci/packages.sh ~/packages.tar.zst ${{ inputs.packages }}
+    - if: ${{ inputs.wasi == 'true' }}
+      shell: bash
+      run: sudo mkdir -p /opt/wasi-sdk && sudo chown "$USER" /opt/wasi-sdk
+    - if: ${{ inputs.wasi == 'true' }}
+      id: wasi
+      uses: actions/cache@v4
+      with:
+        path: /opt/wasi-sdk
+        key: wasi-sdk-${{ runner.arch }}-${{ steps.env.outputs.wasi }}
+    - if: ${{ inputs.wasi == 'true' && steps.wasi.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        v=${{ steps.env.outputs.wasi }}
+        curl -fsSL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$v/wasi-sdk-$v.0-x86_64-linux.tar.gz" \
+          | tar -xz --strip-components=1 -C /opt/wasi-sdk
+        ln -sfn "$(ls -d /opt/wasi-sdk/lib/clang/* | head -n 1)" /opt/wasi-sdk/resource
+    # rustc's incremental state from the last push to main (ci.yml saves
+    # it): a change recompiles only what it touches. release.yml builds from
+    # scratch.
+    - uses: actions/cache/restore@v4
+      with:
+        path: target
+        key: ${{ steps.env.outputs.target }}-${{ github.sha }}
+        restore-keys: ${{ steps.env.outputs.target }}-
+    - shell: bash
+      run: |
+        echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
+        echo "TARGET_CACHE=${{ steps.env.outputs.target }}-${{ github.sha }}" >> "$GITHUB_ENV"

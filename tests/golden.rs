@@ -98,7 +98,7 @@
 //! processes with `i = 1..=n` run every job exactly once. The summary lines
 //! then name the shard (`golden [shard 2/3]: N passed; 0 failed`) and
 //! count that shard's jobs only; the per-lane counts of all shards add up
-//! to those of an unsharded run. CI runs three shards in parallel.
+//! to those of an unsharded run. CI runs the shards in parallel.
 
 use aye::diag::Diag;
 use aye::driver::{self, Mode, Root, Target};
@@ -110,6 +110,16 @@ mod common;
 
 /// How many wasm32-wasip1 jobs skipped themselves.
 static WASM_SKIPPED: AtomicUsize = AtomicUsize::new(0);
+
+/// Names of the jobs that take seconds, not a fraction of one: they build
+/// big programs or wait for timeouts.
+const SLOW: &[&str] = &[
+    "many_instances",
+    "http_",
+    "time_limit",
+    "json_roundtrip",
+    "thread",
+];
 
 /// `AYE_GOLDEN_SHARD=i/n`: the shard (`i`, `n`) this process runs, if set.
 fn shard() -> Option<(usize, usize)> {
@@ -2709,6 +2719,8 @@ fn main() {
             "tests/tree_shake: the test C".to_string(),
             tree_shake_tests,
         );
+        // The slow cases first: they start at once and spread over the shards.
+        jobs.sort_by_key(|(n, _)| !SLOW.iter().any(|s| n.contains(s)));
         if let Some((i, n)) = shard {
             jobs = jobs
                 .into_iter()
@@ -2728,7 +2740,9 @@ fn main() {
                         let next = queue.lock().unwrap().next();
                         next
                     } {
-                        done.lock().unwrap().push((i, n, f()));
+                        // Not `push((i, n, f()))`: the lock would be held while `f` runs.
+                        let r = f();
+                        done.lock().unwrap().push((i, n, r));
                     }
                 });
             }

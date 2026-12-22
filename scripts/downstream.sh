@@ -3,7 +3,7 @@
 # (github.com/aye-lang/dweller) with this checkout's compiler. Run it after
 # a merge that touches src/ or std/, once `cargo build --release` is done.
 #
-#     sh scripts/downstream.sh
+#     sh scripts/downstream.sh [libtest arguments]
 #
 # Fetches target/downstream/dweller (git init in place when it has no valid
 # .git, e.g. when CI caches restored only parts of it) and force-checks out
@@ -12,8 +12,9 @@
 #
 #     $AYE check browser
 #     $AYE test browser
-#     cargo test --release --test browser
+#     cargo test --release --test browser -- [libtest arguments]
 #
+# CI passes filters to run the browser tests in three jobs.
 # The output goes to target/downstream.log. Exit status 0 only when all
 # three pass. Needs network. To move the pin, edit DWELLER_REV (docs/plans/dweller.md).
 set -eu
@@ -64,5 +65,5 @@ echo "downstream: dweller $(git -C "$dir" rev-parse --short HEAD), compiler $AYE
 
 step "$AYE" check browser
 step "$AYE" test browser
-step cargo test --release --test browser
+step cargo test --release --test browser -- "$@"
 echo "downstream: all passed"
