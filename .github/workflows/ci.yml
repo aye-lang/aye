@@ -1,15 +1,20 @@
-# Full suite on Linux and macOS (docs/plan.md rule 7), `golden` split in
-# three shards per OS (AYE_GOLDEN_SHARD, tests/golden.rs): shard 1 runs the
-# whole `cargo test --release`, shards 2 and 3 only `--test golden`. The
+# Full suite on Linux and macOS (docs/plan.md rule 7), in parallel jobs:
+# `golden` in shards (AYE_GOLDEN_SHARD, tests/golden.rs) and every other
+# test target in `rest` (on Linux, `framework` has its own job). `rest` asks
+# cargo for the targets, so a new test file runs without a change here. The
 # macOS jobs only run while the repo is public: Actions minutes are free
-# there, and on a private repo macOS minutes count ten times. A push or PR
+# there, and on a private repo macOS minutes count ten times. They are few on
+# purpose: GitHub often starts a macOS job 5 or 10 minutes late. A push or PR
 # that changes only docs (everything under docs/ except docs/spec.md, which
 # is compiled in, and root-level *.md) does not run it: the last matching
-# `paths` pattern wins. The `downstream` job (Linux only; the Mac covers
-# macOS) builds the compiler and runs scripts/downstream.sh, the public
-# Dweller browser at tests/downstream/DWELLER_REV, in parallel with the
-# shards. It runs on pushes to main (and by hand), not on pull requests:
-# it takes about 6.5 minutes warm, the shards under 4.
+# `paths` pattern wins. The `downstream` jobs (Linux only; the Mac covers
+# macOS) build the compiler and run scripts/downstream.sh, the public
+# Dweller browser at tests/downstream/DWELLER_REV. They run on pushes to
+# main (and by hand), not on pull requests.
+#
+# .github/actions/toolchain restores the packages and cargo's target
+# directory from caches. A pull request reads the caches of main; `rest`
+# saves the target directory on main (and by hand).
 name: ci
 
 on:
@@ -34,90 +39,97 @@ concurrency:
 
 jobs:
   linux:
-    name: linux (shard ${{ matrix.shard }}/3)
+    name: linux (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        part: [golden 1/6, golden 2/6, golden 3/6, golden 4/6, golden 5/6, golden 6/6, framework, rest]
     env:
       AYE_WASI_CLANG: /opt/wasi-sdk/bin/clang
       AYE_WASI_SYSROOT: /opt/wasi-sdk/share/wasi-sysroot
       AYE_WASI_RESOURCE_DIR: /opt/wasi-sdk/resource
-      AYE_GOLDEN_SHARD: ${{ matrix.shard }}/3
     steps:
       - uses: actions/checkout@v4
-      # scripts/setup-ubuntu.sh skips the wasi-sdk download when
-      # /opt/wasi-sdk/bin/clang exists, and Node when `node` is v22.
-      - id: wasi
-        run: echo "version=$(sed -n 's/^WASI_SDK=//p' scripts/setup-ubuntu.sh)" >> "$GITHUB_OUTPUT"
-      - run: sudo mkdir -p /opt/wasi-sdk && sudo chown "$USER" /opt/wasi-sdk
-      - uses: actions/cache@v4
-        with:
-          path: /opt/wasi-sdk
-          key: wasi-sdk-${{ runner.arch }}-${{ steps.wasi.outputs.version }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: sudo env "PATH=$PATH" sh scripts/setup-ubuntu.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/toolchain
         with:
-          key: shard-${{ matrix.shard }}
-      - if: ${{ matrix.shard == 1 }}
-        run: cargo test --release
-      - if: ${{ matrix.shard != 1 }}
-        run: cargo test --release --test golden
+          packages: >-
+            build-essential pkg-config clang lld libclang-dev libclang-rt-18-dev
+            libcurl4-openssl-dev libfreetype-dev libsdl2-dev libsqlite3-dev
+          wasi: 'true'
+      - run: sh scripts/ci/test.sh ${{ matrix.part }}
+        env:
+          OWN_JOB: golden framework
+      - if: ${{ matrix.part == 'rest' && github.event_name != 'pull_request' }}
+        run: cargo test --release --no-run
+      - if: ${{ matrix.part == 'rest' && github.event_name != 'pull_request' }}
+        uses: actions/cache/save@v4
+        with:
+          path: target
+          key: ${{ env.TARGET_CACHE }}
 
   macos:
-    name: macos (shard ${{ matrix.shard }}/3)
+    name: macos (${{ matrix.part }})
     if: ${{ !github.event.repository.private }}
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
-    env:
-      AYE_GOLDEN_SHARD: ${{ matrix.shard }}/3
+        part: [golden 1/2, golden 2/2, rest]
     steps:
       - uses: actions/checkout@v4
+      # Not 22, as on Linux: its V8 sometimes crashes here when it collects
+      # garbage under a wasm program with a big heap (docs/decisions.md).
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - run: brew install llvm lld wasi-libc wasi-runtimes sdl2 freetype
-      - uses: Swatinem/rust-cache@v2
+          node-version: 24
+      - uses: ./.github/actions/toolchain
         with:
-          key: shard-${{ matrix.shard }}
-      - if: ${{ matrix.shard == 1 }}
-        run: cargo test --release
-      - if: ${{ matrix.shard != 1 }}
-        run: cargo test --release --test golden
+          packages: llvm lld wasi-libc wasi-runtimes sdl2 freetype
+      - run: sh scripts/ci/test.sh ${{ matrix.part }}
+        env:
+          OWN_JOB: golden
+      - if: ${{ matrix.part == 'rest' && github.event_name != 'pull_request' }}
+        run: cargo test --release --no-run
+      - if: ${{ matrix.part == 'rest' && github.event_name != 'pull_request' }}
+        uses: actions/cache/save@v4
+        with:
+          path: target
+          key: ${{ env.TARGET_CACHE }}
 
   downstream:
-    name: downstream (dweller)
+    name: downstream (dweller, ${{ matrix.part }})
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The two longest tests have a job each; `rest` runs all others.
+        include:
+          - part: gc stress
+            tests: jsdom_gc_stress
+          - part: js
+            tests: js_conformance
+          - part: rest
+            tests: --skip jsdom_gc_stress --skip js_conformance
     steps:
       - uses: actions/checkout@v4
       # The packages of Dweller's scripts/setup-ubuntu.sh without the
       # wasi-sdk and Node downloads, which its tests do not use.
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config clang lld libclang-dev libclang-rt-18-dev \
-            libcurl4-openssl-dev libfreetype-dev libsdl2-dev libsqlite3-dev \
-            libharfbuzz-dev libbrotli-dev fonts-dejavu-core python3 \
+      - uses: ./.github/actions/toolchain
+        with:
+          packages: >-
+            build-essential pkg-config clang lld libclang-dev libclang-rt-18-dev
+            libcurl4-openssl-dev libfreetype-dev libsdl2-dev libsqlite3-dev
+            libharfbuzz-dev libbrotli-dev fonts-dejavu-core python3
             apache2-utils golang-go
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: downstream
-      - uses: actions/cache@v4
-        with:
-          path: target/downstream/dweller/target
-          key: dweller-target-${{ runner.arch }}-${{ hashFiles('tests/downstream/DWELLER_REV') }}
       - run: cargo build --release
-      - run: sh scripts/downstream.sh
+      - run: sh scripts/downstream.sh ${{ matrix.tests }}
       - if: ${{ failure() }}
         run: tail -n 60 target/downstream.log
