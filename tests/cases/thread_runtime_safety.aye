@@ -1,0 +1,79 @@
+// Concurrent allocations through a tracked `General` allocator and concurrent
+// float formatting (`appendFloat`, `appendFloatExact`, `std.json.write`) stay
+// race-free and produce exact results across worker threads.
+
+import std.heap.General
+import std.json
+import std.mem.Allocator
+import std.text
+import std.text.Builder
+import std.thread
+
+struct Worker {
+    id: usize
+    alloc: Allocator
+    ok: bool
+}
+
+fn checkFloat(alloc: Allocator, x: f64, wantShort: []u8, wantExact: []u8) !bool {
+    var b = Builder.init(alloc)
+    defer b.deinit()
+    try b.appendFloat(x)
+    if !text.eql(b.bytes(), wantShort) {
+        return false
+    }
+    var exact = Builder.init(alloc)
+    defer exact.deinit()
+    try exact.appendFloatExact(x)
+    if !text.eql(exact.bytes(), wantExact) {
+        return false
+    }
+    var jb = Builder.init(alloc)
+    defer jb.deinit()
+    var v = json.Value.Number { value: x }
+    try json.write(&mut jb, &v)
+    return text.eql(jb.bytes(), wantExact)
+}
+
+fn work(w: *mut Worker) {
+    let vals = [4]f64{1.25, 0.000125, 123456.75, -3.141592653589793}
+    let shorts = [4][]u8{"1.25", "0.000125", "123457", "-3.14159"}
+    let exacts = [4][]u8{"1.25", "0.000125", "123456.75", "-3.141592653589793"}
+    var allOk = true
+    for iter in 0..150 {
+        let idx = (iter + w.id) % 4
+        let buf = w.alloc.alloc(idx as u8, 32 + (iter % 64)) catch {
+            allOk = false
+            break
+        }
+        let good = checkFloat(w.alloc, vals[idx], shorts[idx], exacts[idx]) catch false
+        w.alloc.free(buf)
+        if !good {
+            allOk = false
+            break
+        }
+    }
+    w.ok = allOk
+}
+
+pub fn main() !void {
+    var gpa = General.init()
+    defer gpa.deinit()
+    let alloc = gpa.allocator()
+    var workers = [4]Worker{
+        Worker { id: 0, alloc: alloc, ok: false },
+        Worker { id: 1, alloc: alloc, ok: false },
+        Worker { id: 2, alloc: alloc, ok: false },
+        Worker { id: 3, alloc: alloc, ok: false },
+    }
+    var threads = [4]?thread.Thread{null, null, null, null}
+    for i in 0..4 {
+        threads[i] = try thread.spawn(Worker, work, &mut workers[i])
+    }
+    for t in threads {
+        t.?.join()
+    }
+    for w in workers {
+        @println(w.ok)
+    }
+}

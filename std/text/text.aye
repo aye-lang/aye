@@ -1,9 +1,9 @@
 // std.text: byte strings (`[]u8`, UTF-8 by convention).
 //
-// Case functions and `trim` know ASCII only. Floats are formatted with C's
-// `ecvt` (6 significant digits, laid out as printf's `%g`, the same text
-// as `@print`; `appendFloatExact` writes the shortest digits that read
-// back, from `aye_std_ecvt`) and parsed with C's `strtod` after Aye checks the syntax.
+// Case functions and `trim` know ASCII only. Floats are formatted with the
+// reentrant `aye_std_ecvt` (6 significant digits, laid out as printf's `%g`,
+// the same text as `@print`; `appendFloatExact` writes the shortest digits
+// that read back) and parsed with C's `strtod` after Aye checks the syntax.
 
 import std.mem
 import std.mem.AllocError
@@ -358,9 +358,11 @@ pub struct Builder {
         if a == 0.0 {
             return self.appendByte('0')
         }
+        var raw = [24]u8{0, ..}
         var point = [1]i32{0}
         var sign = [1]i32{0}
-        let all = ecvt(a, 6, point[..].ptr, sign[..].ptr)[0..6]
+        aye_std_ecvt(a, 6, raw[..].ptr, point[..].ptr, sign[..].ptr)
+        let all = raw[0..6]
         // The 6 digits without trailing zeros.
         var n: usize = 6
         while n > 1 && all[n - 1] == '0' {
@@ -544,13 +546,14 @@ struct Digits {
 // correctly to `p` digits, so the first `p` that reads back is the
 // shortest.
 fn shortest(a: f64, out: []mut u8) Digits {
+    var raw = [24]u8{0, ..}
     var cand = [48]u8{0, ..}
     var pt = [1]i32{0}
     var sg = [1]i32{0}
     var p: usize = 1
     var point: i32 = 0
     while true {
-        let raw = aye_std_ecvt(a, p as i32, pt[..].ptr, sg[..].ptr)
+        aye_std_ecvt(a, p as i32, raw[..].ptr, pt[..].ptr, sg[..].ptr)
         point = pt[0]
         cand[0] = '0'
         cand[1] = '.'
@@ -594,7 +597,6 @@ fn putInt(buf: []mut u8, at: usize, v: i32) usize {
 
 // `end` is a `char **` in C; std passes null.
 extern fn strtod(s: [*]u8, end: [*]u8) f64
-extern fn aye_std_ecvt(x: f64, digits: i32, point: [*]i32, sign: [*]i32) [*]u8
-extern fn ecvt(x: f64, digits: i32, point: [*]i32, sign: [*]i32) [*]u8
+extern fn aye_std_ecvt(x: f64, digits: i32, out: [*]u8, point: [*]i32, sign: [*]i32)
 extern fn copysign(x: f64, y: f64) f64
 extern fn fabs(x: f64) f64

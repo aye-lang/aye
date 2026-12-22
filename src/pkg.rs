@@ -37,6 +37,7 @@ use crate::manifest::{self, LockEntry, ManifestFile, Source};
 use crate::module::SourceFile;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 /// What a key of a package names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +77,9 @@ pub struct Package {
     /// The URL package whose archive's tree it is in (itself for a URL
     /// package); `None` for the developer's own tree.
     pub tree: Option<usize>,
+    /// True if this package (or its enclosing archive) came from an `https://`
+    /// URL; such packages may not depend on local `file://` URLs.
+    pub remote: bool,
 }
 
 impl Package {
@@ -139,6 +143,7 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEn
             keys: Vec::new(),
             manifest: Some(0),
             tree: None,
+            remote: false,
         }],
         files: vec![root],
         errors: Vec::new(),
@@ -191,8 +196,16 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEn
                 Source::Url(url) if bad => (url, true, To::Broken),
                 Source::Path(p) if bad => (p, false, To::Broken),
                 Source::Url(url) => {
-                    let to = url_dep(&mut g, &mut queue, &mut urls, &url, chain, span);
-                    (url, true, to)
+                    if g.packages[i].remote && url.starts_with("file://") {
+                        let msg = format!(
+                            "dependency `{chain}`: a package fetched over `https://` may not depend on a local `file://` URL (`{url}`)"
+                        );
+                        g.errors.push(Error::new(E0129, span, msg));
+                        (url, true, To::Broken)
+                    } else {
+                        let to = url_dep(&mut g, &mut queue, &mut urls, &url, chain, span);
+                        (url, true, to)
+                    }
                 }
                 Source::Path(p) => {
                     let tree = g.packages[i].tree;
@@ -210,8 +223,65 @@ pub fn resolve(root: ManifestFile, cache: Option<&Path>, locked: Option<&[LockEn
         }
         g.packages[i].keys = keys;
     }
+    enforce_remote(&mut g);
     cycles(&mut g, &root_name);
     g
+}
+
+/// Propagate `remote` across any package reached via an `https://` URL (and
+/// every vendored path package in its archive tree) and reject any `file://`
+/// dependency from a remote package with E0129, independent of traversal order.
+fn enforce_remote(g: &mut Graph) {
+    loop {
+        let mut changed = false;
+        for i in 0..g.packages.len() {
+            if let Some(t) = g.packages[i].tree
+                && g.packages[t].remote
+                && !g.packages[i].remote
+            {
+                g.packages[i].remote = true;
+                changed = true;
+            }
+            for k in 0..g.packages[i].keys.len() {
+                let key = &g.packages[i].keys[k];
+                if key.url
+                    && key.source.starts_with("https://")
+                    && let To::Package(q) = key.to
+                    && !g.packages[q].remote
+                {
+                    g.packages[q].remote = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for i in 0..g.packages.len() {
+        if !g.packages[i].remote {
+            continue;
+        }
+        let pkg_chain = g.packages[i].chain.clone();
+        for k in &mut g.packages[i].keys {
+            if k.url && k.source.starts_with("file://") {
+                k.to = To::Broken;
+                let already = g.errors.iter().any(|e| e.code == E0129 && e.span == k.span);
+                if !already {
+                    let chain = if pkg_chain.is_empty() {
+                        k.name.clone()
+                    } else {
+                        format!("{pkg_chain}.{}", k.name)
+                    };
+                    let msg = format!(
+                        "dependency `{chain}`: a package fetched over `https://` may not depend on a local `file://` URL (`{}`)",
+                        k.source
+                    );
+                    g.errors.push(Error::new(E0129, k.span, msg));
+                }
+            }
+        }
+    }
 }
 
 /// The package of the path dependency `path = p`, reached by `chain`, in
@@ -258,12 +328,14 @@ fn path_dep(
             return To::Broken;
         }
     };
-    add_package(g, queue, id, dir, chain, tree, span)
+    let remote = tree.is_some_and(|t| g.packages[t].remote);
+    add_package(g, queue, id, dir, chain, tree, remote, span)
 }
 
 /// The package of the directory whose canonical form is `id`: a known one,
 /// or a new one named `chain` in the archive's tree `tree`, with its
 /// `aye.toml` read, and queued.
+#[allow(clippy::too_many_arguments)]
 fn add_package(
     g: &mut Graph,
     queue: &mut VecDeque<usize>,
@@ -271,10 +343,29 @@ fn add_package(
     dir: PathBuf,
     chain: String,
     tree: Option<usize>,
+    remote: bool,
     span: Span,
 ) -> To {
     if let Some(n) = g.packages.iter().position(|q| q.id == id) {
+        if remote {
+            g.packages[n].remote = true;
+        }
         return To::Package(n);
+    }
+    if let Some(t) = tree {
+        let (root, archive_chain) = if t == g.packages.len() {
+            (id.as_path(), chain.as_str())
+        } else {
+            (g.packages[t].id.as_path(), g.packages[t].chain.as_str())
+        };
+        if manifest::leaves_archive(&dir, root) {
+            let msg = format!(
+                "dependency `{chain}`: `{}` leads outside the archive of `{archive_chain}`; a package from an archive may use only files inside that archive",
+                manifest::FILE
+            );
+            g.errors.push(Error::new(E0129, span, msg));
+            return To::Broken;
+        }
     }
     let manifest = match ManifestFile::read(&dir) {
         Err(msg) => {
@@ -294,6 +385,7 @@ fn add_package(
         keys: Vec::new(),
         manifest,
         tree,
+        remote,
     });
     queue.push_back(g.packages.len() - 1);
     To::Package(g.packages.len() - 1)
@@ -351,7 +443,8 @@ fn fetch_url(
             let id = std::fs::canonicalize(&got.dir).unwrap_or_else(|_| got.dir.clone());
             // A new URL package starts its own tree.
             let tree = Some(g.packages.len());
-            add_package(g, queue, id, got.dir, chain, tree, span)
+            let remote = url.starts_with("https://");
+            add_package(g, queue, id, got.dir, chain, tree, remote, span)
         }
         Err(fetch::Fail::Unavailable(why)) => {
             let msg = format!("dependency `{chain}`: {why}");
@@ -432,33 +525,63 @@ pub struct Rooted {
     pub errors: Vec<Error>,
 }
 
+/// The locks [`resolve_root`] keeps in place of writing `aye.lock`
+/// (`write` false), by the canonical directory of the root: what this
+/// process resolved once is not fetched again.
+static KEPT: OnceLock<Mutex<HashMap<PathBuf, Vec<LockEntry>>>> = OnceLock::new();
+
+/// The lock [`resolve_root`] keeps for the root whose canonical directory
+/// is `id`, if it keeps one: what navigation may use where no `aye.lock`
+/// is written, without a download of its own.
+pub fn kept(id: &Path) -> Vec<LockEntry> {
+    KEPT.get()
+        .and_then(|m| m.lock().ok()?.get(id).cloned())
+        .unwrap_or_default()
+}
+
 /// Read the root's `aye.lock` (only when its manifest `root` parses: O4),
-/// [`resolve`] the graph with it and `cache`, and write `aye.lock` from the
-/// graph when the whole graph was had (point 8), announcing each new line
-/// on stderr. A lock that cannot be read is reported at the top of
+/// [`resolve`] the graph with it and `cache`, and, with `write`, write
+/// `aye.lock` from the graph when the whole graph was had (point 8),
+/// announcing each new line on stderr; without `write`, keep that lock in
+/// [`KEPT`] and use it in place of `aye.lock` the next time; a kept pin
+/// that no longer matches (E0122) drops that lock, so the next time
+/// resolves afresh. A lock that cannot be read is reported at the top of
 /// `aye.toml`, and no URL is fetched then.
-pub fn resolve_root(root: ManifestFile, cache: Option<&Path>) -> Rooted {
+pub fn resolve_root(root: ManifestFile, cache: Option<&Path>, write: bool) -> Rooted {
     let dir = root.dir.clone();
+    let id = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+    let kept = KEPT.get_or_init(|| Mutex::new(HashMap::new()));
     // `old` is `None` when the lock cannot be read.
     let mut old: Option<Vec<LockEntry>> = Some(Vec::new());
     let mut lock = None;
     let mut lock_errors = Vec::new();
+    let mut used_kept = false;
     if manifest::parse(&root.file.text).is_ok() {
-        match manifest::read_lock(&dir) {
-            Err(msg) => {
-                old = None;
-                lock_errors.push(Error::new(E0119, Span::new(1, 1), msg));
-            }
-            Ok(None) => {}
-            Ok(Some(file)) => {
-                match manifest::parse_lock(&file.text) {
-                    Ok(entries) => old = Some(entries.into_iter().map(|(e, _)| e).collect()),
-                    Err(errs) => {
-                        old = None;
-                        lock_errors = errs;
-                    }
+        let remembered = if write {
+            None
+        } else {
+            kept.lock().ok().and_then(|m| m.get(&id).cloned())
+        };
+        if remembered.is_some() {
+            used_kept = true;
+            old = remembered;
+        } else {
+            match manifest::read_lock(&dir) {
+                Err(msg) => {
+                    old = None;
+                    lock_errors.push(Error::new(E0119, Span::new(1, 1), msg));
                 }
-                lock = Some(file);
+                Ok(None) => {}
+                Ok(Some(file)) => {
+                    match manifest::parse_lock(&file.text) {
+                        Ok(entries) => old = Some(entries.into_iter().map(|(e, _)| e).collect()),
+                        Err(errs) => {
+                            old = None;
+                            lock_errors = errs;
+                        }
+                    }
+                    lock = Some(file);
+                }
             }
         }
     }
@@ -469,6 +592,12 @@ pub fn resolve_root(root: ManifestFile, cache: Option<&Path>) -> Rooted {
         lock: entries,
     } = resolve(root, cache, old.as_deref());
     let complete = errors.is_empty();
+    if used_kept
+        && errors.iter().any(|e| e.code == E0122)
+        && let Ok(mut m) = kept.lock()
+    {
+        m.remove(&id);
+    }
     let mut files: Vec<SourceFile> = files.into_iter().map(|f| f.file).collect();
     let exists = lock.is_some();
     let lock_id = lock.map_or(0, |f| {
@@ -480,9 +609,13 @@ pub fn resolve_root(root: ManifestFile, cache: Option<&Path>) -> Rooted {
         errors.push(e);
     }
     if let (Some(old), true) = (old, complete) {
-        let span = packages[0].keys.first().map_or(Span::new(1, 1), |k| k.span);
-        if let Err(msg) = write_lock(&dir, old, entries, exists) {
-            errors.push(Error::new(E0121, span, msg));
+        if write {
+            let span = packages[0].keys.first().map_or(Span::new(1, 1), |k| k.span);
+            if let Err(msg) = write_lock(&dir, old, entries, exists) {
+                errors.push(Error::new(E0121, span, msg));
+            }
+        } else if let Ok(mut m) = kept.lock() {
+            m.insert(id, entries);
         }
     }
     Rooted {
@@ -739,5 +872,124 @@ mod tests {
         assert_eq!(g.errors[1].span.file, 1);
         assert_eq!(chains(&g), ["", "a"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn enforce_remote_propagates_regardless_of_order() {
+        // Simulate: root (0) -> file:// to pkg (1) AND https:// to pkg (1);
+        // pkg (1) has a vendored path sub-package (2, tree = Some(1)),
+        // and both (1) and (2) depend on `file://` URLs. Even if (1) and (2)
+        // were processed while `remote == false`, `enforce_remote` must mark
+        // both remote and report E0129 on both `file://` keys without duplicates.
+        let mut g = Graph {
+            packages: vec![
+                Package {
+                    id: PathBuf::from("/root"),
+                    chain: String::new(),
+                    dir: PathBuf::from("/root"),
+                    keys: vec![
+                        Key {
+                            name: "a".to_string(),
+                            to: To::Package(1),
+                            source: "file:///tmp/pkg.tar.gz".to_string(),
+                            url: true,
+                            span: Span {
+                                file: 0,
+                                line: 4,
+                                col: 1,
+                            },
+                        },
+                        Key {
+                            name: "b".to_string(),
+                            to: To::Package(1),
+                            source: "https://example.com/pkg.tar.gz".to_string(),
+                            url: true,
+                            span: Span {
+                                file: 0,
+                                line: 5,
+                                col: 1,
+                            },
+                        },
+                    ],
+                    manifest: None,
+                    tree: None,
+                    remote: false,
+                },
+                Package {
+                    id: PathBuf::from("/cache/sha256/abc"),
+                    chain: "a".to_string(),
+                    dir: PathBuf::from("/cache/sha256/abc"),
+                    keys: vec![
+                        Key {
+                            name: "vend".to_string(),
+                            to: To::Package(2),
+                            source: "vendor/v".to_string(),
+                            url: false,
+                            span: Span {
+                                file: 1,
+                                line: 4,
+                                col: 1,
+                            },
+                        },
+                        Key {
+                            name: "leak1".to_string(),
+                            to: To::Package(3),
+                            source: "file:///tmp/secret1.tar.gz".to_string(),
+                            url: true,
+                            span: Span {
+                                file: 1,
+                                line: 5,
+                                col: 1,
+                            },
+                        },
+                    ],
+                    manifest: None,
+                    tree: Some(1),
+                    remote: false,
+                },
+                Package {
+                    id: PathBuf::from("/cache/sha256/abc/vendor/v"),
+                    chain: "a.vend".to_string(),
+                    dir: PathBuf::from("/cache/sha256/abc/vendor/v"),
+                    keys: vec![Key {
+                        name: "leak2".to_string(),
+                        to: To::Package(3),
+                        source: "file:///tmp/secret2.tar.gz".to_string(),
+                        url: true,
+                        span: Span {
+                            file: 2,
+                            line: 4,
+                            col: 1,
+                        },
+                    }],
+                    manifest: None,
+                    tree: Some(1),
+                    remote: false,
+                },
+                Package {
+                    id: PathBuf::from("/cache/sha256/def"),
+                    chain: "a.leak1".to_string(),
+                    dir: PathBuf::from("/cache/sha256/def"),
+                    keys: Vec::new(),
+                    manifest: None,
+                    tree: Some(3),
+                    remote: false,
+                },
+            ],
+            files: Vec::new(),
+            errors: Vec::new(),
+            lock: Vec::new(),
+        };
+        enforce_remote(&mut g);
+        assert!(g.packages[1].remote);
+        assert!(g.packages[2].remote);
+        assert!(!g.packages[3].remote);
+        assert_eq!(g.packages[1].keys[1].to, To::Broken);
+        assert_eq!(g.packages[2].keys[0].to, To::Broken);
+        assert_eq!(g.errors.len(), 2, "{:?}", msgs(&g));
+        assert!(g.errors.iter().all(|e| e.code == E0129));
+        // Calling a second time must not duplicate errors.
+        enforce_remote(&mut g);
+        assert_eq!(g.errors.len(), 2);
     }
 }

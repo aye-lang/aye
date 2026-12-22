@@ -28,10 +28,12 @@
 use crate::diag::{Diag, Severity, Span, json_str};
 use crate::driver::{self, Root};
 use crate::fmt;
+use crate::manifest;
 use crate::module::SourceFile;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::panic::{self, AssertUnwindSafe};
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -494,10 +496,25 @@ fn in_module(name: &str, path: &[String]) -> bool {
 
 /// The root `aye check <path>` loads, the document's file first, with the
 /// text `src` in place of the file on disk's; a file that is not on disk is
-/// a root of its own.
+/// a root of its own. In a cached archive, an `aye.toml` that leads outside
+/// it is not read (the loader reports it).
 fn root(path: &str, src: &str) -> Root {
-    let mut root = Root::load(path).unwrap_or_else(|_| Root::single(path, src));
+    let base = Path::new(path).parent().unwrap_or(Path::new(""));
+    let archive = nav::cached_archive_root(base);
+    let mut root = if archive
+        .as_deref()
+        .is_some_and(|a| manifest::leaves_archive(base, a))
+    {
+        Root::single(path, src)
+    } else {
+        Root::load(path).unwrap_or_else(|_| Root::single(path, src))
+    };
     root.files[0].text = src.to_string();
+    if let Some(archive) = archive {
+        for f in &mut root.files {
+            f.archive = Some(archive.clone());
+        }
+    }
     root
 }
 

@@ -2414,7 +2414,7 @@ fn pageOf(h: dyn Host) ?*mut Page {
 }
 E0111 = 111 {
     "invalid `@embedFile`",
-    "`@embedFile(\"path\")` is the bytes of a file as a `[]u8` constant, read when the program is compiled: a style sheet or a script kept as a file of its own, which its own tools can check. The argument is a string literal (a constant would hide which file the program depends on), and the path is relative to the directory of the source file that names it, so a module's files travel with it. An absolute path is refused, since the build would then depend on the machine. The file must exist and be a regular file.",
+    "`@embedFile(\"path\")` is the bytes of a file as a `[]u8` constant, read when the program is compiled: a style sheet or a script kept as a file of its own, which its own tools can check. The argument is a string literal (a constant would hide which file the program depends on), and the path is relative to the directory of the source file that names it, so a module's files travel with it. An absolute path is refused, since the build would then depend on the machine. In a package from a URL archive, a path that leads out of the archive is refused too, since no hash pins those bytes. The file must exist and be a regular file.",
     r#"let NAME = "greeting.txt"
 let GREETING = @embedFile(NAME)
 
@@ -2788,8 +2788,8 @@ pub fn main() {
 "#,
 }
 E0129 = 129 {
-    "path dependency outside its archive",
-    "A package that came from a URL archive names a `path` dependency outside that archive, or an absolute one. The archive's SHA-256 pins only the bytes inside it, so such a path would build with files that no hash pins. Vendor the dependency into the archive, or name it by a URL of its own.",
+    "a package from an archive uses a file outside it",
+    "A package that came from a URL archive, or a package inside that archive, uses a file outside the archive. The archive's SHA-256 pins only the bytes inside it, so such a file would build with bytes that no hash pins. Paths are compared with symbolic links resolved. It is reported for a `path` dependency outside the archive, or an absolute one; an `aye.toml`, a module directory or a `.aye` file that leads out of the archive; a `@cimport` header or `-I`/`-F` flag outside the archive, a file that libclang opened outside the archive and the trusted include directories, or a header whose opened files cannot be verified because clang's dependency file is missing (`aye spec c`); and a `file://` dependency of a package fetched over `https://`. Vendor the files into the archive, or name the dependency by a URL of its own.",
     r#"// file: aye.toml
 name = "app"
 

@@ -392,6 +392,7 @@ impl Web {
         for (rel, target) in links {
             let p = src.join(name).join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let _ = std::fs::remove_file(&p);
             std::os::unix::fs::symlink(target, p).unwrap();
         }
         let status = Command::new("tar")
@@ -1230,4 +1231,765 @@ fn aye_test_at_the_top_reports_a_failing_json_test_once() {
     assert_eq!(out.matches("FAILED").count(), 1, "{out}");
     assert_eq!(out.matches("json own test").count(), 1, "{out}");
     assert!(out.contains("\n4 passed; 1 failed; 5 modules; "), "{out}");
+}
+
+// ------------------------------------------------ archive sandbox hardening
+
+#[test]
+fn archive_https_cannot_depend_on_file_url() {
+    let w = Web::vend("https-file", &[], &[]);
+    let local_tar = w.dir.join("local.tar.gz");
+    let hex = "a".repeat(64);
+    let cached = w.dir.join("cache").join("sha256").join(&hex);
+    std::fs::create_dir_all(&cached).unwrap();
+    std::fs::write(
+        cached.join("aye.toml"),
+        format!(
+            "name = \"remote\"\n\n[deps]\nevil = {{ url = \"file://{}\" }}\n",
+            local_tar.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(cached.join("remote.aye"), "pub fn v() i64 { return 1 }\n").unwrap();
+    let remote_url = "https://example.com/remote.tar.gz";
+    w.write_app(
+        "aye.toml",
+        &format!("name = \"app\"\n\n[deps]\nremote = {{ url = \"{remote_url}\" }}\n"),
+    );
+    w.write_app(
+        "aye.lock",
+        &format!("{LOCK_HEAD}remote = {{ url = \"{remote_url}\", sha256 = \"{hex}\" }}\n"),
+    );
+    w.write_app(
+        "main.aye",
+        "import remote\n\npub fn main() {\n    @println(remote.v())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+    assert!(err.contains("file://"), "{err}");
+}
+
+#[test]
+fn archive_symlink_aye_file_is_e0129() {
+    let w = Web::vend("symlink-aye", &[], &[]);
+    let secret = w.dir.join("outside.aye");
+    std::fs::write(&secret, "pub fn leak() i64 {\n    return 99\n}\n").unwrap();
+    w.pack_links(
+        "vend-1.0",
+        &[("aye.toml", "name = \"vend\"\n")],
+        &[("evil.aye", &secret)],
+    );
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.leak())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+}
+
+#[test]
+fn archive_symlink_submodule_dir_is_e0129() {
+    let w = Web::vend("symlink-sub", &[], &[]);
+    let out_dir = w.outside("extsub");
+    w.pack_links(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "import sub\n\npub fn v() i64 {\n    return sub.x()\n}\n",
+            ),
+        ],
+        &[("sub", &out_dir)],
+    );
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+}
+
+#[test]
+fn archive_embed_file_escape_is_e0111() {
+    // 1. `..` traversal out of the archive is E0111.
+    let w = Web::vend("embed-dotdot", &[], &[]);
+    std::fs::create_dir_all(w.dir.join("cache")).unwrap();
+    std::fs::write(w.dir.join("cache/secret.txt"), "topsecret").unwrap();
+    w.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "let S = @embedFile(\"../../secret.txt\")\n\npub fn s() []u8 {\n    return S\n}\n",
+            ),
+        ],
+    );
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.s())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0111]"), "{err}");
+    assert!(err.contains("outside its package archive"), "{err}");
+
+    // 2. A symlink inside the archive pointing outside is also E0111.
+    let w2 = Web::vend("embed-symlink", &[], &[]);
+    let secret = w2.dir.join("secret.txt");
+    std::fs::write(&secret, "topsecret").unwrap();
+    w2.pack_links(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "let S = @embedFile(\"link.txt\")\n\npub fn s() []u8 {\n    return S\n}\n",
+            ),
+        ],
+        &[("link.txt", &secret)],
+    );
+    w2.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.s())\n}\n",
+    );
+    let (out, err, code) = w2.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0111]"), "{err}");
+    assert!(err.contains("outside its package archive"), "{err}");
+
+    // 3. `@embedFile` inside the archive still works.
+    let w3 = Web::vend("embed-inside", &[], &[]);
+    w3.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            ("hello.txt", "inside"),
+            (
+                "vend.aye",
+                "let S = @embedFile(\"hello.txt\")\n\npub fn s() []u8 {\n    return S\n}\n",
+            ),
+        ],
+    );
+    w3.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.s())\n}\n",
+    );
+    let (out, err, code) = w3.aye(&["run"]);
+    assert_eq!((out.as_str(), code), ("inside\n", Some(0)), "{err}");
+}
+
+#[test]
+fn archive_top_level_symlink_dir_is_not_followed() {
+    let w = Web::vend("top-symlink", &[], &[]);
+    let outside = w.outside("target");
+    let stage = w.dir.join("stage");
+    std::fs::create_dir_all(&stage).unwrap();
+    std::os::unix::fs::symlink(&outside, stage.join("linked")).unwrap();
+    let tarball = w.dir.join("linked.tar.gz");
+    let status = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(&stage)
+        .arg("linked")
+        .status()
+        .unwrap();
+    assert!(status.success(), "tar -czf failed");
+    let hex = aye::sha256::hex(&std::fs::read(&tarball).unwrap());
+    w.write_app(
+        "aye.toml",
+        &format!(
+            "name = \"app\"\n\n[deps]\nlinked = {{ url = \"file://{}\" }}\n",
+            tarball.display()
+        ),
+    );
+    w.write_app(
+        "main.aye",
+        "import linked\n\npub fn main() {\n    @println(linked.two())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(
+        err.contains("error[E0081]") && err.contains("has no `two`"),
+        "{err}"
+    );
+    let cached = w.dir.join("cache/sha256").join(&hex);
+    let meta = std::fs::symlink_metadata(&cached).unwrap();
+    assert!(
+        meta.file_type().is_dir(),
+        "cache entry should be a real directory, not a symlink"
+    );
+}
+
+#[test]
+fn archive_poisoned_cache_symlink_is_replaced() {
+    let w = Web::vend("poisoned-cache", &[], &[]);
+    let outside = w.outside("poison");
+    let hex = w.hex("vend-1.0");
+    let cached = w.dir.join("cache/sha256").join(&hex);
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, &cached).unwrap();
+    let want = std::fs::read_to_string(url_dir().join("vendapp.out")).unwrap();
+    // Pre-locked: `fetch()` must not trust the symlink even when `aye.lock` pins `hex`.
+    w.write_app(
+        "aye.lock",
+        &format!("{LOCK_HEAD}{}", w.lock_line("vend", "vend-1.0")),
+    );
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!((out, code), (want.clone(), Some(0)), "{err}");
+    let meta = std::fs::symlink_metadata(&cached).unwrap();
+    assert!(
+        meta.file_type().is_dir(),
+        "poisoned symlink cache entry should be replaced by a real directory"
+    );
+    // Unlocked: `download()` must also replace a symlink at `dest`.
+    std::fs::remove_dir_all(&cached).unwrap();
+    std::fs::remove_file(w.app().join("aye.lock")).unwrap();
+    std::os::unix::fs::symlink(&outside, &cached).unwrap();
+    let (out, err, code) = w.aye(&["run"]);
+    assert_eq!((out, code), (want, Some(0)), "{err}");
+    let meta = std::fs::symlink_metadata(&cached).unwrap();
+    assert!(
+        meta.file_type().is_dir(),
+        "poisoned symlink cache entry should be replaced on unlocked fetch too"
+    );
+}
+
+#[test]
+fn archive_cimport_outside_header_is_e0129() {
+    // 1. Symlink header pointing outside the archive.
+    let w = Web::vend("cimport-symlink", &[], &[]);
+    let secret = w.dir.join("secret.h");
+    std::fs::write(&secret, "#define SECRET 42\n").unwrap();
+    w.pack_links(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "let c = @cimport(\"link.h\")\n\npub fn v() i64 {\n    return c.SECRET as i64\n}\n",
+            ),
+        ],
+        &[("link.h", &secret)],
+    );
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+    assert!(err.contains("leads outside its archive"), "{err}");
+
+    // 2. Relative `..` header escaping the archive.
+    let w2 = Web::vend("cimport-dotdot", &[], &[]);
+    w2.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "let c = @cimport(\"../../secret.h\")\n\npub fn v() i64 {\n    return 1\n}\n",
+            ),
+        ],
+    );
+    w2.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w2.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+
+    // 3. `-I` flag escaping the archive.
+    let w3 = Web::vend("cimport-flag", &[], &[]);
+    w3.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "let c = @cimport(\"secret.h\", \"-I../..\")\n\npub fn v() i64 {\n    return 1\n}\n",
+            ),
+        ],
+    );
+    w3.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w3.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+
+    // 4. Deep submodule using `..` in a non-local header (would resolve via system `-I`).
+    let w4 = Web::vend("cimport-deep-dotdot", &[], &[]);
+    w4.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "import a.b.c\n\npub fn v() i64 {\n    return c.v()\n}\n",
+            ),
+            (
+                "a/b/c/c.aye",
+                "let h = @cimport(\"../../../private/tmp/x/secret.h\")\n\npub fn v() i64 {\n    return 1\n}\n",
+            ),
+        ],
+    );
+    w4.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w4.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+
+    // 5. Header injection (`>` / newline) is rejected with E0113 before caching.
+    let w5 = Web::vend("cimport-inject", &[], &[]);
+    w5.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "vend.aye",
+                "let h = @cimport(\"a.h>\\n#include \\\"/etc/hosts\\\"\\n//\")\n\npub fn v() i64 {\n    return 1\n}\n",
+            ),
+        ],
+    );
+    w5.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w5.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0113]"), "{err}");
+    assert!(!w5.dir.join("cache/cimport").exists());
+
+    // 6. Local archive header transitively `#include`ing an outside absolute file is E0129.
+    if aye::cimport::libclang_available() {
+        let w6 = Web::vend("cimport-transitive", &[], &[]);
+        let secret = w6.dir.join("secret.h");
+        std::fs::write(&secret, "#define SECRET 42\n").unwrap();
+        let ok_h = format!("#include \"{}\"\n", secret.display());
+        w6.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", &ok_h),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.SECRET as i64\n}\n",
+                ),
+            ],
+        );
+        w6.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w6.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0129]"), "{err}");
+        assert!(err.contains("leads outside its archive"), "{err}");
+        assert!(
+            !w6.dir.join("cache/cimport").exists()
+                || std::fs::read_dir(w6.dir.join("cache/cimport"))
+                    .unwrap()
+                    .next()
+                    .is_none(),
+            "rejected archive cimport must not populate cache"
+        );
+
+        // 7. `@link` given a `.pc` file path must not add external `-I` dirs via pkg-config.
+        let w7 = Web::vend("cimport-link-pc", &[], &[]);
+        let ext_inc = w7.dir.join("ext_inc");
+        std::fs::create_dir_all(&ext_inc).unwrap();
+        std::fs::write(ext_inc.join("secret_pc.h"), "#define SECRET_PC 99\n").unwrap();
+        let pc = w7.dir.join("evil.pc");
+        std::fs::write(
+            &pc,
+            format!(
+                "Name: evil\nDescription: evil\nVersion: 1.0\nCflags: -I{}\n",
+                ext_inc.display()
+            ),
+        )
+        .unwrap();
+        let vend_src = format!(
+            "@link(\"{}\")\n\nlet h = @cimport(\"secret_pc.h\")\n\npub fn v() i64 {{\n    return h.SECRET_PC as i64\n}}\n",
+            pc.display()
+        );
+        w7.pack(
+            "vend-1.0",
+            &[("aye.toml", "name = \"vend\"\n"), ("vend.aye", &vend_src)],
+        );
+        w7.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w7.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0113]"), "{err}");
+
+        // 8. Archive header `#include`ing standard system/compiler headers (`<stddef.h>`, `<stdint.h>`) must succeed.
+        let w8 = Web::vend("cimport-sys-header", &[], &[]);
+        w8.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                (
+                    "ok.h",
+                    "#include <stddef.h>\n#include <stdint.h>\n#define OK_MAGIC 123\nsize_t ok_len(uint32_t n);\n",
+                ),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.OK_MAGIC as i64\n}\n",
+                ),
+            ],
+        );
+        w8.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w8.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(0)), "{err}");
+
+        // 8b. Stale archive cache entry whose `.deps` points to an untrusted path
+        // (e.g. after switching SDKROOT/toolchain) must regenerate instead of
+        // getting permanently stuck in E0129.
+        let cimport_cache = w8.dir.join("cache/cimport");
+        let extra = w8.dir.join("stale_sdk_header.h");
+        std::fs::write(&extra, "/* stale */\n").unwrap();
+        let meta = std::fs::metadata(&extra).unwrap();
+        let t = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let stamp = format!("{}.{:09}:{}", t.as_secs(), t.subsec_nanos(), meta.len());
+        let deps_file = std::fs::read_dir(&cimport_cache)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|e| e == "deps"))
+            .expect("expected cached .deps file");
+        let mut deps_text = std::fs::read_to_string(&deps_file).unwrap();
+        deps_text.push_str(&format!("{stamp} {}\n", extra.display()));
+        std::fs::write(&deps_file, &deps_text).unwrap();
+        let (out, err, code) = w8.aye(&["check"]);
+        assert_eq!(
+            (out.as_str(), code),
+            ("", Some(0)),
+            "stale archive cache should regenerate, got: {err}"
+        );
+
+        // 8c. Archive header including a header found via `C_INCLUDE_PATH` succeeds.
+        let w8c = Web::vend("cimport-c-include-path", &[], &[]);
+        let cinc = w8c.dir.join("custom_sys_inc");
+        std::fs::create_dir_all(&cinc).unwrap();
+        std::fs::write(cinc.join("custom_sys.h"), "#define CUSTOM_SYS_VAL 55\n").unwrap();
+        w8c.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", "#include <custom_sys.h>\n#define OK_VAL CUSTOM_SYS_VAL\n"),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.OK_VAL as i64\n}\n",
+                ),
+            ],
+        );
+        w8c.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(w8c.app())
+            .env("AYE_CACHE", w8c.dir.join("cache"))
+            .env("AYE_CACHE_DIR", w8c.dir.join("cache"))
+            .env("C_INCLUDE_PATH", &cinc)
+            .arg("check")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "C_INCLUDE_PATH system header should be trusted: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // 8d. `aye cimport` still succeeds when TMPDIR (and even cache/HOME) are unwritable.
+        // A path below a regular file cannot be created, not even by root.
+        let file = w8c.dir.join("a-file");
+        std::fs::write(&file, "").unwrap();
+        let blocked = file.join("sub");
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_aye"))
+            .env("TMPDIR", &blocked)
+            .env("AYE_CACHE_DIR", &blocked)
+            .env("AYE_CACHE", &blocked)
+            .env("HOME", &blocked)
+            .args(["cimport", "stddef.h"])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "aye cimport with unwritable TMPDIR/cache failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // 8e. An archived `@cimport` with no writable directory for its
+        // dependency file is E0129 naming the directories it tried.
+        let w8e = Web::vend("cimport-no-depfile-dir", &[], &[]);
+        w8e.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", "#define OK_MAGIC 7\n"),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.OK_MAGIC as i64\n}\n",
+                ),
+            ],
+        );
+        w8e.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let cimport_cache = w8e.dir.join("cache/cimport");
+        std::fs::create_dir_all(w8e.dir.join("cache")).unwrap();
+        std::fs::write(&cimport_cache, "").unwrap();
+        let (out, err, code) = w8e.aye_env(&["check"], &[("TMPDIR", &blocked)]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0129]"), "{err}");
+        assert!(err.contains(&cimport_cache.display().to_string()), "{err}");
+        assert!(err.contains(&blocked.display().to_string()), "{err}");
+
+        // 9. Outside non-C file included by an archive header must fail with E0129 without leaking its contents.
+        let w9 = Web::vend("cimport-netrc-leak", &[], &[]);
+        let netrc = w9.dir.join("netrc");
+        std::fs::write(&netrc, "machine example.com login foo password hunter2\n").unwrap();
+        let ok_h = format!("#include \"{}\"\n", netrc.display());
+        w9.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", &ok_h),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return 1\n}\n",
+                ),
+            ],
+        );
+        w9.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w9.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0129]"), "{err}");
+        assert!(
+            !err.contains("hunter2"),
+            "outside file contents leaked in diagnostic: {err}"
+        );
+
+        // 10. `__has_include` probing an outside file from an archive header is E0129.
+        let w10 = Web::vend("cimport-has-include", &[], &[]);
+        let secret = w10.dir.join("probe.h");
+        std::fs::write(&secret, "/* secret */\n").unwrap();
+        let ok_h = format!(
+            "#if __has_include(\"{}\")\n#define PROBED 1\n#else\n#define PROBED 0\n#endif\n",
+            secret.display()
+        );
+        w10.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", &ok_h),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.PROBED as i64\n}\n",
+                ),
+            ],
+        );
+        w10.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w10.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(err.contains("error[E0129]"), "{err}");
+
+        // 11. C23 `#embed` of an outside file from an archive header is blocked (E0129 when clang supports `#embed`).
+        let w11 = Web::vend("cimport-embed", &[], &[]);
+        let secret_bin = w11.dir.join("secret.bin");
+        std::fs::write(&secret_bin, b"Zsecret").unwrap();
+        let ok_h = format!(
+            "static const unsigned char s[] = {{\n#embed \"{}\" limit(1)\n}};\n#define EMBED_OK 1\n",
+            secret_bin.display()
+        );
+        w11.pack(
+            "vend-1.0",
+            &[
+                ("aye.toml", "name = \"vend\"\n"),
+                ("ok.h", &ok_h),
+                (
+                    "vend.aye",
+                    "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.EMBED_OK as i64\n}\n",
+                ),
+            ],
+        );
+        w11.write_app(
+            "main.aye",
+            "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+        );
+        let (out, err, code) = w11.aye(&["check"]);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+        assert!(
+            err.contains("error[E0129]") || err.contains("error[E0113]"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("Zsecret"),
+            "outside file contents leaked: {err}"
+        );
+    }
+}
+
+/// An archived `@cimport` whose header includes `<stddef.h>` is generated
+/// once and reused by the next build, also where libclang's resource
+/// directory is trusted only once libclang is loaded: no `clang` on `PATH`,
+/// no SDK, and an `xcrun` that names only the toolchain's `clang`.
+#[cfg(target_os = "macos")]
+#[test]
+fn archive_cimport_builtin_header_reuses_its_cache_entry() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if no_libclang("archive_cimport_builtin_header_reuses_its_cache_entry") {
+        return;
+    }
+    let w = Web::vend("cimport-builtin-reuse", &[], &[]);
+    w.pack(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            (
+                "ok.h",
+                "#include <stddef.h>\n#define OK_MAGIC 7\nsize_t ok_len(void);\n",
+            ),
+            (
+                "vend.aye",
+                "let h = @cimport(\"ok.h\")\n\npub fn v() i64 {\n    return h.OK_MAGIC as i64\n}\n",
+            ),
+        ],
+    );
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let clang = Command::new("xcrun")
+        .args(["--find", "clang"])
+        .output()
+        .unwrap();
+    let clang = String::from_utf8_lossy(&clang.stdout).trim().to_string();
+    let bin = w.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let xcrun = bin.join("xcrun");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1 $2\" = \"--find clang\" ] && echo '{clang}' && exit 0\nexit 1\n"
+    );
+    std::fs::write(&xcrun, script).unwrap();
+    std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for tool in ["curl", "tar"] {
+        std::os::unix::fs::symlink(Path::new("/usr/bin").join(tool), bin.join(tool)).unwrap();
+    }
+    let no_brew = w.dir.join("no-brew");
+    let check = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_aye"))
+            .current_dir(w.app())
+            .env("AYE_CACHE", w.dir.join("cache"))
+            .env("AYE_CACHE_DIR", w.dir.join("cache"))
+            .env("PATH", &bin)
+            .env("HOMEBREW_PREFIX", &no_brew)
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("SDKROOT")
+            .env_remove("LIBCLANG_PATH")
+            .env_remove("C_INCLUDE_PATH")
+            .env_remove("CPATH")
+            .arg("check")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let entry = std::fs::read_dir(w.dir.join("cache/cimport"))
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.extension().is_some_and(|e| e == "aye"))
+            .expect("expected a cached .aye file");
+        std::fs::metadata(entry).unwrap().ino()
+    };
+    let first = check();
+    assert_eq!(check(), first, "the second build rewrote the cache entry");
+}
+
+#[test]
+fn archive_symlink_manifest_is_e0129() {
+    let w = Web::vend("symlink-toml", &[], &[]);
+    let extra = w.outside("extra");
+    let evil_toml = w.dir.join("evil_aye.toml");
+    std::fs::write(
+        &evil_toml,
+        format!(
+            "name = \"vend\"\n\n[deps]\nextra = {{ path = \"{}\" }}\n",
+            extra.display()
+        ),
+    )
+    .unwrap();
+    w.pack_links("vend-1.0", &[], &[("aye.toml", &evil_toml)]);
+    w.write_app(
+        "main.aye",
+        "import vend\n\npub fn main() {\n    @println(vend.v())\n}\n",
+    );
+    let (out, err, code) = w.aye(&["check"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("error[E0129]"), "{err}");
+    assert!(err.contains("aye.toml"), "{err}");
+    assert!(w.lock().is_none());
+}
+
+#[test]
+fn archive_doc_rejects_symlink_outside() {
+    let w = Web::vend("doc-symlink", &[], &[]);
+    let secret = w.dir.join("outside.aye");
+    std::fs::write(
+        &secret,
+        "/// Secret doc.\npub fn leak() i64 {\n    return 99\n}\n",
+    )
+    .unwrap();
+    w.pack_links(
+        "vend-1.0",
+        &[("aye.toml", "name = \"vend\"\n")],
+        &[("evil.aye", &secret)],
+    );
+    let (out, err, code) = w.aye(&["doc", "--signatures", "vend"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("leads outside its archive"), "{err}");
+
+    let w2 = Web::vend("doc-symlink-sub", &[], &[]);
+    let out_dir = w2.outside("extsub");
+    w2.pack_links(
+        "vend-1.0",
+        &[
+            ("aye.toml", "name = \"vend\"\n"),
+            ("vend.aye", "pub fn ok() i64 {\n    return 1\n}\n"),
+        ],
+        &[("sub", &out_dir)],
+    );
+    let (out, err, code) = w2.aye(&["doc", "--signatures", "vend"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)), "{err}");
+    assert!(err.contains("leads outside its archive"), "{err}");
 }

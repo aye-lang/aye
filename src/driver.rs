@@ -356,6 +356,7 @@ impl Root {
                 text,
                 std: false,
                 dep: false,
+                archive: None,
             });
         }
         Ok(Root {
@@ -383,6 +384,7 @@ impl Root {
                 text: src.to_string(),
                 std: false,
                 dep: false,
+                archive: None,
             }],
             base,
             doc_tests: false,
@@ -430,6 +432,7 @@ pub fn front_end(root: Root, need_main: Option<bool>) -> Checked {
         root.cache,
     );
     let names: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
+    let archives: Vec<Option<PathBuf>> = files.iter().map(|f| f.archive.clone()).collect();
     let diags = |errs: Vec<Error>| {
         let mut d: Vec<Diag> = errs.into_iter().map(|e| e.with_file(&names)).collect();
         d.sort_by_key(|d| (d.span.file, d.span.line, d.span.col));
@@ -446,11 +449,11 @@ pub fn front_end(root: Root, need_main: Option<bool>) -> Checked {
         });
         let layout = root.target.layout();
         let result = if root.members {
-            let (result, found) = sema::check_members(&ast, need_main, &names, layout);
+            let (result, found) = sema::check_members(&ast, need_main, &names, &archives, layout);
             members = found;
             result
         } else {
-            sema::check(&ast, need_main, &names, layout)
+            sema::check(&ast, need_main, &names, &archives, layout)
         };
         result.map_err(diags)
     });
@@ -612,6 +615,9 @@ pub fn link_available(name: &str) -> bool {
         return ["/System/Library/Frameworks", "/Library/Frameworks"]
             .iter()
             .any(|d| Path::new(d).join(format!("{fw}.framework")).exists());
+    }
+    if !crate::cimport::is_valid_pkg_name(name) {
+        return false;
     }
     if Command::new("pkg-config")
         .args(["--exists", name])
@@ -1262,18 +1268,19 @@ pub fn link_flags(links: &[String]) -> Vec<String> {
             flags.extend(["-framework".to_string(), fw.to_string()]);
             continue;
         }
-        match Command::new("pkg-config")
-            .args(["--cflags", "--libs", l])
-            .output()
+        if crate::cimport::is_valid_pkg_name(l)
+            && let Ok(o) = Command::new("pkg-config")
+                .args(["--cflags", "--libs", l])
+                .output()
+            && o.status.success()
         {
-            Ok(o) if o.status.success() => {
-                flags.extend(
-                    String::from_utf8_lossy(&o.stdout)
-                        .split_whitespace()
-                        .map(String::from),
-                );
-            }
-            _ => flags.push(format!("-l{l}")),
+            flags.extend(
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .map(String::from),
+            );
+        } else {
+            flags.push(format!("-l{l}"));
         }
     }
     flags

@@ -23,7 +23,7 @@ use crate::ast::{self, ArmBody, ExprKind, Item as AstItem, StmtKind, TypeExprKin
 use crate::codes::*;
 use crate::diag::{Error, Span};
 use crate::driver::Target;
-use crate::manifest::ManifestFile;
+use crate::manifest::{self, ManifestFile};
 use crate::{cimport, fetch, lexer, parser, pkg};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +38,8 @@ pub struct SourceFile {
     /// Part of a dependency, or a manifest (`aye.toml`): not tested by the
     /// program's tests, and `aye fix` never writes it.
     pub dep: bool,
+    /// Canonical root directory of the URL archive this file belongs to, if any.
+    pub archive: Option<PathBuf>,
 }
 
 /// std, embedded: (module, file name, source).
@@ -430,6 +432,8 @@ struct Pkg {
     /// Its `[deps]` keys with their packages; `None` when the dependency
     /// could not be had (already reported).
     keys: Vec<(String, Option<usize>)>,
+    /// Canonical root directory of the URL archive this package belongs to, if any.
+    archive: Option<PathBuf>,
 }
 
 struct Loader<'a> {
@@ -480,12 +484,14 @@ pub fn load(
     manifest: Option<ManifestFile>,
     cache: Option<PathBuf>,
 ) -> (Vec<SourceFile>, Result<ast::File, Vec<Error>>) {
+    let root_archive = root.first().and_then(|f| f.archive.clone());
     let mut l = Loader {
         base,
         pkgs: vec![Pkg {
             chain: String::new(),
             dir: base.to_path_buf(),
             keys: Vec::new(),
+            archive: root_archive,
         }],
         cache,
         doc_tests,
@@ -506,7 +512,20 @@ pub fn load(
         bound: Vec::new(),
     };
     l.add_module(Some(0), String::new(), root);
-    if let Some(mf) = manifest {
+    if l.pkgs[0]
+        .archive
+        .as_deref()
+        .is_some_and(|root| manifest::leaves_archive(base, root))
+    {
+        l.report(Error::new(
+            E0129,
+            Span::new(1, 1),
+            format!(
+                "`{}` leads outside its archive; a package from an archive may use only files inside that archive",
+                manifest::FILE
+            ),
+        ));
+    } else if let Some(mf) = manifest {
         l.add_deps(mf);
     }
     let mut m = 0;
@@ -756,12 +775,13 @@ impl Loader<'_> {
 
     /// Build the package graph of the root module's manifest `mf` with its
     /// `aye.lock` (`pkg::resolve_root`, which fetches URL packages at any
-    /// depth and writes the lock when the whole graph was had). Every
+    /// depth and writes the lock when the whole graph was had, but never
+    /// into a cached archive). Every
     /// manifest becomes an aux file, then the lock; the errors are reported
     /// in them.
     fn add_deps(&mut self, mf: ManifestFile) {
         let cache = self.cache.clone().or_else(fetch::cache_root);
-        let rooted = pkg::resolve_root(mf, cache.as_deref());
+        let rooted = pkg::resolve_root(mf, cache.as_deref(), self.pkgs[0].archive.is_none());
         let base = self.files.len() as u16;
         for f in rooted.files {
             self.add_aux(f);
@@ -798,6 +818,10 @@ impl Loader<'_> {
                     chain: p.chain.clone(),
                     dir: p.dir.clone(),
                     keys,
+                    archive: p
+                        .tree
+                        .map(|t| rooted.packages[t].id.clone())
+                        .or_else(|| self.pkgs[0].archive.clone()),
                 });
             }
         }
@@ -829,6 +853,21 @@ impl Loader<'_> {
         let files = if let Some(p) = pkg {
             let dir = self.dir_of(p, rel);
             let dep = p != 0;
+            let archive = self.pkgs[p].archive.clone();
+            if let Some(ref root) = archive
+                && dir.symlink_metadata().is_ok()
+                && !std::fs::canonicalize(&dir).is_ok_and(|c| c.starts_with(root))
+            {
+                self.report(Error::new(
+                    E0129,
+                    span,
+                    format!(
+                        "module `{path}` leads outside its archive; a package from an archive may use only files inside that archive"
+                    ),
+                ));
+                self.by_path.insert(path, None);
+                return None;
+            }
             match std::fs::read_dir(&dir) {
                 Ok(entries) => {
                     let mut paths: Vec<_> = entries
@@ -837,14 +876,27 @@ impl Loader<'_> {
                         .collect();
                     paths.sort();
                     let mut files = Vec::new();
-                    for p in paths {
-                        let name = p.to_string_lossy().into_owned();
-                        match std::fs::read_to_string(&p) {
+                    for fp in paths {
+                        let name = fp.to_string_lossy().into_owned();
+                        if let Some(ref root) = archive
+                            && !std::fs::canonicalize(&fp).is_ok_and(|c| c.starts_with(root))
+                        {
+                            self.report(Error::new(
+                                E0129,
+                                span,
+                                format!(
+                                    "source file `{name}` leads outside its archive; a package from an archive may use only files inside that archive"
+                                ),
+                            ));
+                            continue;
+                        }
+                        match std::fs::read_to_string(&fp) {
                             Ok(text) => files.push(SourceFile {
                                 name,
                                 text,
                                 std: false,
                                 dep,
+                                archive: archive.clone(),
                             }),
                             Err(e) => self.report(Error::new(
                                 E0081,
@@ -867,6 +919,7 @@ impl Loader<'_> {
                         text: text.to_string(),
                         std: true,
                         dep: false,
+                        archive: None,
                     })
                     .collect(),
             )
@@ -997,6 +1050,7 @@ impl Loader<'_> {
                 flags: d.flags.clone(),
                 dir,
                 links: links.clone(),
+                archive: self.files[file].archive.clone(),
             };
             let key = format!("{req:?}");
             let q = match self.cimported.get(&key) {
@@ -1025,6 +1079,7 @@ impl Loader<'_> {
                                 text: imp.source,
                                 std: false,
                                 dep: false,
+                                archive: None,
                             };
                             let q = self.add_module(None, path.clone(), vec![file]);
                             // Not a module that `import` can find.
@@ -1038,6 +1093,10 @@ impl Loader<'_> {
                         }
                         Err(cimport::Failure::Header(msg)) => {
                             self.report(Error::new(E0113, d.call_span, msg));
+                            None
+                        }
+                        Err(cimport::Failure::Archive(msg)) => {
+                            self.report(Error::new(E0129, d.call_span, msg));
                             None
                         }
                     };

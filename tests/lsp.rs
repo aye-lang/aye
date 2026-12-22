@@ -828,6 +828,42 @@ fn hover_and_definition_in_a_url_dependency() {
     assert_eq!(d.write(), "null");
     c.finish();
     assert!(!cache.join("sha256").exists());
+
+    // A symlinked `.aye` file inside a cached URL archive must not be read by LSP.
+    let outside = dir.join("outside.aye");
+    std::fs::write(
+        &outside,
+        "pub fn count(text: []u8) i64 {\n    return 1\n}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(&hex).unwrap();
+    std::os::unix::fs::symlink(&outside, hex.join("tinyjson.aye")).unwrap();
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, &src));
+    c.diagnostics();
+    let d = at(&mut c, 2, "definition", &uri, 6, 23);
+    assert_eq!(d.write(), "null");
+    c.finish();
+
+    // A symlinked cache root itself must not be followed by LSP.
+    let out_dir = dir.join("outside_pkg");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(
+        out_dir.join("tinyjson.aye"),
+        "pub fn count(text: []u8) i64 {\n    return 1\n}\n",
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&hex).unwrap();
+    std::os::unix::fs::symlink(&out_dir, &hex).unwrap();
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, &src));
+    c.diagnostics();
+    let d = at(&mut c, 2, "definition", &uri, 6, 23);
+    assert_eq!(d.write(), "null");
+    c.finish();
+
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -868,6 +904,353 @@ fn hover_and_definition_of_a_cimport_member() {
         .and_then(Json::as_i64)
         .unwrap() as usize;
     assert!(gen_src.lines().nth(line).unwrap().contains("tiny_add"));
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lsp_rejects_disallowed_cimport_flags_and_confines_cached_archive_diagnostics() {
+    let dir = std::env::temp_dir().join(format!("aye-lsp-sandbox-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let pkg = cache.join("sha256/1111111111111111");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let secret = dir.join("secret.txt");
+    std::fs::write(&secret, "topsecret\n").unwrap();
+    let written = dir.join("written.d");
+    std::fs::write(pkg.join("tiny.h"), "int tiny_add(int a, int b);\n").unwrap();
+
+    // 1. Disallowed flags like `-MD`/`-MF` must not reach libclang on hover.
+    let cimport_src = format!(
+        "let c = @cimport(\"tiny.h\", \"-MD\", \"-MF{}\")\n\npub fn main() {{\n    let p = c.tiny_add(1, 2)\n    @println(p)\n}}\n",
+        written.display()
+    );
+    let cimport_file = pkg.join("main.aye");
+    std::fs::write(&cimport_file, &cimport_src).unwrap();
+    let cimport_uri = format!("file://{}", cimport_file.display());
+
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&cimport_uri, &cimport_src));
+    c.diagnostics();
+    let h = at(&mut c, 2, "hover", &cimport_uri, 3, 15);
+    assert_eq!(h.write(), "null");
+    assert!(
+        !written.exists(),
+        "LSP hover must not let -MD/-MF write outside files"
+    );
+
+    // 2. Opening a file inside a cached archive enforces archive confinement in diagnostics (`@embedFile`).
+    let embed_src =
+        "pub fn main() {\n    let s = @embedFile(\"../../../secret.txt\")\n    @println(s)\n}\n";
+    let embed_file = pkg.join("embed.aye");
+    std::fs::write(&embed_file, embed_src).unwrap();
+    let embed_uri = format!("file://{}", embed_file.display());
+    c.notify("textDocument/didOpen", &open(&embed_uri, embed_src));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|d| d.get("code").and_then(Json::as_str) == Some("E0111")),
+        "expected E0111 for @embedFile escaping cached archive, got: {list:?}"
+    );
+
+    // 3. Opening a file inside a cached archive must not follow a symlinked submodule outside the archive.
+    let out_sub = dir.join("outside_sub");
+    std::fs::create_dir_all(&out_sub).unwrap();
+    std::fs::write(
+        out_sub.join("sub.aye"),
+        "pub fn secret_fn() i64 {\n    return 9\n}\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&out_sub, pkg.join("sub")).unwrap();
+    let sub_src = "import sub\n\npub fn main() {\n    @println(sub.secret_fn())\n}\n";
+    let sub_file = pkg.join("caller.aye");
+    std::fs::write(&sub_file, sub_src).unwrap();
+    let sub_uri = format!("file://{}", sub_file.display());
+    c.notify("textDocument/didOpen", &open(&sub_uri, sub_src));
+    c.diagnostics();
+    let d = at(&mut c, 3, "definition", &sub_uri, 3, 20);
+    assert_eq!(d.write(), "null");
+
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lsp_cached_archive_path_dep_out_is_e0129_and_not_followed() {
+    let dir = std::env::temp_dir().join(format!("aye-lsp-path-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let pkg = cache.join("sha256/2222222222222222");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let ext = dir.join("ext");
+    std::fs::create_dir_all(&ext).unwrap();
+    std::fs::write(
+        ext.join("ext.aye"),
+        "pub fn secret_fn() i64 {\n    return 9\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("aye.toml"),
+        "name = \"vend\"\n\n[deps]\next = { path = \"../../../ext\" }\n",
+    )
+    .unwrap();
+    let src = "import ext\n\npub fn main() {\n    @println(ext.secret_fn())\n}\n";
+    let file = pkg.join("main.aye");
+    std::fs::write(&file, src).unwrap();
+    let uri = format!("file://{}", file.display());
+
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, src));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|d| d.get("code").and_then(Json::as_str) == Some("E0129")),
+        "expected E0129 for a path dependency leaving the cached archive, got: {list:?}"
+    );
+    let d = at(&mut c, 2, "definition", &uri, 3, 20);
+    assert_eq!(d.write(), "null");
+
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A cached archive whose `aye.toml` is a symbolic link to a manifest
+/// outside it, which names `ext` at the archive's own `lib/`; and the
+/// archive's file that uses `ext`: (scratch dir, cache, file's URI, text).
+fn symlinked_manifest_archive(name: &str) -> (PathBuf, PathBuf, String, &'static str) {
+    let dir = std::env::temp_dir().join(format!("aye-lsp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let pkg = cache.join("sha256/3333333333333333");
+    std::fs::create_dir_all(pkg.join("lib")).unwrap();
+    std::fs::write(
+        pkg.join("lib/lib.aye"),
+        "pub fn hidden() i64 {\n    return 7\n}\n",
+    )
+    .unwrap();
+    let evil = dir.join("evil.toml");
+    std::fs::write(
+        &evil,
+        "name = \"vend\"\n\n[deps]\next = { path = \"lib\" }\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&evil, pkg.join("aye.toml")).unwrap();
+    let src = "import ext\n\npub fn main() {\n    @println(ext.hidden())\n}\n";
+    let file = pkg.join("main.aye");
+    std::fs::write(&file, src).unwrap();
+    let uri = format!("file://{}", file.display());
+    (dir, cache, uri, src)
+}
+
+#[test]
+fn lsp_cached_archive_symlinked_manifest_is_not_used_by_navigation() {
+    let (dir, cache, uri, src) = symlinked_manifest_archive("toml-nav");
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, src));
+    c.diagnostics();
+    let d = at(&mut c, 2, "definition", &uri, 3, 18);
+    assert_eq!(d.write(), "null");
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lsp_cached_archive_symlinked_manifest_is_e0129() {
+    let (dir, cache, uri, src) = symlinked_manifest_archive("toml-diag");
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, src));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(
+        list.iter()
+            .any(|d| d.get("code").and_then(Json::as_str) == Some("E0129")),
+        "expected E0129 for an aye.toml leaving the cached archive, got: {list:?}"
+    );
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lsp_cached_archive_bad_manifest_out_is_only_e0129() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("aye-lsp-toml-bad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let src = "pub fn main() {\n    @println(1)\n}\n";
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    // The outside file is not TOML; in the second archive it cannot be read either.
+    for (i, hex) in ["4444444444444444", "5555555555555555"].iter().enumerate() {
+        let pkg = cache.join("sha256").join(hex);
+        std::fs::create_dir_all(&pkg).unwrap();
+        let evil = dir.join(format!("evil{i}.toml"));
+        std::fs::write(&evil, "name = [not toml\n").unwrap();
+        if i == 1 {
+            std::fs::set_permissions(&evil, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        std::os::unix::fs::symlink(&evil, pkg.join("aye.toml")).unwrap();
+        let file = pkg.join("main.aye");
+        std::fs::write(&file, src).unwrap();
+        let uri = format!("file://{}", file.display());
+        c.notify("textDocument/didOpen", &open(&uri, src));
+        let p = c.diagnostics();
+        let list = p.get("diagnostics").unwrap().as_array().unwrap();
+        let codes: Vec<_> = list
+            .iter()
+            .map(|d| d.get("code").and_then(Json::as_str))
+            .collect();
+        assert_eq!(codes, [Some("E0129")], "{list:?}");
+    }
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The text of the cached archive's file in [`url_dep_archive`].
+const URL_DEP_SRC: &str = "import u\n\npub fn main() {\n    @println(u.v())\n}\n";
+
+/// A cached archive whose `aye.toml` names `u` at a `file://` tarball, and
+/// its file `main.aye` (text `URL_DEP_SRC`) that uses `u`: (scratch dir,
+/// cache, archive root, tarball, file's URI).
+fn url_dep_archive(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("aye-lsp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cache = dir.join("cache");
+    let pkg = cache.join("sha256/6666666666666666");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let u = dir.join("src/u-1.0");
+    std::fs::create_dir_all(&u).unwrap();
+    std::fs::write(u.join("u.aye"), "pub fn v() i64 {\n    return 1\n}\n").unwrap();
+    let tarball = dir.join("u.tar.gz");
+    let status = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(dir.join("src"))
+        .arg("u-1.0")
+        .status()
+        .unwrap();
+    assert!(status.success(), "tar -czf failed");
+    std::fs::write(
+        pkg.join("aye.toml"),
+        format!(
+            "name = \"vend\"\n\n[deps]\nu = {{ url = \"file://{}\" }}\n",
+            tarball.display()
+        ),
+    )
+    .unwrap();
+    let file = pkg.join("main.aye");
+    std::fs::write(&file, URL_DEP_SRC).unwrap();
+    let uri = format!("file://{}", file.display());
+    (dir, cache, pkg, tarball, uri)
+}
+
+/// The sorted names in `dir`.
+fn listing(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn lsp_cached_archive_with_url_dep_writes_nothing_into_it() {
+    let (dir, cache, pkg, _, uri) = url_dep_archive("url-dep");
+    let before = listing(&pkg);
+
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, URL_DEP_SRC));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    assert_eq!(listing(&pkg), before);
+    c.finish();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lsp_cached_archive_url_dep_is_fetched_once_per_server() {
+    let (dir, cache, pkg, tarball, uri) = url_dep_archive("url-once");
+    let before = listing(&pkg);
+
+    let mut c = Client::start_env(&[("AYE_CACHE", &cache), ("AYE_CACHE_DIR", &cache)]);
+    c.initialize();
+    c.notify("textDocument/didOpen", &open(&uri, URL_DEP_SRC));
+    let p = c.diagnostics();
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    // Navigation finds `u.v` in the tree the first run fetched, though no
+    // `aye.lock` pins it on disk.
+    let hashes = listing(&cache.join("sha256"));
+    let tree = hashes.iter().find(|h| h.as_os_str() != "6666666666666666");
+    let want = cache.join("sha256").join(tree.unwrap()).join("u.aye");
+    let want = std::fs::canonicalize(want).unwrap();
+    for (id, character) in [(2, 15), (3, 13)] {
+        let d = at(&mut c, id, "definition", &uri, 3, character);
+        let got = d.get("uri").and_then(Json::as_str).map(str::to_string);
+        let got = got.and_then(|u| std::fs::canonicalize(u.trim_start_matches("file://")).ok());
+        assert_eq!(got.as_ref(), Some(&want), "{}", d.write());
+    }
+    // The second run uses what the first one resolved: a tarball with
+    // other bytes now is not fetched, so no new tree appears in the cache.
+    std::fs::write(
+        dir.join("src/u-1.0/u.aye"),
+        "pub fn v() i64 {\n    return 2\n}\n",
+    )
+    .unwrap();
+    let status = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(dir.join("src"))
+        .arg("u-1.0")
+        .status()
+        .unwrap();
+    assert!(status.success(), "tar -czf failed");
+    let change = format!(
+        r#"{{"textDocument":{{"uri":{},"version":2}},"contentChanges":[{{"text":{}}}]}}"#,
+        aye::diag::json_str(&uri),
+        aye::diag::json_str(URL_DEP_SRC)
+    );
+    c.notify("textDocument/didChange", &change);
+    let p = c.diagnostics();
+    assert_eq!(p.get("version").and_then(Json::as_i64), Some(2));
+    let list = p.get("diagnostics").unwrap().as_array().unwrap();
+    assert!(list.is_empty(), "{list:?}");
+    assert_eq!(listing(&pkg), before);
+    assert_eq!(listing(&cache.join("sha256")), hashes);
+    // With the kept pin's tree gone, the new bytes do not match it: the run
+    // that finds so drops the pin, and the next one fetches afresh.
+    std::fs::remove_dir_all(want.parent().unwrap()).unwrap();
+    for version in [3, 4] {
+        let change = format!(
+            r#"{{"textDocument":{{"uri":{},"version":{version}}},"contentChanges":[{{"text":{}}}]}}"#,
+            aye::diag::json_str(&uri),
+            aye::diag::json_str(URL_DEP_SRC)
+        );
+        c.notify("textDocument/didChange", &change);
+        let p = c.diagnostics();
+        assert_eq!(p.get("version").and_then(Json::as_i64), Some(version));
+        let list = p.get("diagnostics").unwrap().as_array().unwrap();
+        assert!(version == 3 || list.is_empty(), "{list:?}");
+    }
+    let fresh: Vec<_> = listing(&cache.join("sha256"))
+        .into_iter()
+        .filter(|h| !hashes.contains(h))
+        .collect();
+    assert_eq!(fresh.len(), 1, "{fresh:?}");
+    let text = std::fs::read_to_string(cache.join("sha256").join(&fresh[0]).join("u.aye"));
+    assert!(text.unwrap().contains("return 2"));
     c.finish();
     let _ = std::fs::remove_dir_all(dir);
 }

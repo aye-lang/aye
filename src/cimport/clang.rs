@@ -108,14 +108,17 @@ pub const PARSE_OPTIONS: c_uint = 0x01 | 0x40;
 
 macro_rules! functions {
     ($($name:ident: fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
-        /// libclang's functions.
+        /// libclang's functions and resource directories discovered from the
+        /// loaded shared library's location.
         pub struct Lib {
+            pub resource_dirs: Vec<PathBuf>,
             $(pub $name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
         }
 
         /// The functions of the library `handle`, or the first one it lacks.
-        unsafe fn symbols(handle: *mut c_void) -> Result<Lib, String> {
+        unsafe fn symbols(handle: *mut c_void, resource_dirs: Vec<PathBuf>) -> Result<Lib, String> {
             Ok(Lib {
+                resource_dirs,
                 $($name: {
                     let p = unsafe { dlsym(handle, concat!(stringify!($name), "\0").as_ptr() as *const c_char) };
                     if p.is_null() {
@@ -195,10 +198,19 @@ functions! {
     clang_Type_getAlignOf: fn(CXType) -> c_longlong;
 }
 
+#[repr(C)]
+struct DlInfo {
+    dli_fname: *const c_char,
+    dli_fbase: *mut c_void,
+    dli_sname: *const c_char,
+    dli_saddr: *mut c_void,
+}
+
 unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlerror() -> *const c_char;
+    fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
 }
 
 const RTLD_NOW: c_int = 2;
@@ -210,11 +222,53 @@ const LIB_NAME: &str = if cfg!(target_os = "macos") {
     "libclang.so"
 };
 
+static LIB: OnceLock<Result<Lib, String>> = OnceLock::new();
+
 /// libclang, loaded the first time it is needed: the library, or why it
 /// could not be loaded.
 pub fn lib() -> Result<&'static Lib, String> {
-    static LIB: OnceLock<Result<Lib, String>> = OnceLock::new();
     LIB.get_or_init(load).as_ref().map_err(|e| e.clone())
+}
+
+/// Clang resource directories discovered from the loaded libclang library,
+/// without forcing `dlopen` if libclang has not been loaded yet.
+pub fn loaded_resource_dirs() -> Vec<PathBuf> {
+    LIB.get()
+        .and_then(|r| r.as_ref().ok())
+        .map(|l| l.resource_dirs.clone())
+        .unwrap_or_default()
+}
+
+/// Clang resource directories (`.../lib/clang`, `.../lib64/clang`) derived
+/// from the path to a `libclang` shared library or its containing directory.
+pub fn resource_dirs_for(path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut add_from = |p: &Path| {
+        let lib_dir = if p.is_dir() { Some(p) } else { p.parent() };
+        if let Some(lib_dir) = lib_dir {
+            for cand in [
+                lib_dir.join("clang"),
+                lib_dir
+                    .parent()
+                    .map_or_else(PathBuf::new, |u| u.join("lib/clang")),
+                lib_dir
+                    .parent()
+                    .map_or_else(PathBuf::new, |u| u.join("lib64/clang")),
+            ] {
+                if !cand.as_os_str().is_empty() && cand.exists() {
+                    let c = std::fs::canonicalize(&cand).unwrap_or(cand);
+                    if !out.contains(&c) {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+    };
+    add_from(path);
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        add_from(&canon);
+    }
+    out
 }
 
 /// The places to look for libclang, in order. `LIBCLANG_PATH` (the
@@ -290,7 +344,31 @@ fn load() -> Result<Lib, String> {
             }
             continue;
         }
-        return unsafe { symbols(handle) }.map_err(|e| format!("{}: {e}", path.display()));
+        let mut lib = unsafe { symbols(handle, Vec::new()) }
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut dirs = if bare {
+            Vec::new()
+        } else {
+            resource_dirs_for(&path)
+        };
+        let mut info = DlInfo {
+            dli_fname: std::ptr::null(),
+            dli_fbase: std::ptr::null_mut(),
+            dli_sname: std::ptr::null(),
+            dli_saddr: std::ptr::null_mut(),
+        };
+        if unsafe { dladdr(lib.clang_createIndex as *const c_void, &mut info) } != 0
+            && !info.dli_fname.is_null()
+        {
+            let fname = unsafe { CStr::from_ptr(info.dli_fname) }.to_string_lossy();
+            for d in resource_dirs_for(Path::new(fname.as_ref())) {
+                if !dirs.contains(&d) {
+                    dirs.push(d);
+                }
+            }
+        }
+        lib.resource_dirs = dirs;
+        return Ok(lib);
     }
     Err(format!("tried {}", tried.join(", ")))
 }
