@@ -26,16 +26,16 @@ integrator (rule 7): each step runs as a one-time cloud routine
 24.04 x86_64) that merges `main` in, runs the Linux suite in foreground
 chunks, and fast-forwards `main`; GitHub CI is the full-suite gate. The
 local Mac pulls and does macOS-only work through PRs (merged with
-`gh pr merge --squash` once all six CI jobs pass; the repo has no branch
+`gh pr merge --squash` once all CI jobs pass; the repo has no branch
 protection, so never use `--auto`). The downstream check (job `downstream`,
 Linux) runs on pushes to main, not on PRs; run `sh scripts/downstream.sh`
 locally before merging a PR that changes `src/` or `std/`.
 
-CI since 2026-10-14 (#13): `golden` runs in three shards per OS
-(`AYE_GOLDEN_SHARD=i/3`, tests/golden.rs; shard 1 also runs the other
-test targets), wasi-sdk is cached, and a push that changes only docs
+CI since 2026-12-22: `golden` runs in shards (`AYE_GOLDEN_SHARD=i/n`,
+tests/golden.rs) and the other test targets in jobs of their own
+(scripts/ci/test.sh); packages, wasi-sdk and cargo's target directory are
+cached (.github/actions/toolchain). A push that changes only docs
 (everything under `docs/` except `docs/spec.md`, root `*.md`) runs no CI.
-A run takes about 4 minutes (was 7.5).
 
 Merged on 2026-10-14 (all in `plans/done.md`): O1.28 (`Type.m` as a
 function value, gap 52), O1.29 (generic methods, gap 53b), O3.5a
