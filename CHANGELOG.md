@@ -14,6 +14,8 @@ may still change between minor versions.
   `aye doc --signatures --full`.
 - `kit/examples/sqlite-value` serves a persistent JSON value using `std.http`
   and SQLite.
+- `kit/image` decodes JPEG, PNG and GIF, resizes images and creates
+  thumbnails. It writes PNG and uses libturbojpeg for JPEG output.
 - `std.testing.FailingAllocator` wraps an allocator, fails allocation
   number N (from 0; a `resize` counts, and a failed grow leaves the old
   block live) and tracks the live allocations (`liveCount`, `liveBytes`,

@@ -1,0 +1,45 @@
+// The size in a SOF0, SOF1 or SOF2 segment's body, with the checks
+// `jpegFrame` makes before it allocates, in the same order.
+fn jpegFrameSize(body: []u8) ImageError!Size {
+    if body.len < 6 {
+        return ImageError.Invalid
+    }
+
+    if body[0] != 8 {
+        return ImageError.Unsupported
+    }
+
+    let height = (body[1] as usize << 8) | body[2] as usize
+    let width = (body[3] as usize << 8) | body[4] as usize
+    let n = body[5] as usize
+
+    if n == 2 {
+        return ImageError.Unsupported
+    }
+
+    if n != 1 && n != 3 && n != 4 {
+        return ImageError.Invalid
+    }
+
+    if height == 0 {
+        return ImageError.Unsupported
+    }
+
+    try checkSide(width, height)
+
+    if body.len < 6 + n * 3 {
+        return ImageError.Invalid
+    }
+
+    for i in 0..n {
+        let c = body[6 + i * 3..9 + i * 3]
+        let h = c[1] >> 4
+        let v = c[1] & 15
+
+        if h < 1 || h > 4 || v < 1 || v > 4 || c[2] > 3 {
+            return ImageError.Invalid
+        }
+    }
+
+    return Size { width: width, height: height }
+}

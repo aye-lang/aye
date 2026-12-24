@@ -64,6 +64,7 @@ jobs:
           packages: >-
             build-essential pkg-config clang lld libclang-dev libclang-rt-18-dev
             libcurl4-openssl-dev libfreetype-dev libsdl2-dev libsqlite3-dev
+            libturbojpeg0-dev
           wasi: 'true'
       - run: sh scripts/ci/test.sh ${{ matrix.part }}
         env:
@@ -94,7 +95,7 @@ jobs:
           node-version: 24
       - uses: ./.github/actions/toolchain
         with:
-          packages: llvm lld wasi-libc wasi-runtimes sdl2 freetype
+          packages: llvm lld wasi-libc wasi-runtimes sdl2 freetype jpeg-turbo
       - run: sh scripts/ci/test.sh ${{ matrix.part }}
         env:
           OWN_JOB: golden

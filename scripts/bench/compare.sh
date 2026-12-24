@@ -1,8 +1,11 @@
 #!/bin/bash
-# compare.sh <lang> <dir>: measure one rest_json service (tests/eval/rest_json)
-# written in <lang> (aye, go, rust or zig). <dir> is a work directory as
-# tests/eval/build.sh takes it; for aye it may also be the .aye file itself.
-# Method and caveats: docs/aye-compare.md.
+# compare.sh [rest_json|thumb] <lang> <dir>: measure one program of a task
+# of tests/eval/ written in <lang> (aye, go, rust or zig). The task is
+# rest_json when not given. <dir> is a work directory as
+# tests/eval/build.sh takes it; for aye it may also be the .aye file itself
+# (rest_json). Method and caveats: docs/aye-compare.md.
+#
+# rest_json, a service:
 #
 #   1. Fetch the third-party packages (cargo fetch, go mod download) so the
 #      timed build does not download.
@@ -22,22 +25,53 @@
 #   packages in the build, transitive).
 # Needs wrk, curl, python3, strip and the toolchain of <lang> on PATH (aye:
 # `aye` from PATH, as build.sh).
+#
+# thumb, a command `prog IN OUT 256` (decision 9 of docs/decisions.md,
+# "The image package (P5)"); <lang> may also be `vips` with <dir> `-`:
+# vipsthumbnail IN -s 256 -o OUT[Q=85], a tool with no build.
+#   1. and 2. as above (Aye in fast mode, the others optimized; zig with
+#      the task's zig.flags through EVAL_TASK, as check.sh builds it).
+#   3. The inputs of tests/eval/thumb/make-inputs.sh, made once into a
+#      temporary directory; the good ones (sizes.txt), each to 256.
+#   4. Five timed passes over them, one program at a time: a small C
+#      helper forks and execs each run and reads its wall time and peak
+#      RSS (wait4's ru_maxrss), so the parent's memory does not count.
+#   5. The outputs of the last pass: bytes, and the content check of
+#      check.sh (size, then tests/eval/thumb/compare.sh within TOL_MEAN
+#      and TOL_MAX). A failed input is marked, the line is still printed.
+# stdout gets one line of JSON:
+#   task, lang, build (the build line), mode (fast, optimized, or n/a for
+#   the tool), wall_s (median over the five passes of the summed wall
+#   time of the set), runs_wall_s (the five passes), inputs (per input:
+#   wall_s median, peak_rss_kb over the passes, out_bytes, check "ok" or
+#   what failed), peak_rss_jpeg_kb and peak_rss_png_kb (the maxima over
+#   the .jpg and .png inputs), out_bytes_jpeg and out_bytes_png (summed),
+#   passed and failed (inputs), binary_bytes (stripped), libs (shared
+#   libraries from ldd beyond glibc's), build_s, packages, cores (nproc).
+# Needs vips, vipsheader, python3, strip, ldd, cc and the toolchain.
 set -u
+TASK=rest_json
+case ${1:-} in rest_json|thumb) TASK=$1; shift ;; esac
 if [ $# -ne 2 ]; then
-    echo "usage: compare.sh <aye|go|rust|zig> <dir>" >&2; exit 2
+    echo "usage: compare.sh [rest_json|thumb] <aye|go|rust|zig> <dir>   or   compare.sh thumb vips -" >&2; exit 2
 fi
 LANG_=$1
-case $LANG_ in aye|go|rust|zig) ;; *) echo "compare.sh: unknown language $LANG_" >&2; exit 2 ;; esac
-for tool in wrk curl python3 strip; do
+case $TASK:$LANG_ in *:aye|*:go|*:rust|*:zig|thumb:vips) ;; *) echo "compare.sh: unknown language $LANG_ for $TASK" >&2; exit 2 ;; esac
+if [ "$TASK" = thumb ]; then TOOLS="vips vipsheader python3 strip ldd cc"; else TOOLS="wrk curl python3 strip"; fi
+[ "$LANG_" = vips ] && TOOLS="$TOOLS vipsthumbnail"
+for tool in $TOOLS; do
     command -v "$tool" >/dev/null || { echo "compare.sh: $tool not found" >&2; exit 2; }
 done
 BUILD=$(cd "$(dirname "$0")/../../tests/eval" && pwd)/build.sh
+TASK_DIR=$(cd "$(dirname "$0")/../../tests/eval/$TASK" && pwd)
 T=$(mktemp -d)
 PID=
 trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$T"' EXIT
 log() { echo "compare.sh: $*" >&2; }
 
-if [ "$LANG_" = aye ] && [ -f "$2" ]; then
+if [ "$LANG_" = vips ]; then
+    D=-
+elif [ "$LANG_" = aye ] && [ -f "$2" ]; then
     mkdir "$T/src" && cp "$2" "$T/src/main.aye" || exit 2
     D=$T/src
 else
@@ -49,11 +83,23 @@ aye)  BUILDLINE="aye build --mode fast main.aye" ;;
 go)   BUILDLINE="go build (default flags)" ;;
 rust) BUILDLINE="cargo build --release" ;;
 zig)  BUILDLINE="zig build-exe -O ReleaseFast main.zig" ;;
+vips) BUILDLINE="vipsthumbnail IN -s 256 -o OUT[Q=85] (a tool, no build)" ;;
 esac
+case $LANG_ in aye) MODE=fast ;; vips) MODE="n/a (a tool)" ;; *) MODE=optimized ;; esac
+if [ "$TASK" = thumb ]; then
+    # build.sh adds the task's zig.flags (the C libraries) for zig.
+    export EVAL_TASK=$TASK_DIR
+    if [ "$LANG_" = zig ] && [ -f "$TASK_DIR/zig.flags" ]; then
+        BUILDLINE="$BUILDLINE $(cat "$TASK_DIR/zig.flags")"
+    fi
+fi
 log "$LANG_: $BUILDLINE"
 
 # 1. packages: fetch, then count what the build uses.
 case $LANG_ in
+vips)
+    PACKAGES=0
+    ;;
 aye)
     # [deps] lines of aye.toml with a url (path deps are local code).
     PACKAGES=0
@@ -88,15 +134,180 @@ esac
 export GOCACHE=$T/gocache ZIG_GLOBAL_CACHE_DIR=$T/zigcache ZIG_LOCAL_CACHE_DIR=$T/zigcache-local
 mkdir "$T/run"
 cd "$T/run" || exit 1
+if [ "$LANG_" = vips ]; then
+    cp "$(command -v vipsthumbnail)" "$T/prog" || exit 1
+    BUILD_S=0
+else
 start=$(date +%s.%N)
 bash "$BUILD" "$LANG_" "$D" "$T/prog" fast >"$T/build.log" 2>&1 || {
     log "build failed"; tail -n 20 "$T/build.log" >&2; exit 1
 }
 end=$(date +%s.%N)
 BUILD_S=$(python3 -c "print(round($end - $start, 2))")
+fi
 strip -o "$T/prog.stripped" "$T/prog" || { log "strip failed"; exit 1; }
 BINARY_BYTES=$(stat -c %s "$T/prog.stripped")
 log "built in ${BUILD_S}s, stripped binary $BINARY_BYTES bytes, $PACKAGES third-party packages"
+
+if [ "$TASK" = thumb ]; then
+    # Shared libraries beyond glibc's (libc, libm, libpthread, libdl, librt,
+    # libutil, libresolv, the loader and the vDSO); none for a static one.
+    LIBS=$(ldd "$T/prog" 2>/dev/null | awk '$1 ~ /^lib/ { print $1 }' |
+        grep -vE '^lib(c|m|pthread|dl|rt|util|resolv)\.so' | sort -u | tr '\n' ' ')
+    # 3. inputs, once.
+    sh "$TASK_DIR/make-inputs.sh" "$T/in" >"$T/inputs.log" 2>&1 || {
+        log "make-inputs.sh failed"; tail -n 20 "$T/inputs.log" >&2; exit 1
+    }
+    # The run helper: fork, exec, wait4; prints `<exit> <wall s> <maxrss kB>`.
+    cat >"$T/runone.c" <<'EOF'
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+static pid_t child;
+static void on_alarm(int sig) { (void)sig; kill(child, SIGKILL); }
+/* runone <seconds> <stderr file> <prog> <args...> */
+int main(int argc, char **argv) {
+    if (argc < 4) return 2;
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    child = fork();
+    if (child < 0) return 2;
+    if (child == 0) {
+        int err = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        int null = open("/dev/null", O_RDWR);
+        if (err < 0 || null < 0) _exit(126);
+        dup2(null, 0); dup2(null, 1); dup2(err, 2);
+        execv(argv[3], argv + 3);
+        _exit(127);
+    }
+    signal(SIGALRM, on_alarm);
+    alarm((unsigned)atoi(argv[1]));
+    int st; struct rusage ru;
+    while (wait4(child, &st, 0, &ru) < 0)
+        if (errno != EINTR) return 2;
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    int code = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+    printf("%d %.6f %ld\n", code, (b.tv_sec - a.tv_sec) + (b.tv_nsec - a.tv_nsec) / 1e9, ru.ru_maxrss);
+    return 0;
+}
+EOF
+    cc -O2 -o "$T/runone" "$T/runone.c" || { log "cannot build the run helper"; exit 1; }
+    # 4. and 5.
+    python3 - "$T" "$TASK_DIR" "$LANG_" "$BUILDLINE" "$MODE" "$BUILD_S" "$BINARY_BYTES" \
+        "$PACKAGES" "$LIBS" "$(nproc)" <<'EOF'
+import json, os, re, statistics, subprocess, sys
+T, task_dir, lang, build, mode, build_s, size, pk, libs, cores = sys.argv[1:]
+prog = os.path.join(T, "prog")
+with open(os.path.join(task_dir, "check.sh")) as f:
+    tol = dict(re.findall(r"^(TOL_MEAN|TOL_MAX)=(\S+)$", f.read(), re.M))
+tol_mean, tol_max = float(tol["TOL_MEAN"]), float(tol["TOL_MAX"])
+with open(os.path.join(T, "in", "ref", "sizes.txt")) as f:
+    cases = [l.split() for l in f if l.split()[1:2] == ["256"]]
+names = [c[0] for c in cases]
+out_dir = os.path.join(T, "out")
+os.makedirs(out_dir)
+
+def out_of(name):
+    return os.path.join(out_dir, name.rsplit(".", 1)[0]
+                        + (".png" if name.endswith(".png") else ".jpg"))
+
+def run(name):
+    inp, out = os.path.join(T, "in", name), out_of(name)
+    if os.path.exists(out):
+        os.remove(out)
+    if lang == "vips":
+        argv = [prog, inp, "-s", "256", "-o", out if out.endswith(".png") else out + "[Q=85]"]
+    else:
+        argv = [prog, inp, out, "256"]
+    r = subprocess.run([os.path.join(T, "runone"), "60", os.path.join(T, "err")] + argv,
+                       capture_output=True, text=True)
+    code, wall, rss = r.stdout.split()
+    return int(code), float(wall), int(rss)
+
+walls = {n: [] for n in names}
+rss = {n: 0 for n in names}
+codes = {n: 0 for n in names}
+passes = []
+for p in range(5):
+    total = 0.0
+    for n in names:
+        code, wall, kb = run(n)
+        walls[n].append(wall)
+        rss[n] = max(rss[n], kb)
+        codes[n] = codes[n] or code
+        total += wall
+    passes.append(round(total, 4))
+    print(f"compare.sh: pass {p + 1}: {total:.3f} s", file=sys.stderr)
+
+def vh(field, path):
+    return subprocess.run(["vipsheader", "-f", field, path], capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+def check(case):
+    """The content check of check.sh on the last pass's output."""
+    name, _, w, h, in_bands = case
+    out = out_of(name)
+    if codes[name]:
+        return f"exit {codes[name]}"
+    if not os.path.exists(out):
+        return "no OUT"
+    try:
+        gw, gh, gb = int(vh("width", out)), int(vh("height", out)), int(vh("bands", out))
+    except subprocess.CalledProcessError:
+        return "OUT is not an image vips reads"
+    if (gw, gh) != (int(w), int(h)):
+        return f"size {gw}x{gh} (want {w}x{h})"
+    cmp_out = out
+    if gb in (2, 4) and int(in_bands) != 4:
+        # An added alpha band (check.sh wants it all 255) is left out.
+        cmp_out = os.path.join(T, "flat.v")
+        subprocess.run(["vips", "extract_band", out, cmp_out, "0", "--n", str(gb - 1)],
+                       check=True, capture_output=True)
+    r = subprocess.run(["sh", os.path.join(task_dir, "compare.sh"), cmp_out,
+                        os.path.join(T, "in", "ref", f"{name}-256.png")],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return "content not comparable: " + (r.stderr.strip().splitlines() or ["?"])[0]
+    mean, mx = (float(x) for x in r.stdout.split())
+    if mean <= tol_mean and mx <= tol_max:
+        return "ok"
+    return f"content mean {mean} max {mx} (want at most {tol_mean} and {tol_max})"
+
+inputs = {}
+for case in cases:
+    n = case[0]
+    out = out_of(n)
+    inputs[n] = {
+        "wall_s": round(statistics.median(walls[n]), 4),
+        "peak_rss_kb": rss[n],
+        "out_bytes": os.path.getsize(out) if os.path.exists(out) else 0,
+        "check": check(case),
+    }
+    print(f"compare.sh: {n}: {inputs[n]}", file=sys.stderr)
+jpeg = [n for n in names if not n.endswith(".png")]
+png = [n for n in names if n.endswith(".png")]
+failed = [n for n in names if inputs[n]["check"] != "ok"]
+print(json.dumps({
+    "task": "thumb", "lang": lang, "build": build, "mode": mode,
+    "wall_s": round(statistics.median(passes), 4), "runs_wall_s": passes,
+    "inputs": inputs,
+    "peak_rss_jpeg_kb": max(rss[n] for n in jpeg),
+    "peak_rss_png_kb": max(rss[n] for n in png),
+    "out_bytes_jpeg": sum(inputs[n]["out_bytes"] for n in jpeg),
+    "out_bytes_png": sum(inputs[n]["out_bytes"] for n in png),
+    "passed": len(names) - len(failed), "failed": failed,
+    "binary_bytes": int(size), "libs": libs.split(),
+    "build_s": float(build_s), "packages": int(pk), "cores": int(cores),
+}))
+EOF
+    exit $?
+fi
 
 # 3. start, load, measure.
 PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
