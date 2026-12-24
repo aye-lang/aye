@@ -52,44 +52,33 @@ Decided the same day:
 - **K6 release.** A tagged release with the kit, and a written promise
   of what does not change in the core language.
 
-## State now: handed over (2026-12-04, 12:00 SGT)
+## State now (2026-12-24)
 
-The session that ran this plan stopped here at the user's word; whoever
-reads this carries all of it to the end. Read this section before any
-card: the cards below were written before the work, and this section
-says what has changed since and the rules the cards do not carry.
-`main` was at `d8dad55` when this was written.
+The integration pull request of this date brings the work of 2026-12-04
+into `main`: the eight open branches (#53 to #60), merged one by one, and
+what that day's candidate held beyond them, which no branch had (a patch in
+the git blob 0795469): E0131, the website task `catalog_site`, the Go, Rust
+and Zig references of `train`, the release scripts and the core
+compatibility promise.
 
-### Where each branch stands
+| Criterion | Holds | Left |
+|---|---|---|
+| K1 | the ten tasks of 2026-12-03 and `thumb`, 3 of 3 Aye runs each | `catalog_site` and `train`: no agent run yet |
+| K2 | server and media, by agents in four languages | the same for `catalog_site` and `train` (24 runs, about 4 USD); their references are measured (`docs/aye-compare.md`) |
+| K3 | a leak on an out-of-memory path (`std.testing.checkAllocationFailures`); a local `items()` view used after `append` or `insert` (E0131) | every other stale pointer: the finding of 2026-12-24 below |
+| K4 | done (#46) | |
+| K5 | the four programs, which a release carries and `scripts/release/kit-smoke.sh` runs: `kit/examples/sqlite-value`, `framework/examples/hello`, and the Aye solutions of `thumb` and `train` | |
+| K6 | the promise (README, "Core compatibility") and the release scripts | the version, the tag, and the check of the published archives (`install.yml` with `check_kit`) |
 
-| Branch | Made from | Done | Left, in order |
-|---|---|---|---|
-| `kit-image` (P5) | `main` | P5.S2 to S11b (head `9be90a9`) | P5.S11c, P5.S12, P5.S12b (conditional), P5.S13 (merge) |
-| `kit-tensor` (P6) | `kit-image`, not `main` | P6.S2 to S4 (head `d3f666d`) | P6.S5 to P6.S14 |
+Proposed next, in this order: P7, the release (the list of 2026-12-04 had
+the two steps of "Open in `kit/image`" before it); the rest of K3, starting
+with what `aye test` under AddressSanitizer costs; P6.S12 together with the
+agent runs of `catalog_site`; then P6.S13, which decides the language
+findings of both packages.
 
-**Two cloud sessions were still running at the hand-over, and each will
-push one more commit.** Look at the branch head before working on it:
-
-- `kit-image`: a commit whose subject starts with `P5.S11c: ` (started
-  03:54 UTC; the second measured round of `thumb`, it changes only
-  `docs/aye-compare.md` and `docs/aye-eval.md`).
-- `kit-tensor`: a commit whose subject starts with `P6.S5: ` (started
-  03:56 UTC; `Tape.backward` and the gradient checks).
-
-If the head already has that subject, the step is done: read its commit
-body and go on. If it does not by 05:30 UTC, the session died: do that
-step yourself (P6.S5 from its card; P5.S11c from "Steps added to P5"
-below). Until then, `git pull --rebase` before every push to that
-branch, or start with the list "From `main`" below, which touches
-neither branch.
-
-`kit-tensor` was made from `kit-image` because both packages share
-`tests/kit.rs`, `scripts/eval.py`, `scripts/bench/compare.sh` and
-`scripts/setup-ubuntu.sh`, which exist only on `kit-image` until it
-merges. `kit-image` merges first; `kit-tensor` then merges `main` into
-itself and goes on. `docs/` on both branches is older than `main`: read
-the design and the cards from `main`, and merge `main` into a branch
-before its documents are edited (P5.S12, P6.S13).
+The rest of this section was written at the hand-over of 2026-12-04. What
+the cards further down do not say about the steps already done, and the
+rules for the next ones, is here.
 
 ### Steps added to P5 after its cards were written
 
@@ -175,31 +164,12 @@ Each is a commit on `kit-image`; its commit body is its report.
 - dweller is read, never changed, by P5 and P6. Its `main` takes pull
   requests through a merge queue.
 
-### From `main`, each on a branch of its own
+### Done since, from the list of 2026-12-04
 
-None touches `kit/`, `tests/kit.rs`, `tests/eval/thumb/`,
-`scripts/eval.py` or `scripts/bench/`, so none collides with the two
-branches above.
-
-1. `aye doc --signatures <module>` prints the leading comment block of
-   every file of the module, `*_test.aye` files included, and the
-   module's own comment after the first declaration instead of at the
-   top (P5.S8, P6.S2). Wanted: only the module comment, first. Verify: a
-   `tests/fmt.rs` doc case with a test file that has a header comment.
-2. Building an app compiles the `*_test.aye` files of its dependencies,
-   so a compile error in a dependency's test breaks the app (P6.S3).
-   Wanted: a dependency is built without its test files. Verify: a
-   `tests/deps.rs` case with a broken test file in a dependency.
-3. `aye doc --full <module>` exits 2; an agent tried it (P5.S9b).
-   Wanted: it means `--signatures --full`.
-4. Error messages an agent met with no hint: E0006 for `const` at the
-   top level (the word is `let`) and for a pointer capture `|*v|`;
-   E0045 for Zig's `[_]u8{0, ..}` (P5.S11, P6.S2). Wanted: a fix-it line
-   for each.
-5. E0050 ("must return a value on every path") after `while true { }`
-   with no `break` (P6.S2).
-6. K3's open half: a stale pointer into a grown `List` is caught in
-   debug mode only (by the bounds check), not in `safe` or `fast`.
+`aye doc` prints the module comment once and first (#54); a dependency is
+built without its test files (#53); `aye doc --full` (#56); fix-it lines for
+`const`, `|*v|` and `[_]` (#59); a final `while true` needs no return (#58);
+E0131, the first part of K3's open half.
 
 ### Not to change yet
 
@@ -213,13 +183,11 @@ pointer-to-integer conversion and no aligned allocation; casts at 8 to
 9 per 100 lines of numeric code. A change to any of these before those
 two cards is out of order.
 
-### After `kit-image` merges
+### Open in `kit/image`
 
-Not before, they change `kit/image/`: PNG decode by rows (the PNG peak
-was the largest of the five programs measured, 62.8 MB against 39.7 to
-60.2), and a dynamic-Huffman deflate for `encodePng` (PNG bytes 33% to
-38% above Go's and Zig's). Then P7 (K6): a tagged release with the kit
-and a written promise of what does not change in the core language.
+PNG decode by rows (the PNG peak was the largest of the five programs
+measured, 62.8 MB against 39.7 to 60.2), and a dynamic-Huffman deflate for
+`encodePng` (PNG bytes 33% to 38% above Go's and Zig's).
 
 ## Phases
 
@@ -229,10 +197,10 @@ and a written promise of what does not change in the core language.
 | P2 | the eval measures changes to existing code, and names the errors agents meet | done 2026-12-03 (#37, 9d21481) |
 | P3 | K2 for the server domain: Aye against Go, Rust and Zig | done 2026-12-03 (#38 eb653b9 the first comparison; #43 fb37231 the other languages' agents may read their std; #42 842f6b8 the cost diagnosis; #44 76d4f50 the signatures change) |
 | P4 | K4: transitive dependencies | done 2026-12-04 (#46, 4ef6213): P4.S1 the design (`docs/decisions.md`, "Dependencies of dependencies (K4)"), then on branch `transitive-deps` P4.S2 1e2eb46, P4.S3 94dc8f8, P4.S4 70c590b, P4.S5 a4576d5, P4.S6 984244a, P4.S7 e50fc4f, P4.S7b c131f00, P4.S8 1683a15, P4.S9 the documents |
-| P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | in progress on `kit-image`: see "State now" above; the design is P5.S1 (`docs/decisions.md`, "The image package (P5)"), cards below |
-| P6 | backprop slice: the kit package `tensor` (dense f32 rank-2 tensors, reverse-mode autodiff on a tape, Adam, an Aye `simd` matmul kernel; no BLAS by default) and K2 for the backprop domain (`train`, against Go, Rust, Zig, PyTorch and NumPy on CPU) | in progress on `kit-tensor`: see "State now" above; the design is P6.S1 (#50 1f89eef; `docs/decisions.md`, "The tensor package (P6)"), cards below |
-| P7 | K6: release | backlog |
-| P8 | K3: trust | P8.S1 done 2026-12-04 (#48 78dbc67: std.testing.FailingAllocator and checkAllocationFailures); open: a stale pointer into a grown List is caught only in debug mode |
+| P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | S2 to S12b done 2026-12-04 (#55), in `main` with the pull request of 2026-12-24; the design is P5.S1 (`docs/decisions.md`, "The image package (P5)"), cards below |
+| P6 | backprop slice: the kit package `tensor` (dense f32 rank-2 tensors, reverse-mode autodiff on a tape, Adam, an Aye `simd` matmul kernel; no BLAS by default) and K2 for the backprop domain (`train`, against Go, Rust, Zig, PyTorch and NumPy on CPU) | S2 to S11 done 2026-12-04 (#57 to S9), in `main` with the pull request of 2026-12-24; open: S12 (the agent runs), S13, and S13b if S13 says so; the design is P6.S1 (#50 1f89eef; `docs/decisions.md`, "The tensor package (P6)"), cards below |
+| P7 | K6: release | the scripts, the package archives and the promise are in (2026-12-24); open: the release itself |
+| P8 | K3: trust | P8.S1 done 2026-12-04 (#48 78dbc67: std.testing.FailingAllocator and checkAllocationFailures); P8.S2 done the same day: E0131; open: the stale pointers that E0131 does not follow |
 | P9 | fixes from an outside review (2026-12-04) | done 2026-12-04 (#49, 932e4ab): `aye test --filter` no longer hides a module that does not compile; `&&` and `\|\|` short-circuit in top-level constants; `-2^63` as a float converts to `i64`; `--json` prints JSON when a command fails before compiling |
 
 Backlog entries that already have a reason: `std.testing.FailingAllocator`
@@ -348,6 +316,24 @@ tensor package (P6)"):
   about 5 cards).
 
 ## Findings so far
+
+- 2026-12-24, K3: seven programs read through a pointer or slice after its
+  memory moved or was freed, at an index that was valid before: a local
+  `items()` slice, the same slice in a struct, one used after `deinit`, a
+  `*T` that a function returned, `StrMap.getPtr`, and `Builder.bytes` twice.
+  E0131 refuses the first. The other six run to exit 0 in debug and in safe
+  mode. AddressSanitizer (`--cflags -fsanitize=address`) reports five and
+  misses a stale `[]u8` that is only printed: `@println` calls
+  `printf("%.*s")`, which it does not check. So what the finding of
+  2026-12-03 (P2.S4) says of a debug build is true of its program, not in
+  general.
+- 2026-12-24: for the same reason `@println` of a `[]u8` stops at the first
+  zero byte (`"a\x00b"` prints `a`). `fwrite` prints all of it, and
+  AddressSanitizer checks it.
+- 2026-12-24, K2: on Linux wait4's `ru_maxrss` of a child that Python
+  started is at least Python's own peak. `tests/eval/timed.py` avoids it for
+  `catalog_site` and `train`. `scripts/bench/sqlite_value.py` still has it;
+  its published numbers are from macOS, which is not affected.
 
 - 2026-12-04, P5.S12: scaled JPEG decode took 93.37 of 95.46 ms on
   `photo.jpg` at side 256 on arm64 macOS. Run P5.S12b. The image

@@ -754,6 +754,24 @@ binary of the three. The pinned Zig 0.17.1 toolchain was unavailable on
 this host. Agent pass rates, turns, costs and performance measurements
 await fresh runs on a host with an authenticated Claude CLI.
 
+On Linux the same day (Actions run 47294127093, GitHub's `ubuntu-24.04`
+x86-64 runner with 4 cores), Zig included:
+
+| Handwritten reference | Render (s) | Stripped bytes | Build (s) |
+|---|---:|---:|---:|
+| Aye | 0.0150 | 31,096 | 0.371 |
+| Go | 0.0195 | 4,302,072 | 4.770 |
+| Rust | 0.0122 | 350,552 | 0.197 |
+| Zig | 0.0117 | 560,312 | 15.541 |
+
+Aye took 23% longer than Rust and 28% longer than Zig, and again has the
+smallest binary. That run's peak memory is left out: the script then
+started each program from Python, and on Linux a process keeps the peak of
+the one that exec'd it, so all four rows were Python's own 16 MB. Since
+2026-12-24 `tests/eval/timed.py` starts them from a small C program. With
+it, on a 4-core Linux VM, the Aye reference peaks at 8,464 KiB and the Rust
+one at 2,380 KiB.
+
 To reproduce, build the release compiler and put `target/release` on
 `PATH`. Run the reference gate, then a single batch per language with the
 same model. In each kept directory that passes, run the measurement
@@ -783,7 +801,7 @@ On this 10-core arm64 Mac, Rust took 1.209 seconds and one-thread NumPy
 took 1.354 seconds against Aye's 2.817 seconds. Rust also used less
 memory than Aye, 12,272 versus 17,104 KiB. Aye had the smallest stripped
 native executable of the three measured, 51,056 bytes, and scored
-92.37% against Rust's 91.50%.
+92.37% against Rust's 91.50%. Linux, with Zig and PyTorch, is below.
 
 | Reference | Accuracy | Wall s | CPU s | Peak RSS KiB | Stripped bytes | Build s | Third-party packages |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -812,8 +830,31 @@ The other three references in the table use float32. Go and Rust compiled
 against local copies of their pinned gonum 0.16.0 and ndarray 0.16.1
 sources. Go and Rust linked libresolv and libiconv respectively in
 addition to the system runtime. Agent success rates, turns and costs
-require the separate restricted Sonnet runs. The Zig and pinned CPU
-PyTorch 2.15.0 rows await the comparison runner.
+require the separate restricted Sonnet runs.
+
+### The same references on Linux, 2026-12-04
+
+On GitHub's `ubuntu-24.04` x86-64 runner with 4 cores (Actions run
+47294127093), Aye's 3.788 seconds were 2.6 times Rust's and 2.1 times those
+of Zig, which calls the system's OpenBLAS, and of one-thread NumPy. Go and
+PyTorch were slower than Aye.
+
+| Reference | Accuracy | Wall s | CPU s | Stripped bytes | Build s | Third-party packages |
+|---|---:|---:|---:|---:|---:|---:|
+| Aye, tensor | 92.37% | 3.788 | 3.788 | 51,624 | 0.62 | 0 |
+| Go, gonum | 91.76% | 8.624 | 11.697 | 1,882,744 | 4.85 | 1 |
+| Rust, ndarray | 91.49% | 1.451 | 1.450 | 483,608 | 4.48 | 15 |
+| Zig, OpenBLAS | 92.62% | 1.823 | 2.121 | 550,648 | 14.97 | 0 |
+| NumPy, 1 thread | 92.68% | 1.840 | 1.840 | 8,020,928 | interpreted | 1 |
+| NumPy, 4 threads | 92.68% | 2.330 | 9.029 | 8,020,928 | interpreted | 1 |
+| PyTorch 2.15.0 CPU, 1 thread | 92.27% | 5.133 | 5.132 | 8,020,928 | interpreted | 11 |
+| PyTorch 2.15.0 CPU, 4 threads | 92.27% | 5.243 | 8.931 | 8,020,928 | interpreted | 11 |
+
+The binary column of the last four is the Python interpreter. With their
+packages and the Python runtime NumPy takes 100,318,297 bytes and PyTorch
+1,016,925,314. Peak memory is left out for the reason given under
+`catalog_site`. With the corrected script, on a 4-core Linux VM, the Aye
+reference peaks at 14,760 KiB and the Rust one at 12,292 KiB.
 
 ### Aye reference profile
 
@@ -828,9 +869,9 @@ The softmax/loss loop took 28.8 ms with `std.math.exp` and 21.0 ms with
 C `expf` from `math.h`. Changing the precision also changed held-out
 accuracy from 92.37% to 92.35%. In a separate translated x86_64 macOS
 build under Rosetta, the default target took 3.681 s and
-`-march=x86-64-v3` took 6.938 s, both at 92.37%. Native x86 CPU timing
-and the agent-generated programs are still needed for the OpenBLAS
-decision in P6.S13.
+`-march=x86-64-v3` took 6.938 s, both at 92.37%. The native x86-64 time is
+in the Linux table above. The agent-generated programs are still needed for
+the OpenBLAS decision in P6.S13.
 
 The tensor package contains 39 explicit casts across 888 source lines, or
 4.39 per 100 lines. The handwritten Aye training reference contains 16 in
