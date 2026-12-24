@@ -50,14 +50,30 @@
 #   libraries from ldd beyond glibc's), build_s, packages, cores (nproc).
 # Needs vips, vipsheader, python3, strip, ldd, cc and the toolchain.
 set -u
+if [ "${1:-}" = catalog_site ]; then
+    shift
+    exec python3 "$(dirname "$0")/../../tests/eval/catalog_site/measure.py" "$@"
+fi
 TASK=rest_json
-case ${1:-} in rest_json|thumb) TASK=$1; shift ;; esac
+case ${1:-} in rest_json|thumb|train) TASK=$1; shift ;; esac
 if [ $# -ne 2 ]; then
-    echo "usage: compare.sh [rest_json|thumb] <aye|go|rust|zig> <dir>   or   compare.sh thumb vips -" >&2; exit 2
+    echo "usage: compare.sh [rest_json|thumb|train] <aye|go|rust|zig> <dir>   or   compare.sh thumb vips -   or   compare.sh train <numpy1|numpyN|pytorch1|pytorchN> -" >&2; exit 2
 fi
 LANG_=$1
+if [ "$TASK" = train ]; then
+    case $LANG_ in
+        numpy1|numpyN|pytorch1|pytorchN)
+            [ "$2" = - ] || { echo "a Python reference takes '-' for its source" >&2; exit 2; }
+            exec python3 "$(dirname "$0")/../../tests/eval/train/measure.py" "$LANG_"
+            ;;
+    esac
+fi
 case $TASK:$LANG_ in *:aye|*:go|*:rust|*:zig|thumb:vips) ;; *) echo "compare.sh: unknown language $LANG_ for $TASK" >&2; exit 2 ;; esac
-if [ "$TASK" = thumb ]; then TOOLS="vips vipsheader python3 strip ldd cc"; else TOOLS="wrk curl python3 strip"; fi
+case $TASK in
+    thumb) TOOLS="vips vipsheader python3 strip ldd cc" ;;
+    train) TOOLS="python3 strip" ;;
+    rest_json) TOOLS="wrk curl python3 strip" ;;
+esac
 [ "$LANG_" = vips ] && TOOLS="$TOOLS vipsthumbnail"
 for tool in $TOOLS; do
     command -v "$tool" >/dev/null || { echo "compare.sh: $tool not found" >&2; exit 2; }
@@ -68,6 +84,12 @@ T=$(mktemp -d)
 PID=
 trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$T"' EXIT
 log() { echo "compare.sh: $*" >&2; }
+
+clock_seconds() {
+    if [ "$TASK" = train ]; then python3 -c 'import time; print(time.monotonic())'
+    else date +%s.%N
+    fi
+}
 
 if [ "$LANG_" = vips ]; then
     D=-
@@ -86,7 +108,7 @@ zig)  BUILDLINE="zig build-exe -O ReleaseFast main.zig" ;;
 vips) BUILDLINE="vipsthumbnail IN -s 256 -o OUT[Q=85] (a tool, no build)" ;;
 esac
 case $LANG_ in aye) MODE=fast ;; vips) MODE="n/a (a tool)" ;; *) MODE=optimized ;; esac
-if [ "$TASK" = thumb ]; then
+if [ "$TASK" != rest_json ]; then
     # build.sh adds the task's zig.flags (the C libraries) for zig.
     export EVAL_TASK=$TASK_DIR
     if [ "$LANG_" = zig ] && [ -f "$TASK_DIR/zig.flags" ]; then
@@ -110,12 +132,18 @@ aye)
 go)
     (cd "$D" && go mod download) >"$T/fetch.log" 2>&1 || { log "go mod download failed"; tail -n 20 "$T/fetch.log" >&2; exit 1; }
     # Modules of the build list other than the main one.
-    PACKAGES=$(cd "$D" && go list -m all 2>/dev/null | tail -n +2 | wc -l)
+    if [ "$TASK" = train ]; then
+        (cd "$D" && GOCACHE="$T/metadata-cache" go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}{{end}}{{end}}' .) >"$T/modules" || exit 1
+        PACKAGES=$(sed '/^$/d' "$T/modules" | sort -u | wc -l)
+    else
+        PACKAGES=$(cd "$D" && go list -m all 2>/dev/null | tail -n +2 | wc -l)
+    fi
     ;;
 rust)
-    (cd "$D" && cargo fetch) >"$T/fetch.log" 2>&1 || { log "cargo fetch failed"; tail -n 20 "$T/fetch.log" >&2; exit 1; }
-    # Packages resolved for this host, minus the workspace's own.
     HOST=$(rustc -vV | sed -n 's/^host: //p')
+    FETCH_ARGS=()
+    if [ "$TASK" = train ]; then FETCH_ARGS=(--target "$HOST"); fi
+    (cd "$D" && cargo fetch "${FETCH_ARGS[@]}") >"$T/fetch.log" 2>&1 || { log "cargo fetch failed"; tail -n 20 "$T/fetch.log" >&2; exit 1; }
     PACKAGES=$(cd "$D" && cargo metadata --format-version 1 --filter-platform "$HOST" 2>/dev/null | python3 -c '
 import json, sys
 m = json.load(sys.stdin)
@@ -138,16 +166,33 @@ if [ "$LANG_" = vips ]; then
     cp "$(command -v vipsthumbnail)" "$T/prog" || exit 1
     BUILD_S=0
 else
-start=$(date +%s.%N)
+start=$(clock_seconds)
 bash "$BUILD" "$LANG_" "$D" "$T/prog" fast >"$T/build.log" 2>&1 || {
     log "build failed"; tail -n 20 "$T/build.log" >&2; exit 1
 }
-end=$(date +%s.%N)
+end=$(clock_seconds)
 BUILD_S=$(python3 -c "print(round($end - $start, 2))")
 fi
+if [ "$TASK:$LANG_" = train:aye ]; then
+    PACKAGES=$(python3 - "$D/aye.lock" <<'PYTHON'
+from pathlib import Path
+import sys
+import tomllib
+
+lock = Path(sys.argv[1])
+entries = tomllib.loads(lock.read_text())["deps"] if lock.exists() else {}
+print(len({entry["sha256"] for entry in entries.values()}))
+PYTHON
+    ) || exit 1
+fi
 strip -o "$T/prog.stripped" "$T/prog" || { log "strip failed"; exit 1; }
-BINARY_BYTES=$(stat -c %s "$T/prog.stripped")
+BINARY_BYTES=$(wc -c < "$T/prog.stripped")
 log "built in ${BUILD_S}s, stripped binary $BINARY_BYTES bytes, $PACKAGES third-party packages"
+
+if [ "$TASK" = train ]; then
+    python3 "$TASK_DIR/measure.py" "$LANG_" "$T/prog" "$BUILDLINE" "$BUILD_S" "$BINARY_BYTES" "$PACKAGES"
+    exit $?
+fi
 
 if [ "$TASK" = thumb ]; then
     # Shared libraries beyond glibc's (libc, libm, libpthread, libdl, librt,

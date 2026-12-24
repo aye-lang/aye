@@ -13,7 +13,7 @@ b9a2cbadef131cac90c9ea1ee95acb9d786501e5b05bb2a8035d8ff00db257ba test.txt
 dbc0184c3c76464f46656258adf604874e2846a6e470b3a7c62fdda0c6ef4278 test-labels.txt"""
 
 
-def check(command, work):
+def prepare_data(work):
     data = work / "data"
     hashes = subprocess.check_output([sys.executable, HERE / "gen.py", data], text=True)
     if hashes.strip() != DIGESTS:
@@ -21,6 +21,12 @@ def check(command, work):
     train, test, labels = [data / name for name in ("train.txt", "test.txt", "test-labels.txt")]
     expected = read_labels(labels, 10000)
     labels.unlink()
+    return train, test, expected
+
+
+def check(command, work):
+    train, test, expected = prepare_data(work)
+    data = train.parent
     out = work / "predictions"
     args = [*command, train, test, out]
     good = subprocess.run(args, cwd=work, timeout=60, capture_output=True)

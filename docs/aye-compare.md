@@ -720,3 +720,119 @@ The first round's caveats hold (above, "First round", Caveats); they are not rep
   the rows of other languages are no steadier than Aye's was.
 - The setup's rust-src line did not reach this container's rustup (above); it was added by hand
   before the runs.
+
+## Website domain — catalog_site
+
+The task renders a static field guide from UTF-8 tab-separated rows. Every
+index link opens a page with its own title, heading, description and link
+back. The Aye reference uses the HTML writer from `framework/web`, the Go
+reference uses `html/template`, and the Rust and Zig references escape
+text as they write it. All four receive the same input and use the same
+checker. It parses HTML and compares text and link destinations, allowing
+differences in markup and entity spelling.
+
+### Reference programs, 2026-12-04
+
+On arm64 macOS (Darwin 25.5.0), each run wrote 1,001 files to a fresh
+directory on the same filesystem. For each compiled program the table
+gives median wall time and the largest child-process peak RSS over three
+runs. Validation reads every page after the timed process has exited.
+Stripped bytes exclude shared libraries. Build time includes one optimized
+build using the repository toolchain settings, a fresh Go or Zig cache,
+and a fresh Cargo target directory. Filesystem cache and other workloads
+on the host were uncontrolled.
+
+| Handwritten reference | Render (s) | Peak RSS (KiB) | Stripped bytes | Build (s) |
+|---|---:|---:|---:|---:|
+| Aye (`d8dad55d` compiler) | 0.0856 | 6,256 | 34,088 | 1.197 |
+| Go 1.26.2 | 0.1089 | 8,928 | 4,983,096 | 2.483 |
+| Rust 1.97.1 | 0.0889 | 2,000 | 358,296 | 0.283 |
+
+On this workload the Rust reference used 4,256 KiB less peak memory and
+built 0.914 s faster than Aye. The Aye reference produced the smallest
+binary of the three. The pinned Zig 0.17.1 toolchain was unavailable on
+this host. Agent pass rates, turns, costs and performance measurements
+await fresh runs on a host with an authenticated Claude CLI.
+
+To reproduce, build the release compiler and put `target/release` on
+`PATH`. Run the reference gate, then a single batch per language with the
+same model. In each kept directory that passes, run the measurement
+command. Keep agent results separate from the reference programs above.
+
+```sh
+python3 scripts/eval.py --self-test --tasks catalog_site
+for lang in aye go rust zig; do
+    python3 scripts/eval.py --lang "$lang" --tasks catalog_site --runs 3 --jobs 3 --timeout 480 --keep
+done
+scripts/bench/compare.sh catalog_site <lang> <kept-work-directory>
+```
+
+## Backpropagation on the CPU
+
+`tests/eval/train` builds a classifier from 50,000 labeled training examples
+and checks 10,000 held-out predictions. The checker regenerates the corpus,
+verifies the SHA-256 of each input, and removes the answer file before
+starting the program. Each input row has 32 features. Passing requires
+8,000 correct labels within 60 seconds, plus correct handling of four
+malformed inputs. A trained linear model scored 64.54%, reversing the
+gradient scored 10.75%, and shifting the training labels scored 10.04%.
+
+### Handwritten references, 2026-12-04
+
+On this 10-core arm64 Mac, Rust took 1.209 seconds and one-thread NumPy
+took 1.354 seconds against Aye's 2.817 seconds. Rust also used less
+memory than Aye, 12,272 versus 17,104 KiB. Aye had the smallest stripped
+native executable of the three measured, 51,056 bytes, and scored
+92.37% against Rust's 91.50%.
+
+| Reference | Accuracy | Wall s | CPU s | Peak RSS KiB | Stripped bytes | Build s | Third-party packages |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Aye, tensor | 92.37% | 2.817 | 2.815 | 17,104 | 51,056 | 0.43 | 0 |
+| Go, gonum | 91.76% | 14.311 | 16.372 | 49,600 | 2,655,024 | 3.20 | 1 |
+| Rust, ndarray | 91.50% | 1.209 | 1.207 | 12,272 | 443,456 | 7.62 | 15 |
+| NumPy, 1 thread | 92.59% | 1.354 | 1.349 | 49,568 | 152,096 | interpreted | 1 |
+| NumPy, 10 threads requested | 92.59% | 1.360 | 1.355 | 49,232 | 152,096 | interpreted | 1 |
+
+Run `scripts/bench/compare.sh train <lang> <source-directory>` for a
+native program. Use `numpy1`, `numpyN`, `pytorch1` or `pytorchN` with
+`-` for the Python references. Each invocation makes the data once, times
+three processes from startup through writing predictions, and checks
+accuracy after each exit. Wall and CPU times are medians. RSS is the
+largest peak of the three child processes. CPU time includes user and
+system time. Build time covers one optimized build with dependencies
+available locally. For Aye the package count is the number of distinct
+archive hashes in the resolved `aye.lock`, including transitive URL
+dependencies. The three Aye wall times were 6.119, 2.811 and
+2.817 seconds.
+
+NumPy's binary column is the stripped Python interpreter. NumPy 2.3.5
+and its Python runtime occupied 112,383,700 bytes. This build also uses
+the system Accelerate framework. Go uses gonum's float64 matrices.
+The other three references in the table use float32. Go and Rust compiled
+against local copies of their pinned gonum 0.16.0 and ndarray 0.16.1
+sources. Go and Rust linked libresolv and libiconv respectively in
+addition to the system runtime. Agent success rates, turns and costs
+require the separate restricted Sonnet runs. The Zig and pinned CPU
+PyTorch 2.15.0 rows await the comparison runner.
+
+### Aye reference profile
+
+A scratch fast build on the same Mac timed both input reads, the three
+matrix kernels including backward transposition, and Adam. Of 2,823 ms
+median in the training program, matrix multiplication took 1,897 ms
+(67%), Adam 311 ms and input reads 64 ms. The residual, including other
+operations, batching, prediction and output, was 542 ms. These medians
+come from three processes and are rounded independently.
+
+The softmax/loss loop took 28.8 ms with `std.math.exp` and 21.0 ms with
+C `expf` from `math.h`. Changing the precision also changed held-out
+accuracy from 92.37% to 92.35%. In a separate translated x86_64 macOS
+build under Rosetta, the default target took 3.681 s and
+`-march=x86-64-v3` took 6.938 s, both at 92.37%. Native x86 CPU timing
+and the agent-generated programs are still needed for the OpenBLAS
+decision in P6.S13.
+
+The tensor package contains 39 explicit casts across 888 source lines, or
+4.39 per 100 lines. The handwritten Aye training reference contains 16 in
+202 lines, or 7.92 per 100. Counting only nonblank, noncomment lines gives
+5.74 and 8.33 per 100 respectively. The package count excludes test files.

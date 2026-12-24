@@ -1,0 +1,4 @@
+name = "catalog"
+
+[deps]
+web = { path = "{root}/framework/web" }

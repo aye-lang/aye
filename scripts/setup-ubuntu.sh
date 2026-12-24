@@ -36,8 +36,12 @@ $SUDO apt-get install -y --no-install-recommends \
     ca-certificates curl git gnupg build-essential pkg-config xz-utils \
     clang lld libclang-dev libclang-rt-18-dev \
     libcurl4-openssl-dev libfreetype-dev libsdl2-dev libsqlite3-dev \
-    libturbojpeg0-dev libpng-dev zlib1g-dev libvips-tools \
-    fonts-dejavu-core python3 apache2-utils wrk
+    libturbojpeg0-dev libpng-dev zlib1g-dev libvips-tools libopenblas-dev \
+    fonts-dejavu-core python3 python3-venv apache2-utils wrk
+
+openblas_headers=$(pkg-config --variable=includedir openblas)
+$SUDO install -d /opt/aye-eval/openblas
+$SUDO install -m 644 "$openblas_headers/cblas.h" "$openblas_headers/openblas_config.h" /opt/aye-eval/openblas/
 
 # wasi-sdk (see the header). /opt/wasi-sdk/resource is its clang
 # resource directory under a name without the clang version.

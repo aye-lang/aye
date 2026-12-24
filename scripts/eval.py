@@ -282,8 +282,14 @@ def self_test_langs(task, env):
         print(f"{'ok' if good else 'FAIL'} {task} in {lang}: solution "
               f"{'passes' if good else 'FAILS'}")
         if os.path.isfile(os.path.join(TASKS_DIR, task, f"readable.{lang}")):
-            print(f"ok {task} in {lang}: {len(task_readable(task, lang))} "
-                  "readable paths exist (symlink targets counted)")
+            try:
+                paths = task_readable(task, lang)
+            except SystemExit as error:
+                print(f"FAIL {task} in {lang}: {error}")
+                ok = False
+            else:
+                print(f"ok {task} in {lang}: {len(paths)} "
+                      "readable paths exist (symlink targets counted)")
         if not good:
             print(out.rstrip())
         ok = ok and good
@@ -296,7 +302,7 @@ def write_aye_toml(task, workdir):
     tmpl = os.path.join(TASKS_DIR, task, "aye.toml.in")
     if os.path.isfile(tmpl):
         with open(tmpl) as f:
-            text = f.read().replace("{kit}", os.path.join(ROOT, "kit"))
+            text = f.read().replace("{kit}", os.path.join(ROOT, "kit")).replace("{root}", ROOT)
         with open(os.path.join(workdir, "aye.toml"), "w") as f:
             f.write(text)
 

@@ -69,6 +69,11 @@ jobs:
       - run: sh scripts/ci/test.sh ${{ matrix.part }}
         env:
           OWN_JOB: golden framework
+      # The website example against this checkout's framework. The references
+      # in Go, Rust and Zig need the toolchains of scripts/setup-ubuntu.sh:
+      # `python3 scripts/eval.py --self-test` checks them there.
+      - if: ${{ matrix.part == 'rest' }}
+        run: PATH="$PWD/target/release:$PATH" sh tests/eval/catalog_site/check.sh tests/eval/catalog_site/solution.aye
       - if: ${{ matrix.part == 'rest' && github.event_name != 'pull_request' }}
         run: cargo test --release --no-run
       - if: ${{ matrix.part == 'rest' && github.event_name != 'pull_request' }}
