@@ -299,3 +299,8 @@ passes steadier (179k to 190k pinned vs 148k to 163k unpinned) and leaves the de
 Aside, not this card: with `Connection: close` 4 workers (28k to 30k) are slightly below 1 worker (31.5k to 33k) in every pass,
 pinned or not; each worker uses about 27% of a CPU, so the server is not CPU-bound there either (likely the kernel's connection
 setup and `wrk`'s reconnects).
+
+## SQLite JSON API
+
+The file-backed server example includes its three-run measurements and
+reproduction commands. [SQLite JSON API](../kit/examples/sqlite-value/README.md#measurement)

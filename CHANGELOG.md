@@ -12,6 +12,8 @@ may still change between minor versions.
 - Module overviews appear once before the public declarations in `aye doc`.
 - `aye doc --full <path>...` prints full documentation comments, like
   `aye doc --signatures --full`.
+- `kit/examples/sqlite-value` serves a persistent JSON value using `std.http`
+  and SQLite.
 - `std.testing.FailingAllocator` wraps an allocator, fails allocation
   number N (from 0; a `resize` counts, and a failed grow leaves the old
   block live) and tracks the live allocations (`liveCount`, `liveBytes`,
