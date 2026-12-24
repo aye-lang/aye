@@ -81,7 +81,8 @@ do not match is reported and left alone. `aye doc --signatures` prints the pub
 API of a file, a directory module and its submodules, or the embedded std:
 signatures without bodies, fields and variants, pub methods, and the first
 line of each declaration's `///` doc comment, grouped by module; `--full`
-prints the whole comments. It takes several paths and prints each in the
+prints the whole comments. `aye doc --full <path>...` is short for
+`aye doc --signatures --full <path>...`. It takes several paths and prints each in the
 order given, as one call each would (`aye doc --signatures std.http std.json`).
 The module overview comes first. Put it in a leading `//` block followed by
 a blank line in `<module>.aye`. The module name comes from its manifest
