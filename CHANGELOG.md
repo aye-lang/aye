@@ -9,6 +9,7 @@ may still change between minor versions.
 
 ### Added
 
+- Module overviews appear once before the public declarations in `aye doc`.
 - `std.testing.FailingAllocator` wraps an allocator, fails allocation
   number N (from 0; a `resize` counts, and a failed grow leaves the old
   block live) and tracks the live allocations (`liveCount`, `liveBytes`,

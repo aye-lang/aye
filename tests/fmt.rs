@@ -193,6 +193,56 @@ fn doc_command() {
     assert!(err.contains("unknown std module"), "{err}");
 }
 
+#[test]
+fn doc_module_comment_precedes_all_declarations() {
+    let dir = std::env::temp_dir().join(format!("aye-doc-{}", std::process::id()));
+    let package = dir.join("vendor");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        dir.join("aye.toml"),
+        "name = \"app\"\n[deps]\npalette = { path = \"vendor\" }\n",
+    )
+    .unwrap();
+    std::fs::write(package.join("aye.toml"), "name = \"paint\"\n").unwrap();
+    for (name, source) in [
+        ("brush.aye", "// Brush internals.\n\npub fn brush() {}\n"),
+        (
+            "brush_test.aye",
+            "// Test fixtures.\n\npub fn fixture() {}\n",
+        ),
+        (
+            "paint.aye",
+            "// Using paint.\n// Second line.\n\n/// Paint a shape.\npub fn paint() {}\n",
+        ),
+    ] {
+        std::fs::write(package.join(name), source).unwrap();
+    }
+    let check = |cwd: &Path, module: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_aye"))
+            .args(["doc", "--signatures", module])
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "// module {module}\n// Using paint.\n// Second line.\n\npub fn brush()\n\n/// Paint a shape.\npub fn paint()\n"
+            )
+        );
+    };
+    check(&dir, "palette");
+    check(&dir, "vendor");
+    std::fs::remove_file(package.join("aye.toml")).unwrap();
+    std::fs::rename(package.join("paint.aye"), package.join("vendor.aye")).unwrap();
+    check(&package, ".");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Several modules in one call print as one call each, in order; doc
 /// comments keep their first line unless `--full`.
 #[test]
