@@ -2888,6 +2888,34 @@ pub fn main() {
 }
 "#,
 }
+E0131 = 131 {
+    "stale List storage",
+    "A local slice or pointer into a List is used after a call that can grow the same List. Keep an index, then obtain the slice or pointer again after the call.",
+    r#"import std.list.List
+import std.testing
+
+test "items after append" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(1)
+    let items = xs.items()
+    try xs.append(2)
+    @expectEqual(1, items[0])
+}
+"#,
+    r#"import std.list.List
+import std.testing
+
+test "items after append" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(1)
+    try xs.append(2)
+    let items = xs.items()
+    @expectEqual(1, items[0])
+}
+"#,
+}
 }
 
 #[cfg(test)]

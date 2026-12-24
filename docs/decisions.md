@@ -413,7 +413,20 @@ The browser written in Aye (`browser/COMPILER_GAPS.md`, now in aye-lang/dweller)
 Decisions on the two entries of `browser/COMPILER_GAPS.md` that M9.9 deferred. They replace the M9.9 deferrals of tuples and of a check at the use of a stale pointer.
 
 - **No tuples or multiple results** (gap 21, declined). A small named struct is the one way to return several values (design principle 5), and its field names say at the call what each value means; positional results are where a reader or an AI swaps `lo` and `hi` without a compile error (principle 6). Go's multiple results serve its `(T, error)` convention, which Aye writes as an error union. The cost the browser measured is small: about 30 structs of two or three fields are returned by about 60 functions (`Flow` by 15 in `layout/block.aye`, `MinMax` by 6), and most of them are types worth naming anyway (`Metrics`, `ContentType`, `CodePoint`); about 5 functions return a second value through a `*mut` parameter (`tileSize`, `radialSize`). Tuples would need a type form, a literal and a destructuring `let`, and `(` already groups expressions. Revisit only if destructuring patterns for `let` are designed for structs, where a tuple would then cost little.
-- **No compile-time rule and no fat pointer for pointers into a `List` or `Pool` that grew** (gap 3, the language part declined). A rule that a pointer from `items()` or `get` dies at the next `append` or `insert` is a borrow check, which design.md excludes. A generation next to every pointer changes the size of `*T` and what C sees, against zero-cost C interop. The design's answer stays: long-lived references are `Handle`s or indices, and the browser follows it (`NodeId` is a `Handle(Node)`, 216 `doc.node(h)` calls; layout boxes are `usize` indices, 333 `t.bx(i)` calls, each valid until the next box is added). A pointer kept across a growth is then caught at run time by the debug allocator and by AddressSanitizer, which design.md names for this. Since P2.9 (2026-10-10) debug-mode `General` poisons the quarantined blocks under AddressSanitizer, so a stale read is reported in debug and safe mode (`tests/asan/list_stale_read.aye`, `pool_stale_read.aye`); gap 3 is fixed.
+- **No compile-time rule and no fat pointer for pointers into a `List` or `Pool` that grew** (gap 3, the language part declined). A rule that a pointer from `items()` or `get` dies at the next `append` or `insert` is a borrow check, which design.md excludes. A generation next to every pointer changes the size of `*T` and what C sees, against zero-cost C interop. The design's answer stays: long-lived references are `Handle`s or indices, and the browser follows it (`NodeId` is a `Handle(Node)`, 216 `doc.node(h)` calls; layout boxes are `usize` indices, 333 `t.bx(i)` calls, each valid until the next box is added). A pointer kept across a growth is then caught at run time by the debug allocator and by AddressSanitizer, which design.md names for this. Since P2.9 (2026-10-10) debug-mode `General` poisons the quarantined blocks under AddressSanitizer, so a stale read is reported in debug and safe mode (`tests/asan/list_stale_returned.aye`, `pool_stale_read.aye`); gap 3 is fixed.
+- **P8.S2 (K3), a local check of the List API contract.** A use of a local
+  slice from `std.list.List.items()`, or a pointer into that slice,
+  after `append` or `insert` on the same list is E0131. The contract
+  ends at either call even when there is spare capacity. The diagnostic
+  points to the use and gives the position of the call. Keep an index
+  or copy the element, then obtain the view again where needed.
+  The checker follows local view copies, the slice saved by a loop,
+  field paths, branches and helpers that grow an argument in their unconditional
+  prefix. This covers the recursive helper in the seeded `grow_iter`
+  trap. Views passed through arbitrary pointers, globals, returned
+  views and deferred code are outside the check. AddressSanitizer still
+  checks executed accesses through such paths. The check runs before
+  code generation in all build modes and adds no runtime storage.
 
 ## How std is documented as it grows (O1.2)
 

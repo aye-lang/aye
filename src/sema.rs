@@ -2220,6 +2220,11 @@ impl<'a> Checker<'a> {
                 fns.push(def);
             }
         }
+        if self.errors.is_empty() {
+            for error in crate::list_views::check(&fns) {
+                self.report(error);
+            }
+        }
         let mut structs = Vec::new();
         let mut enums = Vec::new();
         let mut ifaces = Vec::new();
