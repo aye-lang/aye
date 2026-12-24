@@ -1,0 +1,28 @@
+// tensor: dense f32 matrices, reverse-mode autodiff on a tape, and Adam,
+// enough to train a small MLP classifier on the CPU. Every function that
+// allocates takes the allocator, errors are values, shapes are checked at
+// the call, and nothing is global. A parameter is a `Param` (it owns its
+// value and gradient), random starts come from `Rng` (PCG32: the same seed
+// gives the same numbers on every machine). A step's matrices are `Var`s
+// recorded on a `Tape`, which owns their memory until its `reset`.
+//
+// A training step, one operation per line (`Adam` comes in a later step of
+// the package):
+//
+//     let xb = try t.input(x, batch, inputs)
+//     let w1 = try t.param(&mut m.w1)
+//     let b1 = try t.param(&mut m.b1)
+//     let z1 = try xb.matmul(w1)
+//     let a1 = try z1.addRow(b1)
+//     let h1 = try a1.relu()
+//     let w2 = try t.param(&mut m.w2)
+//     let b2 = try t.param(&mut m.b2)
+//     let z2 = try h1.matmul(w2)
+//     let logits = try z2.addRow(b2)
+//     let loss = try logits.crossEntropy(labels)
+//     try t.backward(loss)
+//     opt.step()
+//     t.reset()
+
+/// OutOfMemory: an allocator failed, nothing leaks. Shape: the operands' sizes do not fit (the call does nothing). Invalid: a label or size out of range, or a Var from before the last reset.
+pub error TensorError { OutOfMemory, Shape, Invalid }

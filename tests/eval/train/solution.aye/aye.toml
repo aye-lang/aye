@@ -1,0 +1,4 @@
+name = "train"
+
+[deps]
+tensor = { path = "../../../../kit/tensor" }

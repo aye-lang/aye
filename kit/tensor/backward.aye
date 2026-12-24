@@ -1,0 +1,137 @@
+// `Tape.backward`: checks the loss, then seeds its gradient with 1.
+fn backwardLoss(t: *mut Tape, loss: Var) TensorError!void {
+    if loss.tape != t {
+        return TensorError.Invalid
+    }
+    let n = try nodeOf(loss)
+    if n.rows != 1 || n.cols != 1 {
+        return TensorError.Shape
+    }
+    let one = [1]f32{1.0}
+    return backwardFrom(t, loss, one[..])
+}
+
+// Adds into every param's `grad` the gradient of sum(out * seed), `seed`
+// being as large as `out`. The gradients of the nodes that lead to a param
+// are computed first, in reverse node order, in one buffer of the tape's
+// step memory; only when all are done are the params' parts added into
+// their `grad`, so an error leaves every `grad` as it was.
+fn backwardFrom(t: *mut Tape, out: Var, seed: []f32) TensorError!void {
+    if out.tape != t {
+        return TensorError.Invalid
+    }
+    let top = try nodeOf(out)
+    if seed.len != top.value.len {
+        return TensorError.Shape
+    }
+    let last = out.node
+    let nodes = t.nodes.items()[0..last + 1]
+    // Which nodes depend on a param, and where each one's gradient starts
+    // in `grads`.
+    let wanted = try t.stepAllocator().alloc(false, nodes.len)
+    let at = try t.stepAllocator().alloc(0 as usize, nodes.len)
+    var total: usize = 0
+    for i in 0..nodes.len {
+        let n = nodes[i]
+        wanted[i] = match n.op {
+            .Input => false
+            .Param => true
+            .Matmul, .AddRow => wanted[n.a] || wanted[n.b]
+            .Relu, .CrossEntropy => wanted[n.a]
+        }
+        if wanted[i] {
+            at[i] = total
+            total += n.value.len
+        }
+    }
+    if !wanted[last] {
+        return
+    }
+    let grads = try stepFloats(t, total)
+    let g = grads[at[last]..at[last] + seed.len]
+    for j in 0..seed.len {
+        g[j] = seed[j]
+    }
+    for step in 0..nodes.len {
+        let i = last - step
+        if wanted[i] {
+            let n = nodes[i]
+            let gi = grads[at[i]..at[i] + n.value.len]
+            try backOne(t, nodes, wanted, at, grads, n, gi)
+        }
+    }
+    for i in 0..nodes.len {
+        if nodes[i].param |p| {
+            let gi = grads[at[i]..at[i] + nodes[i].value.len]
+            for j in 0..gi.len {
+                p.grad[j] += gi[j]
+            }
+        }
+    }
+}
+
+// Adds the gradient `gi` of node `n` into the gradients of its operands
+// that lead to a param.
+fn backOne(t: *mut Tape, nodes: []TapeNode, wanted: []bool, at: []usize, grads: []mut f32, n: TapeNode, gi: []f32) TensorError!void {
+    match n.op {
+        .Input, .Param => {
+        }
+        .Matmul => {
+            let a = nodes[n.a]
+            let b = nodes[n.b]
+            // out (m x n) = a (m x k) times b (k x n).
+            if wanted[n.a] {
+                let ga = grads[at[n.a]..at[n.a] + a.value.len]
+                try matmulAddNT(t, gi, b.value, ga, a.rows, b.cols, a.cols)
+            }
+            if wanted[n.b] {
+                let gb = grads[at[n.b]..at[n.b] + b.value.len]
+                matmulAddTN(a.value, gi, gb, a.rows, a.cols, b.cols)
+            }
+        }
+        .AddRow => {
+            if wanted[n.a] {
+                let ga = grads[at[n.a]..at[n.a] + gi.len]
+                for j in 0..gi.len {
+                    ga[j] += gi[j]
+                }
+            }
+            if wanted[n.b] {
+                let gb = grads[at[n.b]..at[n.b] + n.cols]
+                for i in 0..n.rows {
+                    let base = i * n.cols
+                    for j in 0..n.cols {
+                        gb[j] += gi[base + j]
+                    }
+                }
+            }
+        }
+        .Relu => {
+            // The output is above 0 where the input is.
+            let ga = grads[at[n.a]..at[n.a] + gi.len]
+            for j in 0..gi.len {
+                if n.value[j] > 0.0 {
+                    ga[j] += gi[j]
+                }
+            }
+        }
+        .CrossEntropy => {
+            // d loss / d z = (softmax - onehot) / rows, times the loss's
+            // own gradient.
+            let a = nodes[n.a]
+            let ga = grads[at[n.a]..at[n.a] + a.value.len]
+            let scale = gi[0] / a.rows as f32
+            for i in 0..a.rows {
+                let base = i * a.cols
+                let y = base + n.labels[i] as usize
+                for j in 0..a.cols {
+                    var d = n.probs[base + j]
+                    if base + j == y {
+                        d -= 1.0
+                    }
+                    ga[base + j] += d * scale
+                }
+            }
+        }
+    }
+}
