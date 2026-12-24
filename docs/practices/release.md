@@ -7,6 +7,10 @@
 user-visible change (language, std, a command, the framework, a release
 artifact) adds a line under `## [Unreleased]` in the PR that makes it.
 
+Check the [core compatibility promise](../../README.md#core-compatibility)
+when selecting the version. Include a migration for each change that
+requires edits to documented source.
+
 To release version X.Y.Z:
 
 1. Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`, add a fresh empty
