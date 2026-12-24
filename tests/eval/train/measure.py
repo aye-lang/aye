@@ -5,17 +5,18 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import statistics
 import subprocess
 import sys
 import sysconfig
 import tempfile
-import time
 import venv
 
 from accuracy import accuracy
 from check import HERE, prepare_data
+
+sys.path.append(str(HERE.parent))
+import timed
 
 NUMPY = "2.3.5"
 TORCH = "2.15.0"
@@ -123,31 +124,6 @@ def reference_python(flavor):
     return python
 
 
-def sample(command, work, env):
-    def expired(signum, frame):
-        raise TimeoutError("training exceeded 60 seconds")
-
-    started = time.monotonic()
-    child = subprocess.Popen(command, cwd=work, env=env, stdout=sys.stderr)
-    previous = signal.signal(signal.SIGALRM, expired)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, 60)
-        _, status, usage = os.wait4(child.pid, 0)
-        wall = time.monotonic() - started
-        child.returncode = os.waitstatus_to_exitcode(status)
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-        if child.returncode is None:
-            child.kill()
-            child.wait()
-    if child.returncode:
-        raise subprocess.CalledProcessError(child.returncode, command)
-    rss_kib = usage.ru_maxrss / 1024 if sys.platform == "darwin" else usage.ru_maxrss
-    return dict(wall_s=round(wall, 6), cpu_s=round(usage.ru_utime + usage.ru_stime, 6),
-                peak_rss_kb=round(rss_kib))
-
-
 def measure(lang, native):
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     env = os.environ.copy()
@@ -173,11 +149,12 @@ def measure(lang, native):
             row = dict(build=build, build_s=float(seconds), binary_bytes=int(size),
                        packages=int(count), libs=linked_libraries(command))
         train, test, expected = prepare_data(work)
+        launcher = timed.build_launcher(work)
         runs = []
         for index in range(3):
             out = work / f"predictions-{index}"
-            run = sample([*command, train, test, out], work, env)
-            run["accuracy"] = accuracy(out, expected)
+            wall, cpu, peak = timed.run(launcher, [*command, train, test, out], work, env)
+            run = dict(wall_s=wall, cpu_s=cpu, peak_rss_kb=peak, accuracy=accuracy(out, expected))
             if run["accuracy"] < 0.80:
                 raise ValueError(f"accuracy {run['accuracy']:.4f} is below 0.80")
             runs.append(run)

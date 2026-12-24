@@ -1,7 +1,6 @@
 import argparse
 import json
 import os
-import signal
 from pathlib import Path
 import statistics
 import subprocess
@@ -9,31 +8,10 @@ import sys
 import tempfile
 import time
 
-from check import BUILD, input_file, validate
+from check import BUILD, TASK, input_file, validate
 
-
-def measure_run(program, data, directory, timeout=60):
-    def timed_out(signum, frame):
-        raise TimeoutError(f"catalog site generation exceeded {timeout} seconds")
-
-    started = time.monotonic()
-    process = subprocess.Popen([program, data], cwd=directory)
-    previous = signal.signal(signal.SIGALRM, timed_out)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, timeout)
-        _, status, usage = os.wait4(process.pid, 0)
-        elapsed = time.monotonic() - started
-        process.returncode = os.waitstatus_to_exitcode(status)
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-        if process.returncode is None:
-            process.kill()
-            process.wait()
-    if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, process.args)
-    rss_kib = usage.ru_maxrss / (1024 if sys.platform == "darwin" else 1)
-    return elapsed, rss_kib
+sys.path.append(str(TASK.parent))
+import timed
 
 
 def main():
@@ -57,12 +35,13 @@ def main():
         subprocess.run(["strip", program], check=True)
         data = root / "entries.tsv"
         input_file(data, rows)
+        launcher = timed.build_launcher(root)
         times = []
         peaks = []
         for run in range(3):
             output = root / str(run)
             output.mkdir()
-            elapsed, peak = measure_run(program, data, output)
+            elapsed, _, peak = timed.run(launcher, [program, data], output)
             times.append(elapsed)
             peaks.append(peak)
             validate(output, rows)
