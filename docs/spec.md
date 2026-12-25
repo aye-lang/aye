@@ -895,7 +895,8 @@ left-associative; comparisons do not chain, `a < b < c` is an error):
   Arrays, slices and enums with payloads cannot be compared; compare `[]u8`
   contents with `std.mem.eql(a, b)`.
 - `&&`, `||`, `!` take `bool` and short-circuit.
-- Evaluation order is left to right everywhere.
+- Evaluation order is left to right everywhere, but `a[f()]` and
+  `a[i] = f()` find `a`, and check the index, after the call.
 
 ### Arrays and slices
 

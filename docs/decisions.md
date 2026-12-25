@@ -235,7 +235,9 @@ The rest of std is Aye too: no container or text function is a compiler builtin.
 
 ## Semantics and codegen
 
-- **Evaluation order is left to right:** call arguments, binary operands, struct literal fields (in source order) and array elements. OIR fixes this order by computing every operand into a temporary.
+- **Evaluation order is left to right:** call arguments, binary operands, struct literal fields (in source order) and array elements. OIR fixes this order by computing every operand into a temporary. A `var` is one of them only when a call or a block follows in the same expression, which can change it (2026-12-25; before, such a `var` was read late: `m + bump(&mut m)` used the new `m`, and `a[i] = far(&mut i)` checked the old index and wrote at the new one, past the end of `a` in safe mode).
+- **The target of an assignment is found after its value.** The indices in the target are computed first, then the value, and then the pointers and slices that lead to the target are followed, its index is checked, and the value is stored. So `self.nodes[0] = self.add()` stores into the nodes that `add` may have moved to a larger allocation. The address before the call would be the strict left to right, but it is freed memory in exactly the code that builds a tree in a growing buffer. Before 2026-12-25 it was left to C, where clang took the new address for a number and the old one for a struct. A view that the program takes itself (`xs.items()[0] = add(&mut xs)`) is a value like any other: it is computed before the call and is stale after it. A read follows the same rule: `self.nodes[self.add()]` finds the nodes after `add` moved them.
+- **`for x in xs` finds an array once** too: an array behind an index or a pointer is walked where it was when the loop began, whatever the body does to them.
 - **Defer timing:**
   - `return` evaluates its value first and then runs the pending defers, innermost first.
   - `break` and `continue` run the defers of every scope up to and including the loop body.

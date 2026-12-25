@@ -3,7 +3,11 @@
 //!
 //! Lowering from the typed AST:
 //! - flattens expressions so every operand is a local or a constant, which
-//!   fixes left-to-right evaluation order (C leaves argument order unspecified);
+//!   fixes left-to-right evaluation order (C leaves argument order
+//!   unspecified). A `var` read before a call or a block in the same
+//!   expression is copied, since that can change it;
+//! - stores the value of a call through a pointer or a slice after the call:
+//!   the target is found, and its index checked, when the value is stored;
 //! - lowers `&&`/`||` to `if`, `while`/`for` to `Loop`, and `x op= v` to `x = x op v`;
 //! - expands `defer`: deferred statements are copied to every scope exit
 //!   (end of block, `return`, `break`, `continue`) in LIFO order; `errdefer`
@@ -142,6 +146,23 @@ pub enum Operand {
 pub struct Place {
     pub local: LocalId,
     pub proj: Vec<Proj>,
+}
+
+impl Place {
+    /// Is the place in the storage of its local, not in memory that a
+    /// pointer or a slice in it points to?
+    pub fn in_storage(&self) -> bool {
+        !self.proj.iter().any(|j| {
+            matches!(
+                j,
+                Proj::Deref
+                    | Proj::Index {
+                        len: Len::Slice | Len::Unchecked,
+                        ..
+                    }
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -536,6 +557,8 @@ struct Lower<'a> {
     os: usize,
     /// The functions and vtables the code refers to.
     refs: Vec<Ref>,
+    /// Sema's variables, by id: declared with `var`?
+    mutable: Vec<bool>,
     /// Where the value of each enclosing `catch` or `orelse` block goes
     /// (`None` when the value is dropped), innermost last.
     values: Vec<Option<LocalId>>,
@@ -658,6 +681,7 @@ impl<'a> Lower<'a> {
             linked,
             os,
             refs: Vec::new(),
+            mutable: f.vars.iter().map(|v| v.mutable).collect(),
             values: Vec::new(),
         };
         let mut body = Vec::new();
@@ -827,8 +851,23 @@ impl<'a> Lower<'a> {
                 op: None,
                 value,
             } => {
-                let place = self.place(target, out);
-                let rv = self.rvalue(value, out);
+                let mut place = self.place(target, out);
+                if has_call(value) {
+                    self.hold_indices(&mut place, out);
+                }
+                let mut rv = self.rvalue(value, out);
+                // The call may move the memory that the target is in, or
+                // shrink the slice that it indexes, and C does not say
+                // whether `*p = f()` reads `p` before or after the call.
+                let call = matches!(
+                    rv,
+                    Rvalue::Call { .. } | Rvalue::CallValue { .. } | Rvalue::DynCall { .. }
+                );
+                if call && !place.in_storage() {
+                    let t = self.temp(value.ty.clone());
+                    self.push(out, StmtKind::Assign(local(t), rv));
+                    rv = Rvalue::Use(Operand::Local(t));
+                }
                 self.push(out, StmtKind::Assign(place, rv));
             }
             TStmtKind::Assign {
@@ -836,21 +875,16 @@ impl<'a> Lower<'a> {
                 op: Some(op),
                 value,
             } => {
-                let place = self.place(target, out);
-                let cur = if place.proj.is_empty() {
+                let mut place = self.place(target, out);
+                let changes = has_call(value);
+                if changes {
+                    self.hold_indices(&mut place, out);
+                }
+                let cur = if place.proj.is_empty() && !changes {
                     Operand::Local(place.local)
                 } else {
                     let t = self.temp(target.ty.clone());
-                    self.push(
-                        out,
-                        StmtKind::Assign(
-                            Place {
-                                local: t,
-                                proj: vec![],
-                            },
-                            Rvalue::Load(place.clone()),
-                        ),
-                    );
+                    self.push(out, StmtKind::Assign(local(t), Rvalue::Load(place.clone())));
                     Operand::Local(t)
                 };
                 let v = self.operand(value, out);
@@ -1039,9 +1073,22 @@ impl<'a> Lower<'a> {
             } => {
                 let usize_ty = Type::Int(IntTy::Usize);
                 // The sequence is evaluated once: a slice is copied, and an
-                // array is read in place.
+                // array is read in place (the body may change the indices
+                // and pointers that lead to it, but not which array it is).
                 let (base, len) = match &seq.ty {
-                    Type::Array(_, n) => (self.place(seq, out), Len::Array(*n)),
+                    Type::Array(_, n) => {
+                        let mut p = self.place(seq, out);
+                        self.hold_indices(&mut p, out);
+                        if !p.in_storage() {
+                            let ptr = self.temp(Type::Ptr(Box::new(seq.ty.clone()), false));
+                            self.push(out, StmtKind::Assign(local(ptr), Rvalue::AddrOf(p)));
+                            p = Place {
+                                local: ptr,
+                                proj: vec![Proj::Deref],
+                            };
+                        }
+                        (p, Len::Array(*n))
+                    }
                     _ => {
                         let rv = self.rvalue(seq, out);
                         let t = self.temp(seq.ty.clone());
@@ -1107,7 +1154,7 @@ impl<'a> Lower<'a> {
             }
             TStmtKind::For { var, lo, hi, body } => {
                 let Type::Int(it) = lo.ty else { unreachable!() };
-                let lo_op = self.operand(lo, out);
+                let lo_op = self.held(lo, has_call(hi), out);
                 // The upper bound is evaluated once, before the loop.
                 let hi_rv = self.rvalue(hi, out);
                 let end = self.temp(hi.ty.clone());
@@ -1280,7 +1327,20 @@ impl<'a> Lower<'a> {
             }
             _ => {
                 let rv = self.rvalue(e, out);
-                self.push(out, StmtKind::Eval(rv));
+                // `_ = a + b`: the value goes to a temporary, so that C
+                // has its type and no expression without an effect.
+                let kind = match rv {
+                    Rvalue::Use(_)
+                    | Rvalue::Load(_)
+                    | Rvalue::Call { .. }
+                    | Rvalue::CallValue { .. }
+                    | Rvalue::DynCall { .. }
+                    | Rvalue::Print { .. }
+                    | Rvalue::Log { .. }
+                    | Rvalue::Intrinsic { .. } => StmtKind::Eval(rv),
+                    rv => StmtKind::Assign(local(self.temp(e.ty.clone())), rv),
+                };
+                self.push(out, kind);
                 // A C function pointer cannot say `noreturn`: tell C that a
                 // call through a `fn(..) noreturn` value does not come back.
                 if let TExprKind::CallValue { callee, .. } = &e.kind
@@ -1799,6 +1859,64 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// Is `e` a variable that can change?
+    fn is_var(&self, e: &TExpr) -> bool {
+        matches!(e.kind, TExprKind::Var(id) if self.mutable[id])
+    }
+
+    /// `e` as an operand. With `changes`, code that may change variables
+    /// runs before the operand is used: the value of a `var` is copied.
+    fn held(&mut self, e: &'a TExpr, changes: bool, out: &mut Block) -> Operand {
+        let op = self.operand(e, out);
+        if !changes || !self.is_var(e) {
+            return op;
+        }
+        let t = self.temp(e.ty.clone());
+        self.push(out, StmtKind::Assign(local(t), Rvalue::Use(op)));
+        Operand::Local(t)
+    }
+
+    /// The operands `es`, evaluated left to right.
+    fn operands(&mut self, es: &[&'a TExpr], out: &mut Block) -> Vec<Operand> {
+        // The last operand that may change a variable read before it.
+        let last = es
+            .iter()
+            .position(|e| self.is_var(e))
+            .and_then(|v| (v + 1..es.len()).rev().find(|&i| has_call(es[i])))
+            .unwrap_or(0);
+        es.iter()
+            .enumerate()
+            .map(|(i, e)| self.held(e, i < last, out))
+            .collect()
+    }
+
+    /// The operands `a` and `b`, evaluated in this order.
+    fn pair(&mut self, a: &'a TExpr, b: &'a TExpr, out: &mut Block) -> [Operand; 2] {
+        self.operands(&[a, b], out).try_into().unwrap()
+    }
+
+    /// The values of a literal's fields, in source order, each with the
+    /// index of its field.
+    fn fields(&mut self, inits: &'a [(usize, TExpr)], out: &mut Block) -> Vec<(usize, Operand)> {
+        let ops = self.operands(&inits.iter().map(|(_, x)| x).collect::<Vec<_>>(), out);
+        inits.iter().map(|(i, _)| *i).zip(ops).collect()
+    }
+
+    /// Copy the variables that index the place `p`: code that may change
+    /// them runs before it is used.
+    fn hold_indices(&mut self, p: &mut Place, out: &mut Block) {
+        for j in &mut p.proj {
+            if let Proj::Index { index, .. } = j
+                && let Operand::Local(id) = *index
+                && self.mutable.get(id) == Some(&true)
+            {
+                let t = self.temp(self.locals[id].ty.clone());
+                self.push(out, StmtKind::Assign(local(t), Rvalue::Use(index.clone())));
+                *index = Operand::Local(t);
+            }
+        }
+    }
+
     fn operand(&mut self, e: &'a TExpr, out: &mut Block) -> Operand {
         match self.rvalue(e, out) {
             Rvalue::Use(op) => op,
@@ -1882,6 +2000,9 @@ impl<'a> Lower<'a> {
                     _ => Len::Slice,
                 };
                 let mut p = self.place(base, out);
+                if has_call(index) {
+                    self.hold_indices(&mut p, out);
+                }
                 let index = self.operand(index, out);
                 p.proj.push(Proj::Index {
                     index,
@@ -1990,7 +2111,7 @@ impl<'a> Lower<'a> {
                 is_extern,
                 args,
             } => {
-                let args = args.iter().map(|a| self.operand(a, out)).collect();
+                let args = self.operands(&args.iter().collect::<Vec<_>>(), out);
                 self.refs.push(Ref::Fn(name.clone()));
                 Rvalue::Call {
                     name: name.clone(),
@@ -2016,9 +2137,12 @@ impl<'a> Lower<'a> {
                 fields: vec![],
             },
             TExprKind::CallValue { callee, args } => {
-                let callee = self.operand(callee, out);
-                let args = args.iter().map(|a| self.operand(a, out)).collect();
-                Rvalue::CallValue { callee, args }
+                let es: Vec<&TExpr> = std::iter::once(&**callee).chain(args).collect();
+                let mut args = self.operands(&es, out);
+                Rvalue::CallValue {
+                    callee: args.remove(0),
+                    args,
+                }
             }
             TExprKind::SizeOf(t) => Rvalue::SizeOf(t.clone()),
             TExprKind::Zeroed => Rvalue::Zeroed(e.ty.clone()),
@@ -2041,10 +2165,10 @@ impl<'a> Lower<'a> {
                 }
             }
             TExprKind::DynCall { recv, method, args } => {
-                let recv = self.operand(recv, out);
-                let args = args.iter().map(|a| self.operand(a, out)).collect();
+                let es: Vec<&TExpr> = std::iter::once(&**recv).chain(args).collect();
+                let mut args = self.operands(&es, out);
                 Rvalue::DynCall {
-                    recv,
+                    recv: args.remove(0),
                     method: method.clone(),
                     args,
                 }
@@ -2086,9 +2210,11 @@ impl<'a> Lower<'a> {
                 Rvalue::Use(Operand::Local(h))
             }
             TExprKind::Intrinsic { op, args } => {
-                let args = args
-                    .iter()
-                    .map(|a| (self.operand(a, out), a.ty.clone()))
+                let ops = self.operands(&args.iter().collect::<Vec<_>>(), out);
+                let args = ops
+                    .into_iter()
+                    .zip(args)
+                    .map(|(o, a)| (o, a.ty.clone()))
                     .collect();
                 Rvalue::Intrinsic {
                     op: *op,
@@ -2099,8 +2225,7 @@ impl<'a> Lower<'a> {
             // `p = alloc(T)`; if `p` is not null, `p.* = value` and the
             // result is `p`, else the error `OutOfMemory`.
             TExprKind::Create { alloc, value } => {
-                let a = self.operand(alloc, out);
-                let v = self.operand(value, out);
+                let [a, v] = self.pair(alloc, value, out);
                 let opt = Type::Optional(Box::new(Type::Ptr(Box::new(value.ty.clone()), true)));
                 let p = self.temp(opt.clone());
                 self.push(
@@ -2177,14 +2302,17 @@ impl<'a> Lower<'a> {
                 len,
                 old,
             } => {
-                let a = self.operand(alloc, out);
-                let o = old.as_ref().map(|o| self.operand(o, out));
-                let (v, n) = if o.is_some() {
-                    let n = self.operand(len, out);
-                    (self.operand(value, out), n)
-                } else {
-                    let v = self.operand(value, out);
-                    (v, self.operand(len, out))
+                let (a, o, v, n) = match old {
+                    Some(old) => {
+                        let ops = self.operands(&[&**alloc, &**old, &**len, &**value], out);
+                        let [a, o, n, v] = ops.try_into().unwrap();
+                        (a, Some(o), v, n)
+                    }
+                    None => {
+                        let ops = self.operands(&[&**alloc, &**value, &**len], out);
+                        let [a, v, n] = ops.try_into().unwrap();
+                        (a, None, v, n)
+                    }
                 };
                 let Type::ErrorUnion(_, slice) = &e.ty else {
                     unreachable!()
@@ -2262,9 +2390,11 @@ impl<'a> Lower<'a> {
                 pieces,
                 args,
             } => {
-                let args = args
-                    .iter()
-                    .map(|a| (self.operand(a, out), a.ty.clone()))
+                let ops = self.operands(&args.iter().collect::<Vec<_>>(), out);
+                let args = ops
+                    .into_iter()
+                    .zip(args)
+                    .map(|(o, a)| (o, a.ty.clone()))
                     .collect();
                 Rvalue::Log {
                     prefix: *prefix,
@@ -2310,8 +2440,7 @@ impl<'a> Lower<'a> {
             } if matches!(lhs.ty, Type::Struct(_))
                 || (matches!(lhs.ty, Type::Optional(_)) && !is_ptr_optional(&lhs.ty)) =>
             {
-                let l = self.operand(lhs, out);
-                let r = self.operand(rhs, out);
+                let [l, r] = self.pair(lhs, rhs, out);
                 let (a, b) = (self.spill(l, &lhs.ty, out), self.spill(r, &lhs.ty, out));
                 let eq = self.equal(a, b, &lhs.ty, out);
                 if *op == BinOp::Eq {
@@ -2321,8 +2450,7 @@ impl<'a> Lower<'a> {
                 }
             }
             TExprKind::Binary { op, lhs, rhs } => {
-                let l = self.operand(lhs, out);
-                let r = self.operand(rhs, out);
+                let [l, r] = self.pair(lhs, rhs, out);
                 Rvalue::Binary {
                     op: *op,
                     lhs: l,
@@ -2384,9 +2512,13 @@ impl<'a> Lower<'a> {
                     Type::CPtr(el) => (Len::Unchecked, (**el).clone()),
                     _ => unreachable!(),
                 };
-                let base = self.place(base, out);
+                let mut base = self.place(base, out);
+                let calls = |x: &Option<Box<TExpr>>| x.as_deref().is_some_and(has_call);
+                if calls(lo) || calls(hi) {
+                    self.hold_indices(&mut base, out);
+                }
                 let lo = match lo {
-                    Some(x) => self.operand(x, out),
+                    Some(x) => self.held(x, calls(hi), out),
                     None => Operand::Int(0, IntTy::Usize),
                 };
                 let hi = hi.as_ref().map(|x| self.operand(x, out));
@@ -2418,10 +2550,7 @@ impl<'a> Lower<'a> {
                     unreachable!()
                 };
                 // Evaluate in source order, then arrange in declaration order.
-                let mut ops: Vec<(usize, Operand)> = inits
-                    .iter()
-                    .map(|(i, x)| (*i, self.operand(x, out)))
-                    .collect();
+                let mut ops = self.fields(inits, out);
                 ops.sort_by_key(|(i, _)| *i);
                 Rvalue::StructLit {
                     name: name.clone(),
@@ -2432,10 +2561,7 @@ impl<'a> Lower<'a> {
                 let Type::Enum(name) = &e.ty else {
                     unreachable!()
                 };
-                let mut ops: Vec<(usize, Operand)> = fields
-                    .iter()
-                    .map(|(i, x)| (*i, self.operand(x, out)))
-                    .collect();
+                let mut ops = self.fields(fields, out);
                 ops.sort_by_key(|(i, _)| *i);
                 Rvalue::Variant {
                     enum_name: name.clone(),
@@ -2465,7 +2591,7 @@ impl<'a> Lower<'a> {
                 }
             }
             TExprKind::ArrayLit(elems) => {
-                let elems = elems.iter().map(|x| self.operand(x, out)).collect();
+                let elems = self.operands(&elems.iter().collect::<Vec<_>>(), out);
                 Rvalue::ArrayLit {
                     ty: e.ty.clone(),
                     elems,

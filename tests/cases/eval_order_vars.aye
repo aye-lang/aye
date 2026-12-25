@@ -1,0 +1,139 @@
+// Evaluation order is left to right, for variables too: an expression that
+// reads a variable has its value from before a call later in the same
+// expression changes it.
+
+struct Two { a: usize, b: usize }
+
+enum Pick {
+    Both { a: usize, b: usize }
+    None
+}
+
+var turn: usize = 1
+
+fn next() usize {
+    turn += 1
+    return turn
+}
+
+interface Sink {
+    fn put(self: *mut Self, a: usize, b: usize)
+}
+
+struct Printer {
+    n: usize
+
+    fn put(self: *mut Self, a: usize, b: usize) {
+        self.n += 1
+        show(a, b)
+    }
+}
+
+fn show(a: usize, b: usize) {
+    @print(a)
+    @print(" ")
+    @println(b)
+}
+
+fn bump(i: *mut usize) usize {
+    i.* += 1
+    return 7
+}
+
+fn far(i: *mut usize) usize {
+    i.* = 1000000
+    return 7
+}
+
+fn cut(s: *mut []u8) usize {
+    s.* = "ab"
+    return 7
+}
+
+fn length(s: []u8, n: usize) usize {
+    return s.len
+}
+
+pub fn main() {
+    // arguments: of a function, a function value and a method of a `dyn`
+    var i: usize = 0
+    show(i, bump(&mut i))
+    let f: fn(usize, usize) = show
+    f(i, bump(&mut i))
+    var p = Printer { n: 0 }
+    let d: dyn Sink = &mut p
+    d.put(i, bump(&mut i))
+    show(i, i)
+    var s: []u8 = "abcd"
+    @println(length(s, cut(&mut s)))
+
+    // operands
+    var m: usize = 5
+    @println(m + bump(&mut m))
+    @println(m < bump(&mut m))
+    @println(m == bump(&mut m))
+    m += bump(&mut m)
+    @println(m)
+
+    // fields, payloads and elements
+    var k: usize = 0
+    let t = Two { a: k, b: bump(&mut k) }
+    show(t.a, t.b)
+    let both = Pick.Both { a: k, b: bump(&mut k) }
+    match both {
+        .Both { a, b } => show(a, b)
+        .None => {}
+    }
+    let xs = [3]usize{k, bump(&mut k), k}
+    show(xs[0], xs[2])
+
+    // bounds of a slice and of a range
+    let digits: []u8 = "0123456789"
+    var lo: usize = 1
+    @println(digits[lo..bump(&mut lo)])
+
+    // what is indexed is found after the index: `cut` has made `s` "ab"
+    s = "abcd"
+    @println(s[cut(&mut s) - 6..])
+
+    var from: usize = 5
+    for n in from..bump(&mut from) {
+        @println(n)
+    }
+
+    // the row that a loop walks, and the target of a compound assignment
+    let grid = [2][3]usize{[3]usize{1, 2, 3}, [3]usize{4, 5, 6}}
+    var row: usize = 0
+    for v in grid[row] {
+        row = 1
+        @print(v)
+    }
+    @println(row)
+    var sums = [3]usize{100, 200, 300}
+    var at: usize = 0
+    sums[at] += bump(&mut at)
+    show(sums[0], sums[1])
+    show(grid[at][bump(&mut at) - 5], at)
+
+    // a block that assigns the variable
+    var b: usize = 3
+    let none: ?usize = null
+    show(b, none orelse {
+        b = 9
+        b
+    })
+
+    // the index of the target: a call that changes it does not move the
+    // write, which would also miss the bounds check
+    var a = [4]usize{0, 0, 0, 0}
+    var x: usize = 1
+    a[x] = bump(&mut x)
+    a[x] = far(&mut x)
+    show(a[1], a[2])
+    @println(x)
+
+    // a global variable
+    show(turn, next())
+    a[turn] = next()
+    show(a[2], turn)
+}

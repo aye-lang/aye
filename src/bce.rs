@@ -195,26 +195,11 @@ fn join(a: Facts, b: Facts, bools: &[bool]) -> Facts {
     out
 }
 
-/// Does assigning `p` write the storage of `p.local` (not memory that a
-/// pointer or a slice in it points to)?
-fn in_storage(p: &Place) -> bool {
-    !p.proj.iter().any(|j| {
-        matches!(
-            j,
-            Proj::Deref
-                | Proj::Index {
-                    len: Len::Slice | Len::Unchecked,
-                    ..
-                }
-        )
-    })
-}
-
 /// The locals whose storage `b` assigns.
 fn assigned(b: &Block, out: &mut HashSet<LocalId>) {
     for s in b {
         match &s.kind {
-            StmtKind::Assign(p, _) if in_storage(p) => {
+            StmtKind::Assign(p, _) if p.in_storage() => {
                 out.insert(p.local);
             }
             StmtKind::If { then, els, .. } => {
@@ -234,12 +219,12 @@ fn assigned(b: &Block, out: &mut HashSet<LocalId>) {
 /// Mark the locals whose storage `b` takes the address of.
 fn escaped(b: &Block, out: &mut [bool]) {
     let rv = |rv: &Rvalue, out: &mut [bool]| match rv {
-        Rvalue::AddrOf(p) if in_storage(p) => out[p.local] = true,
+        Rvalue::AddrOf(p) if p.in_storage() => out[p.local] = true,
         Rvalue::Slice {
             base,
             len: Len::Array(_) | Len::Lanes(_),
             ..
-        } if in_storage(base) => out[base.local] = true,
+        } if base.in_storage() => out[base.local] = true,
         _ => {}
     };
     for s in b {
@@ -592,7 +577,7 @@ impl Pass<'_> {
                 } else {
                     vec![]
                 };
-                if in_storage(place) {
+                if place.in_storage() {
                     f.kill(place.local);
                 }
                 for x in new {
