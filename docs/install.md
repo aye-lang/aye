@@ -59,12 +59,11 @@ On an older Linux (glibc before 2.39) build from source (below).
 
 To share the same package version across machines, add a URL dependency on the
 release asset `aye-kit-image-<version>.tar.gz` or
-`aye-kit-tensor-<version>.tar.gz`. For example,
-replace both occurrences of `VERSION` below with the kit release number.
+`aye-kit-tensor-<version>.tar.gz`. The image package of 0.2.0, for example:
 
 ```toml
 [deps]
-image = { url = "https://github.com/aye-lang/aye/releases/download/vVERSION/aye-kit-image-VERSION.tar.gz" }
+image = { url = "https://github.com/aye-lang/aye/releases/download/v0.2.0/aye-kit-image-0.2.0.tar.gz" }
 ```
 
 Run `aye check` and compare the SHA-256 in `aye.lock` with the package's
@@ -72,7 +71,7 @@ line in the release's `SHA256SUMS`. Commit `aye.toml` and `aye.lock`.
 
 ## Kit examples
 
-The first kit release includes four runnable examples. With the
+Releases from 0.2.0 on include four runnable examples. With the
 one-line installer, set `lib="${AYE_HOME:-$HOME/.aye}/lib/aye"`.
 For a manually unpacked tarball, use its `lib/aye` directory.
 
