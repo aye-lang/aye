@@ -18,12 +18,20 @@ on:
         description: release tag to install (empty for the latest)
         type: string
         default: ''
+      check_kit:
+        description: run the four examples in a kit release
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       version:
         description: release tag to install (empty for the latest)
         type: string
         default: ''
+      check_kit:
+        description: run the four examples in a kit release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -76,3 +84,17 @@ jobs:
           printf 'pub fn main() { @println("hi") }\n' > hello.aye
           out=$(aye run hello.aye)
           [ "$out" = hi ] || { echo "aye run hello.aye printed '$out'" >&2; exit 1; }
+      - if: ${{ inputs.check_kit && runner.os == 'Linux' }}
+        run: sudo apt-get install -y --no-install-recommends libclang-dev libsqlite3-dev libturbojpeg0-dev pkg-config
+      - if: ${{ inputs.check_kit && runner.os == 'macOS' }}
+        run: brew install jpeg-turbo pkg-config
+      - if: ${{ inputs.check_kit }}
+        run: sh scripts/release/kit-smoke.sh "$AYE_HOME"
+      - if: ${{ inputs.check_kit }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: ${{ inputs.check_kit }}
+        run: |
+          version=$("$AYE_HOME/bin/aye" --version | awk '{print $2}')
+          python3 scripts/release/kit-url-smoke.py "$AYE_HOME/bin/aye" "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version"

@@ -12,6 +12,7 @@ pub mod driver;
 pub mod fetch;
 pub mod fmt;
 pub mod lexer;
+mod list_views;
 pub mod lsp;
 pub mod manifest;
 pub mod module;

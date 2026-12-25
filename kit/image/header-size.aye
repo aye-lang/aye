@@ -1,0 +1,24 @@
+/// The width and height `decode` gives for `data` (as shown, after the EXIF turn), read from the header with no allocation; Invalid or Unsupported where `decode` says so of the header. The one difference: a JPEG of more than 256 MiB decoded, which `decode` returns at 1/2, 1/4 or 1/8, has its full size here.
+/// A size is no promise that `decode` succeeds: the body can still be
+/// malformed or cut short (Invalid), or need working buffers past the
+/// 256 MiB cap (Unsupported). It is the size to give `fit` before a
+/// `decodeScaled`, whose result is not the full size; `thumbnail` does
+/// both. A JPEG's EXIF orientation is honored wherever `decode` finds it,
+/// so a JPEG's markers are walked to its end (no pixel is decoded).
+pub fn dimensions(data: []u8) ImageError!Size {
+    let format = sniff(data)
+
+    if format == Format.Png {
+        return pngSize(data)
+    }
+
+    if format == Format.Gif {
+        return gifSize(data)
+    }
+
+    if format == Format.Jpeg {
+        return jpegSize(data)
+    }
+
+    return ImageError.Unsupported
+}

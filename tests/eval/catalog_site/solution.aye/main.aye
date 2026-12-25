@@ -1,0 +1,66 @@
+import std
+import std.heap.General
+import std.mem.Allocator
+import std.text.Builder
+import web.Html
+
+fn start(page: *mut Html, title: []u8) !void {
+    try page.raw("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>")
+    try page.text(title)
+    try page.raw("</title></head><body><h1>")
+    try page.text(title)
+    try page.raw("</h1>")
+}
+
+fn write(path: []u8, page: *Html) !void {
+    let file = try std.fs.create(path)
+    defer file.close()
+    try file.write(page.bytes())
+}
+
+fn generate(alloc: Allocator, input: []u8) !void {
+    var index = Html { buf: Builder.init(alloc), islands: false }
+    defer index.buf.deinit()
+    var detail = Html { buf: Builder.init(alloc), islands: false }
+    defer detail.buf.deinit()
+    var filename = Builder.init(alloc)
+    defer filename.deinit()
+    try start(&mut index, "Field guide")
+    try index.raw("<ul>")
+    var rows = std.text.split(input, "\n")
+    while rows.next() |row| {
+        if row.len == 0 { continue }
+        var fields = std.text.split(row, "\t")
+        let slug = fields.next() orelse return
+        let title = fields.next() orelse return
+        let description = fields.next() orelse return
+        filename.clear()
+        try filename.append(slug)
+        try filename.append(".html")
+        try index.raw("<li><a href=\"")
+        try index.raw(filename.bytes())
+        try index.raw("\">")
+        try index.text(title)
+        try index.raw("</a></li>")
+        detail.buf.clear()
+        try start(&mut detail, title)
+        try detail.raw("<p>")
+        try detail.text(description)
+        try detail.raw("</p><a href=\"index.html\">Field guide</a></body></html>")
+        try write(filename.bytes(), &detail)
+    }
+    try index.raw("</ul></body></html>")
+    try write("index.html", &index)
+}
+
+pub fn main() !void {
+    var general = General.init()
+    defer general.deinit()
+    let alloc = general.allocator()
+    let args = try std.os.args(alloc)
+    defer alloc.free(args)
+    if args.len != 2 { std.os.exit(2) }
+    let input = try std.fs.readFile(alloc, args[1])
+    defer alloc.free(input)
+    try generate(alloc, input)
+}

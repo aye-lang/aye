@@ -1,0 +1,21 @@
+import std.list.List
+import std.testing
+
+error Changed { Stop, OutOfMemory }
+
+fn growAndFail(xs: *mut List(i64)) Changed!void {
+    try xs.append(3)
+    return Changed.Stop
+}
+
+test "a helper can grow before returning an error" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(1)
+    let old = xs.items()
+    growAndFail(&mut xs) catch {
+        @expectEqual(1, old[0])
+    }
+}
+
+pub fn main() {}

@@ -1,0 +1,108 @@
+fn oracleNN(a: []f32, b: []f32, out: []mut f32, m: usize, k: usize, n: usize) {
+    for i in 0..m {
+        let o = out[i * n..(i + 1) * n]
+        for j in 0..n {
+            o[j] = 0.0
+        }
+        for p in 0..k {
+            let aip = a[i * k + p]
+            let brow = b[p * n..(p + 1) * n]
+            for j in 0..n {
+                o[j] += aip * brow[j]
+            }
+        }
+    }
+}
+
+fn oracleTN(a: []f32, g: []f32, out: []mut f32, m: usize, k: usize, n: usize) {
+    for p in 0..m {
+        let grow = g[p * n..(p + 1) * n]
+        for i in 0..k {
+            let api = a[p * k + i]
+            let o = out[i * n..(i + 1) * n]
+            for j in 0..n {
+                o[j] += api * grow[j]
+            }
+        }
+    }
+}
+
+fn oracleNT(g: []f32, b: []f32, out: []mut f32, m: usize, n: usize, k: usize) {
+    for i in 0..m {
+        let grow = g[i * n..(i + 1) * n]
+        for j in 0..k {
+            let brow = b[j * n..(j + 1) * n]
+            var s: f32 = 0.0
+            for p in 0..n {
+                s += grow[p] * brow[p]
+            }
+            out[i * k + j] += s
+        }
+    }
+}
+
+fn checkKernelValues(actual: []f32, expected: []f32) {
+    for j in 0..actual.len {
+        let delta = actual[j] - expected[j]
+        let scale = if expected[j] < 0.0 { -expected[j] } else { expected[j] }
+        let bound = if scale > 1.0 { scale * 1e-5 } else { 1e-5 }
+        @expect(delta >= -bound && delta <= bound)
+    }
+}
+
+fn compareKernels(t: *mut Tape, m: usize, k: usize, n: usize) TensorError!void {
+    t.reset()
+    let a = try stepFloats(t, m * k)
+    let b = try stepFloats(t, k * n)
+    let g = try stepFloats(t, m * n)
+    for i in 0..a.len {
+        a[i] = ((i % 23) as f32 - 11.0) / 13.0
+    }
+    for i in 0..b.len {
+        b[i] = ((i % 29) as f32 - 13.0) / 19.0
+    }
+    for i in 0..g.len {
+        g[i] = ((i % 19) as f32 - 7.0) / 11.0
+    }
+    let nn = try stepFloats(t, m * n)
+    let nnRef = try stepFloats(t, m * n)
+    for i in 0..nn.len {
+        nn[i] = -1.25
+    }
+    matmulKernel(a, b, nn, m, k, n)
+    oracleNN(a, b, nnRef, m, k, n)
+    checkKernelValues(nn, nnRef)
+    let tn = try stepFloats(t, k * n)
+    let tnRef = try stepFloats(t, k * n)
+    for i in 0..tn.len {
+        tn[i] = 2.25
+        tnRef[i] = 2.25
+    }
+    matmulAddTN(a, g, tn, m, k, n)
+    oracleTN(a, g, tnRef, m, k, n)
+    checkKernelValues(tn, tnRef)
+    let nt = try stepFloats(t, m * k)
+    let ntRef = try stepFloats(t, m * k)
+    for i in 0..nt.len {
+        nt[i] = -0.75
+        ntRef[i] = -0.75
+    }
+    try matmulAddNT(t, g, b, nt, m, n, k)
+    oracleNT(g, b, ntRef, m, n, k)
+    checkKernelValues(nt, ntRef)
+}
+
+test "matmul kernels: NN, TN, NT on all tails and training shapes" {
+    var t = Tape.init(@testAllocator())
+    defer t.deinit()
+    for m in 1..18 {
+        for n in 1..18 {
+            for k in 1..18 {
+                try compareKernels(&mut t, m, k, n)
+            }
+        }
+    }
+    try compareKernels(&mut t, 64, 128, 128)
+    try compareKernels(&mut t, 128, 64, 10)
+    try compareKernels(&mut t, 13, 17, 31)
+}

@@ -1,0 +1,43 @@
+// `Param`: a trainable matrix and its gradient.
+import std.math
+import std.mem.Allocator
+
+/// A trainable matrix of `rows` x `cols` f32 with its gradient; owns both. Free with `p.deinit(alloc)`.
+pub struct Param {
+    rows: usize
+    cols: usize
+    /// Row by row, `rows * cols` values: read and write it freely between steps.
+    value: []mut f32
+    /// Summed by every `backward` since the last optimizer step, which zeroes it.
+    grad: []mut f32
+
+    /// Values uniform in +-1/sqrt(rows) (PyTorch's default for a layer of `rows` inputs), gradient 0. Invalid if a side is 0.
+    pub fn init(alloc: Allocator, rows: usize, cols: usize, rng: *mut Rng) TensorError!Param {
+        if rows == 0 || cols == 0 {
+            return TensorError.Invalid
+        }
+        // rows * cols * 4 bytes must not wrap; no allocator gives that much.
+        if cols > ~(0 as usize) / 4 / rows {
+            return TensorError.OutOfMemory
+        }
+        let n = rows * cols
+        let value = alloc.alloc(0.0 as f32, n) catch |e| {
+            return TensorError.OutOfMemory
+        }
+        errdefer alloc.free(value)
+        let grad = alloc.alloc(0.0 as f32, n) catch |e| {
+            return TensorError.OutOfMemory
+        }
+        let bound = (1.0 / math.sqrt(rows as f64)) as f32
+        for i in 0..n {
+            value[i] = rng.uniform(-bound, bound)
+        }
+        return Param { rows: rows, cols: cols, value: value, grad: grad }
+    }
+
+    /// Frees the value and the gradient with the allocator that made them.
+    pub fn deinit(self: *mut Self, alloc: Allocator) {
+        alloc.free(self.value)
+        alloc.free(self.grad)
+    }
+}

@@ -1,0 +1,88 @@
+// The size of a JPEG as `decodeJpegScaled` shows it at full scale: its
+// markers walked as that loop walks them, to EOI or the end, so an EXIF
+// orientation anywhere turns it as it turns the image. Entropy-coded data
+// is skipped byte by byte: inside it a 0xFF is followed by 0x00 (a
+// stuffed byte) or a restart marker, which are passed over.
+fn jpegSize(data: []u8) ImageError!Size {
+    if data.len < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return ImageError.Invalid
+    }
+
+    var pos: usize = 2
+    var orientation: u8 = 1
+    var size = Size { width: 0, height: 0 }
+    var has_frame = false
+    var has_scan = false
+
+    while pos < data.len {
+        if data[pos] != 0xFF {
+            pos += 1
+
+            continue
+        }
+
+        while pos < data.len && data[pos] == 0xFF {
+            pos += 1
+        }
+
+        if pos >= data.len {
+            break
+        }
+
+        let m = data[pos]
+
+        pos += 1
+
+        if m == 0xD9 {
+            break
+        }
+
+        if m == 0x00 || m == 0x01 || m == 0xD8 || (m >= 0xD0 && m <= 0xD7) {
+            continue
+        }
+
+        if data.len - pos < 2 {
+            return ImageError.Invalid
+        }
+
+        let seg = (data[pos] as usize << 8) | data[pos + 1] as usize
+
+        if seg < 2 || seg > data.len - pos {
+            return ImageError.Invalid
+        }
+
+        let body = data[pos + 2..pos + seg]
+
+        pos += seg
+
+        if m == 0xC0 || m == 0xC1 || m == 0xC2 {
+            if has_frame {
+                return ImageError.Invalid
+            }
+
+            size = try jpegFrameSize(body)
+            has_frame = true
+        } else if m >= 0xC3 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC {
+            // Lossless, hierarchical, arithmetic coding.
+            return ImageError.Unsupported
+        } else if m == 0xE1 && orientation == 1 {
+            orientation = jpegExifOrientation(body)
+        } else if m == 0xDA {
+            if !has_frame {
+                return ImageError.Invalid
+            }
+
+            has_scan = true
+        }
+    }
+
+    if !has_scan {
+        return ImageError.Invalid
+    }
+
+    if orientation >= 5 {
+        return Size { width: size.height, height: size.width }
+    }
+
+    return size
+}

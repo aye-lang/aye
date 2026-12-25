@@ -149,11 +149,27 @@ find and fix errors, `aye test` runs `test` blocks, `aye fmt` formats, and
 
 A tour of the language is being written; it will be linked here.
 
-## Status
+## Core compatibility
 
-Aye is pre-1.0: the language and std still change, and there is no
-stability promise yet. There are no tagged releases yet. The roadmap is
-[`docs/plan.md`](docs/plan.md).
+Beginning with the first kit release, the following rules hold throughout
+the 0.x series.
+
+- `let` binds an immutable name and `var` binds a mutable one.
+- Storage allocated through an `Allocator` is released through that
+  allocator or its owning arena. A borrowed pointer or slice is valid
+  only while the underlying storage remains valid and in place.
+- Optional values and errors stay explicit. A caller unwraps a `?T`
+  and handles or propagates an `E!T`.
+- `extern struct`, `extern union` and `extern fn` retain the platform C
+  layout and calling convention for C-compatible types.
+- A diagnostic code keeps its meaning. A retired code stays reserved.
+
+A patch release preserves source compatibility for documented core
+programs on the same supported target. A compiler correction can reject
+code that broke a documented rule. Other pre-1.0 language and package
+API changes that require source edits go in a minor release, with the
+migration in the changelog. See the [changelog](CHANGELOG.md) and
+[roadmap](docs/plan.md).
 
 ## License
 

@@ -843,7 +843,7 @@ pub fn main() {
 }
 E0050 = 50 {
     "missing return",
-    "A function with a return type must end every path with `return`.",
+    "A function with a return value cannot fall through. Return a value on each path that comes back; a final `while true` with no break targeting it never falls through.",
     r#"fn sign(x: i32) i32 {
     if x < 0 {
         return -1
@@ -2693,7 +2693,7 @@ pub fn main() {
 }
 E0125 = 125 {
     "`noreturn` function that returns",
-    "A function declared `noreturn` never comes back to its caller, so a call to it ends a block like `return`. Its body must not reach its end or a `return`: end every path with a call to another `noreturn` function (such as `std.os.exit`) or `unreachable`.",
+    "A function declared `noreturn` never comes back to its caller, so a call to it ends a block like `return`. Its body must not reach its end or a `return`: a `noreturn` call, `unreachable` or a `while true` loop with no break targeting it ends the path.",
     r#"fn die(msg: []u8) noreturn {
     @println(msg)
 }
@@ -2885,6 +2885,34 @@ pub fn two() i64 {
 // file: main.aye
 pub fn main() {
     @println("hello")
+}
+"#,
+}
+E0131 = 131 {
+    "stale List storage",
+    "A local slice or pointer into a List is used after a call that can grow the same List. Keep an index, then obtain the slice or pointer again after the call.",
+    r#"import std.list.List
+import std.testing
+
+test "items after append" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(1)
+    let items = xs.items()
+    try xs.append(2)
+    @expectEqual(1, items[0])
+}
+"#,
+    r#"import std.list.List
+import std.testing
+
+test "items after append" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(1)
+    try xs.append(2)
+    let items = xs.items()
+    @expectEqual(1, items[0])
 }
 "#,
 }

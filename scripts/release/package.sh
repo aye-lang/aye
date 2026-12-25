@@ -13,7 +13,11 @@
 #     lib/aye/std/     std's sources, for reading and for `aye lsp`'s
 #                      go-to-definition (src/lsp/nav.rs finds them
 #                      beside bin/)
-#     README.md, LICENSE-MIT, LICENSE-APACHE, INSTALL.txt
+#     lib/aye/kit/     the packages image and tensor, and the examples
+#                      sqlite-value, thumb and train
+#     lib/aye/framework/   the web framework and its examples
+#     README.md, CHANGELOG.md, LICENSE-MIT, LICENSE-APACHE, INSTALL.txt,
+#     docs/install.md
 #
 # so it works unpacked anywhere; put bin/ on PATH.
 set -eu
@@ -36,8 +40,26 @@ dir=$stage/$name
 mkdir -p "$dir/bin" "$dir/lib/aye"
 cp "$bin" "$dir/bin/aye"
 chmod 755 "$dir/bin/aye"
-cp -R "$root/std" "$dir/lib/aye/std"
-cp "$root/README.md" "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$dir/"
+# The files git tracks, not the directories: a checkout that has run the
+# tests also holds their output, and framework/examples/pages/.web/ links to
+# the path of the checkout.
+git -C "$root" ls-files -z -- std kit framework > "$stage/files"
+tar -cf "$stage/files.tar" -C "$root" --null -T "$stage/files"
+tar -xf "$stage/files.tar" -C "$dir/lib/aye"
+for example in thumb train; do
+    case $example in
+        thumb) package=image ;;
+        train) package=tensor ;;
+    esac
+    dest="$dir/lib/aye/kit/examples/$example"
+    mkdir -p "$dest"
+    cp "$root/tests/eval/$example/solution.aye/"*.aye "$dest/"
+    printf 'name = "%s"\n\n[deps]\n%s = { path = "../../%s" }\n' \
+        "$example" "$package" "$package" > "$dest/aye.toml"
+done
+cp "$root/README.md" "$root/CHANGELOG.md" "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$dir/"
+mkdir "$dir/docs"
+cp "$root/docs/install.md" "$dir/docs/"
 cat > "$dir/INSTALL.txt" <<TXT
 $("$bin" --version)
 
@@ -52,7 +74,7 @@ aye compiles through clang, which must be installed:
     Fedora:         sudo dnf install clang
     Arch:           sudo pacman -S clang
 
-Then: aye run hello.aye. See docs/install.md in the repository.
+See docs/install.md for the four kit examples under lib/aye.
 TXT
 (cd "$stage" && tar -czf "$out/$name.tar.gz" "$name")
 echo "$out/$name.tar.gz"

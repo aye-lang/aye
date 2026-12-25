@@ -130,6 +130,9 @@ done
 
 "$home/bin/aye" --version >/dev/null 2>&1 || die "$home/bin/aye does not run on this system. $from_source"
 say "installed $("$home/bin/aye" --version)"
+if [ -d "$home/lib/aye/kit" ]; then
+    say "kit packages and examples: $home/lib/aye/kit"
+fi
 
 # PATH: say what to add, do not edit profiles.
 case :${PATH}: in
