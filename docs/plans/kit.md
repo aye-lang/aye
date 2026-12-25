@@ -52,14 +52,14 @@ Decided the same day:
 - **K6 release.** A tagged release with the kit, and a written promise
   of what does not change in the core language.
 
-## State now (2026-12-24)
+## State now (2026-12-25)
 
-The integration pull request of this date brings the work of 2026-12-04
-into `main`: the eight open branches (#53 to #60), merged one by one, and
-what that day's candidate held beyond them, which no branch had (a patch in
-the git blob 0795469): E0131, the website task `catalog_site`, the Go, Rust
-and Zig references of `train`, the release scripts and the core
-compatibility promise.
+v0.2.0 is out, the first release with the kit. The work of 2026-12-04 came
+into `main` for it (#64): the eight open branches (#53 to #60), merged one
+by one, and what that day's candidate held beyond them, which no branch had
+(a patch in the git blob 0795469): E0131, the website task `catalog_site`,
+the Go, Rust and Zig references of `train`, the release scripts and the
+core compatibility promise.
 
 | Criterion | Holds | Left |
 |---|---|---|
@@ -68,13 +68,13 @@ compatibility promise.
 | K3 | a leak on an out-of-memory path (`std.testing.checkAllocationFailures`); a local `items()` view used after `append` or `insert` (E0131) | every other stale pointer: the finding of 2026-12-24 below |
 | K4 | done (#46) | |
 | K5 | the four programs, which a release carries and `scripts/release/kit-smoke.sh` runs: `kit/examples/sqlite-value`, `framework/examples/hello`, and the Aye solutions of `thumb` and `train` | |
-| K6 | the promise (README, "Core compatibility") and the release scripts | the version, the tag, and the check of the published archives (`install.yml` with `check_kit`) |
+| K6 | done: v0.2.0 (the tag is on 2fe25b1) has the kit in its four archives and `image` and `tensor` as URL packages; `install.yml` installed it on Linux and macOS and ran the four programs; the promise is in the README, "Core compatibility" | |
 
-Proposed next, in this order: P7, the release (the list of 2026-12-04 had
-the two steps of "Open in `kit/image`" before it); the rest of K3, starting
-with what `aye test` under AddressSanitizer costs; P6.S12 together with the
-agent runs of `catalog_site`; then P6.S13, which decides the language
-findings of both packages.
+Proposed next, in this order: the rest of K3, starting with what `aye test`
+under AddressSanitizer costs; P6.S12 together with the agent runs of
+`catalog_site`; then P6.S13, which decides the language findings of both
+packages. Also open: the two steps of "Open in `kit/image`", which the list
+of 2026-12-04 had before the release.
 
 The rest of this section was written at the hand-over of 2026-12-04. What
 the cards further down do not say about the steps already done, and the
@@ -199,7 +199,7 @@ measured, 62.8 MB against 39.7 to 60.2), and a dynamic-Huffman deflate for
 | P4 | K4: transitive dependencies | done 2026-12-04 (#46, 4ef6213): P4.S1 the design (`docs/decisions.md`, "Dependencies of dependencies (K4)"), then on branch `transitive-deps` P4.S2 1e2eb46, P4.S3 94dc8f8, P4.S4 70c590b, P4.S5 a4576d5, P4.S6 984244a, P4.S7 e50fc4f, P4.S7b c131f00, P4.S8 1683a15, P4.S9 the documents |
 | P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | S2 to S12b done 2026-12-04 (#55), in `main` with the pull request of 2026-12-24; the design is P5.S1 (`docs/decisions.md`, "The image package (P5)"), cards below |
 | P6 | backprop slice: the kit package `tensor` (dense f32 rank-2 tensors, reverse-mode autodiff on a tape, Adam, an Aye `simd` matmul kernel; no BLAS by default) and K2 for the backprop domain (`train`, against Go, Rust, Zig, PyTorch and NumPy on CPU) | S2 to S11 done 2026-12-04 (#57 to S9), in `main` with the pull request of 2026-12-24; open: S12 (the agent runs), S13, and S13b if S13 says so; the design is P6.S1 (#50 1f89eef; `docs/decisions.md`, "The tensor package (P6)"), cards below |
-| P7 | K6: release | the scripts, the package archives and the promise are in (2026-12-24); open: the release itself |
+| P7 | K6: release | done 2026-12-25: v0.2.0 (#64 the scripts, the package archives and the promise; #67 the version and the changelog) |
 | P8 | K3: trust | P8.S1 done 2026-12-04 (#48 78dbc67: std.testing.FailingAllocator and checkAllocationFailures); P8.S2 done the same day: E0131; open: the stale pointers that E0131 does not follow |
 | P9 | fixes from an outside review (2026-12-04) | done 2026-12-04 (#49, 932e4ab): `aye test --filter` no longer hides a module that does not compile; `&&` and `\|\|` short-circuit in top-level constants; `-2^63` as a float converts to `i64`; `--json` prints JSON when a command fails before compiling |
 

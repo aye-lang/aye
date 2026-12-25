@@ -81,7 +81,7 @@ performance mode (new cards from downstream needs or measurements).
 
 | Lane | Priority | Current phase | Next step | Runs where |
 |---|---|---|---|---|
-| Kit ([`plans/kit.md`](plans/kit.md)) | 1, since 2026-12-03 | the four domains have a program each (K5, 2026-12-24) | P7, the release; then the rest of K3 and P6.S12 | cloud sessions; merges by PR from the main session |
+| Kit ([`plans/kit.md`](plans/kit.md)) | 1, since 2026-12-03 | the four domains have a program each (K5), and v0.2.0 carries them (K6, 2026-12-25) | the rest of K3, then P6.S12 | cloud sessions; merges by PR from the main session |
 | Aye language ([`plans/aye.md`](plans/aye.md)) | 1, most slots | O1–O13 hold (2026-10-14); backlog empty | maintenance; cards from downstream needs | cloud routines; local Mac for macOS-only PRs |
 | Browser ([`plans/dweller.md`](plans/dweller.md)) | 2, maintenance | P8 split done (P8.1 to P8.3): `aye-lang/dweller` repo; downstream check | CI job `downstream` runs `scripts/downstream.sh` on every src/ or std/ change; resumes in the dweller repo | local (archives in `target/sites/`, screenshots) |
 | Framework ([`plans/framework.md`](plans/framework.md)) | 3, one slice | resumed 2026-10-11 (O6–O9 hold) | F3 (dev server) done 2026-10-11; F4 islands next (F4.1 spike first) | local or cloud |

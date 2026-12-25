@@ -7,16 +7,6 @@ may still change between minor versions.
 
 ## [Unreleased]
 
-### Standard library
-
-- `std.http.Server` no longer cuts off a large response to a client that
-  reads slowly but steadily. On Linux it closed the connection when the
-  client had not taken about a third of the send buffer (up to 4 MiB)
-  within `idleMs`; now only when it took nothing in that time. `idleMs`
-  also counts from the response, not from the request, so a handler that
-  takes longer than `idleMs` no longer has its connection closed right
-  after it answers.
-
 ## [0.2.0] - 2026-12-25
 
 The first release with the kit: a package for images, a package that
@@ -117,6 +107,13 @@ No declaration of std was removed or changed, and an `aye.lock` written by
 - `std.fs.Stat` has `uid`, `gid` and `mode`.
 - The files and sockets that std opens are close-on-exec: a program that
   `std.process` spawns does not inherit them.
+- `std.http.Server` no longer cuts off a large response to a client that
+  reads slowly but steadily. On Linux it closed the connection when the
+  client had not taken about a third of the send buffer (up to 4 MiB)
+  within `idleMs`; now only when it took nothing in that time. `idleMs`
+  also counts from the response, not from the request, so a handler that
+  takes longer than `idleMs` no longer has its connection closed right
+  after it answers.
 
 ### Compiler
 

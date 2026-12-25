@@ -30,8 +30,25 @@ To release version X.Y.Z:
    relative link does not work: write whole URLs.
 5. Commit and merge. Wait until every job of the CI run has passed on that
    content, macOS included (a cancelled job has not), then push an
-   annotated tag `vX.Y.Z`.
+   annotated tag on that commit:
+
+   ```sh
+   git tag -a vX.Y.Z -m "Aye X.Y.Z" <commit> && git push origin vX.Y.Z
+   ```
+
+   A person does this step: a cloud agent session may push branches only,
+   and may not create or change a Release.
+
+   Do not create the Release on GitHub's website instead. That makes the
+   tag, but the empty Release is the latest one at once: `install.sh` fails
+   for everyone, and `release.yml` cannot publish under a name that is
+   taken. If it happened (0.2.0), delete the Release, keep the tag, and let
+   `release.yml` finish. Re-run its publish job if that has failed already.
 6. [`release.yml`](../../.github/workflows/release.yml) builds the tarballs
    and publishes the release. Its notes are the matching `## [X.Y.Z]`
    section ([`scripts/release/notes.sh`](../../scripts/release/notes.sh));
    with no such section the tag message is used instead.
+7. If a pull request was merged between the version and the tag, the tag has
+   it: move its line from `## [Unreleased]` to the version's section.
+8. Deploy the website ([`site/README.md`](../../site/README.md)). Until then
+   ayelang.dev serves the `install.sh` and the std reference it had.
