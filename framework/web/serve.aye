@@ -37,6 +37,7 @@ pub fn portArg(alloc: Allocator, fallback: u16) u16 {
     let args = os.args(alloc) catch |e| {
         return fallback
     }
+    defer alloc.free(args)
     var i: usize = 1
     while i + 1 < args.len {
         if text.eql(args[i], "--port") {
@@ -335,6 +336,10 @@ test "every error has its status" {
     @expectEqual(413, statusOf(Error.PayloadTooLarge))
     @expectEqual(500, statusOf(Error.OutOfMemory))
     @expectEqual(500, statusOf(Error.Internal))
+}
+
+test "portArg releases the argument list" {
+    _ = portArg(@testAllocator(), 8080)
 }
 
 test "an API error is JSON with the name and the status" {

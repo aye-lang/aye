@@ -1,0 +1,128 @@
+// Tests of `Param` (decision 4 of docs/decisions.md, "The tensor package
+// (P6)"): the initial values and gradient, a side of 0, and `deinit`
+// freeing both allocations, also when either fails.
+import std
+import std.math
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+
+test "Param: values within +-1/sqrt(rows), gradient 0" {
+    let a = @testAllocator()
+    var rng = Rng.init(1)
+    var p = try Param.init(a, 16, 10, &mut rng)
+    defer p.deinit(a)
+    @expectEqual(16 as usize, p.rows)
+    @expectEqual(10 as usize, p.cols)
+    @expectEqual(160 as usize, p.value.len)
+    @expectEqual(160 as usize, p.grad.len)
+    // 1/sqrt(16) = 0.25 exactly.
+    var negative: usize = 0
+    var distinct: usize = 0
+    for i in 0..p.value.len {
+        @expect(p.value[i] >= -0.25)
+        @expect(p.value[i] < 0.25)
+        @expectEqual(0.0 as f32, p.grad[i])
+        if p.value[i] < 0.0 {
+            negative += 1
+        }
+        if i > 0 && p.value[i] != p.value[i - 1] {
+            distinct += 1
+        }
+    }
+    @expect(negative > 50)
+    @expect(negative < 110)
+    @expect(distinct > 150)
+}
+
+test "Param: the bound follows rows, not cols" {
+    let a = @testAllocator()
+    var rng = Rng.init(2)
+    var p = try Param.init(a, 3, 200, &mut rng)
+    defer p.deinit(a)
+    let bound = (1.0 / math.sqrt(3.0)) as f32
+    var largest: f32 = 0.0
+    for i in 0..p.value.len {
+        @expect(p.value[i] >= -bound)
+        @expect(p.value[i] < bound)
+        let m = if p.value[i] < 0.0 { -p.value[i] } else { p.value[i] }
+        if m > largest {
+            largest = m
+        }
+    }
+    // 600 draws come close to the bound.
+    @expect(largest > bound * 0.95)
+}
+
+test "Param: the same seed gives the same values" {
+    let a = @testAllocator()
+    var r1 = Rng.init(9)
+    var r2 = Rng.init(9)
+    var p = try Param.init(a, 4, 5, &mut r1)
+    defer p.deinit(a)
+    var q = try Param.init(a, 4, 5, &mut r2)
+    defer q.deinit(a)
+    for i in 0..p.value.len {
+        @expectEqual(p.value[i], q.value[i])
+    }
+}
+
+test "Param: a side of 0 is Invalid" {
+    let a = @testAllocator()
+    var rng = Rng.init(1)
+    if Param.init(a, 0, 4, &mut rng) |p| {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Invalid)
+    }
+    if Param.init(a, 4, 0, &mut rng) |p| {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Invalid)
+    }
+}
+
+test "Param: a size that cannot be allocated is OutOfMemory" {
+    let a = @testAllocator()
+    var rng = Rng.init(1)
+    let huge = ~(0 as usize)
+    if Param.init(a, huge, 2, &mut rng) |p| {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.OutOfMemory)
+    }
+    if Param.init(a, 1 << 31, 1 << 31, &mut rng) |p| {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.OutOfMemory)
+    }
+}
+
+// The arguments of one `Param.init` call, for `checkAllocationFailures`.
+struct InitCall {
+    rows: usize
+    cols: usize
+}
+
+// `Param.init` then `deinit`, as `checkAllocationFailures` calls it; any
+// error but OutOfMemory fails the test.
+fn initAndFree(alloc: Allocator, call: *mut InitCall) AllocError!void {
+    var rng = Rng.init(1)
+    var p = Param.init(alloc, call.rows, call.cols, &mut rng) catch |e| {
+        if e == TensorError.OutOfMemory {
+            return AllocError.OutOfMemory
+        }
+        @println(if e == TensorError.Shape { "Shape" } else { "Invalid" })
+        @expect(false)
+        return
+    }
+    p.deinit(alloc)
+}
+
+test "Param: init and deinit free everything when either allocation fails" {
+    let a = @testAllocator()
+    var call = InitCall { rows: 32, cols: 128 }
+    let tried = try testing.checkAllocationFailures(InitCall, a, initAndFree, &mut call)
+    // The value, then the gradient.
+    @expectEqual(2 as usize, tried)
+}

@@ -1,0 +1,14 @@
+import std.list.List
+import std.testing
+
+test "list growth during iteration" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(1)
+    try xs.append(2)
+    for x in xs.items() {
+        try xs.append(x)
+    }
+}
+
+pub fn main() {}

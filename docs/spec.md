@@ -69,7 +69,7 @@ aye test <path> [--filter text] [--json] [--time-limit s] [-j n] [--mode m]   ru
 aye emit-c <path> [--mode m]                          print the generated C
 aye fmt [--check] <path>                              format in place (a directory: every .aye file under it); --check lists files that would change, exit 1
 aye lsp                                               language server on stdin/stdout: diagnostics and formatting
-aye doc --signatures [--full] <path>...               print every pub declaration with the first line of its /// comment (--full: all of it), no bodies; several paths in one call; <path> may be std or std.text
+aye doc --signatures [--full] <path>...               pub signatures with the first line of each /// comment (paths include std and std.text). Use aye doc --full <path>... for whole comments
 aye doc --html <path> [-o <dir>]                      the same as HTML pages (index.html and one per module) into <dir>, default doc
 aye cimport <header> [-Idir] [-DNAME[=value]] [--link lib]   print the Aye declarations that @cimport makes of a C header
 aye explain <code>                                    explain an error code (E0001...) with a wrong and a fixed program
@@ -227,15 +227,15 @@ pub fn main() {
 ```
 
 - Parameters are `name: Type` and immutable. The return type follows `)`;
-  none means the function returns nothing. A function with a return type
-  must `return` a value on every path. In a function that returns nothing
+  none means the function returns nothing. Each returning path in a
+  value-returning function needs a value. In a function that returns nothing
   (or `E!void`), `return f()` of a call that returns nothing calls it and
   returns.
 - The return type `noreturn` declares a function that never comes back:
   a call to it ends a block like `return`, so `fn check(n: i64) bool`
   may end with `die("negative")` and no `return` after it. Its body must
-  end every path with a call to a `noreturn` function (`std.os.exit` is
-  one) or `unreachable`, and has no `return` (E0125). Where a value is
+  end in a `noreturn` call, `unreachable`, or a `while true` loop without
+  a targeting `break`. A `return` is E0125. Where a value is
   expected, such a call gives none and fits any type: `x orelse
   die("..")`, `x catch die("..")` and `_ => die("..")` in a `match` that
   produces a value.
@@ -1812,11 +1812,10 @@ std is built into the compiler. Import it with `import std` (then use
 `std.fs...`), `import std.fs` (then `fs...`) or by item (`import
 std.mem.Allocator`).
 
-The modules. Those marked "below" are listed in full in this section,
-which `aye spec std.fs` (the module's name) prints for one; for the
-others, the command on their line prints every pub declaration with the
-first line of its doc comment (`--full`: all of it). It takes several
-modules: `aye doc --signatures std.http std.json` for a server.
+Modules marked "below" have full entries here (`aye spec std.fs` prints one).
+Other entries give commands for pub declarations and their first doc line (`--full`
+prints all lines). Read modules together with `aye doc --signatures std.http
+std.json`, or an `aye.toml` key with `aye doc --signatures <dependency>`.
 
 ```
 std.mem       Allocator, AllocError, byte slices: eql, copy, set, indexOf    below
@@ -2683,8 +2682,7 @@ end. The edits of one diagnostic are applied together.
   without parentheses; a shift amount has the type of the shifted value.
 - `let x = if c { 1 } else { 2 }` works (`else` required), but a branch
   holds one expression: no statements before it, unlike Rust.
-- A function with a return type needs a `return` at the end of every path;
-  a `while true { }` loop does not count, so add a final `return` after it.
+- A final `while true` needs no trailing `return` unless a `break` exits it.
 - Enum values are always qualified: `Color.Red`, never `.Red` (patterns use
   `.Red`). Enums with payloads, arrays and slices have no `==`.
 - An error union cannot be stored: `let r = f()` for `f() E!T` is an error;

@@ -1,0 +1,202 @@
+import std
+import std.fs
+import std.heap.General
+import std.math
+import std.mem.Allocator
+import std.text
+import tensor
+import tensor.Adam
+import tensor.Param
+import tensor.Rng
+import tensor.Tape
+import tensor.Var
+
+error InputError { Invalid, Arguments }
+
+struct Data {
+    rows: usize
+    features: usize
+    classes: usize
+    x: []mut f32
+    y: []mut u32
+
+    fn deinit(self: *Self, alloc: Allocator) {
+        alloc.free(self.x)
+        alloc.free(self.y)
+    }
+}
+
+fn dimension(fields: *mut text.Split) !usize {
+    let n = try text.parseInt(fields.next() orelse return InputError.Invalid)
+    if n < 1 || n > 4294967295 {
+        return InputError.Invalid
+    }
+    return n as usize
+}
+
+fn readData(alloc: Allocator, path: []u8, labeled: bool) !Data {
+    let f = try fs.open(path)
+    defer f.close()
+    var reader = f.reader(alloc)
+    defer reader.deinit()
+    let header = (try reader.readLine()) orelse return InputError.Invalid
+    var dims = text.split(text.trim(header), " ")
+    let rows = try dimension(&mut dims)
+    let features = try dimension(&mut dims)
+    let classes = try dimension(&mut dims)
+    if dims.next() != null || rows as u64 > (try fs.statFollow(path)).size / features as u64 {
+        return InputError.Invalid
+    }
+    let x = try alloc.alloc(0.0 as f32, rows * features)
+    errdefer alloc.free(x)
+    let y = try alloc.alloc(0 as u32, if labeled { rows } else { 0 })
+    errdefer alloc.free(y)
+    for row in 0..rows {
+        let line = (try reader.readLine()) orelse return InputError.Invalid
+        var fields = text.split(text.trim(line), " ")
+        if labeled {
+            let label = try text.parseInt(fields.next() orelse return InputError.Invalid)
+            if label < 0 || label as usize >= classes {
+                return InputError.Invalid
+            }
+            y[row] = label as u32
+        }
+        for col in 0..features {
+            let value = (try text.parseFloat(fields.next() orelse return InputError.Invalid)) as f32
+            if math.isInf(value as f64) {
+                return InputError.Invalid
+            }
+            x[row * features + col] = value
+        }
+        if fields.next() != null {
+            return InputError.Invalid
+        }
+    }
+    if (try reader.readLine()) != null {
+        return InputError.Invalid
+    }
+    return Data { rows: rows, features: features, classes: classes, x: x, y: y }
+}
+
+fn logits(t: *mut Tape, params: []*mut Param, data: []f32, rows: usize, cols: usize) !Var {
+    var x = try t.input(data, rows, cols)
+    for layer in 0..3 {
+        let weight = try t.param(params[layer * 2])
+        let bias = try t.param(params[layer * 2 + 1])
+        x = try (try x.matmul(weight)).addRow(bias)
+        if layer < 2 {
+            x = try x.relu()
+        }
+    }
+    return x
+}
+
+fn initBias(alloc: Allocator, inputs: usize, outputs: usize, rng: *mut Rng) !Param {
+    var param = try Param.init(alloc, 1, outputs, rng)
+    let bound = (1.0 / math.sqrt(inputs as f64)) as f32
+    for i in 0..outputs {
+        param.value[i] *= bound
+    }
+    return param
+}
+
+fn predict(alloc: Allocator, train: *Data, samples: *Data, path: []u8) !void {
+    var rng = Rng.init(7)
+    var w1 = try Param.init(alloc, train.features, 128, &mut rng)
+    defer w1.deinit(alloc)
+    var b1 = try initBias(alloc, train.features, 128, &mut rng)
+    defer b1.deinit(alloc)
+    var w2 = try Param.init(alloc, 128, 128, &mut rng)
+    defer w2.deinit(alloc)
+    var b2 = try initBias(alloc, 128, 128, &mut rng)
+    defer b2.deinit(alloc)
+    var w3 = try Param.init(alloc, 128, train.classes, &mut rng)
+    defer w3.deinit(alloc)
+    var b3 = try initBias(alloc, 128, train.classes, &mut rng)
+    defer b3.deinit(alloc)
+    let params = [_]*mut Param{&mut w1, &mut b1, &mut w2, &mut b2, &mut w3, &mut b3}
+    var optimizer = try Adam.init(alloc, params[..], 0.001)
+    defer optimizer.deinit()
+    var tape = Tape.init(alloc)
+    defer tape.deinit()
+    let order = try alloc.alloc(0 as u32, train.rows)
+    defer alloc.free(order)
+    for i in 0..order.len {
+        order[i] = i as u32
+    }
+    let batch = try alloc.alloc(0.0 as f32, 64 * train.features)
+    defer alloc.free(batch)
+    var labels = [64]u32{0, ..}
+    for epoch in 0..10 {
+        _ = epoch
+        rng.shuffle(order)
+        var start: usize = 0
+        while start < train.rows {
+            let left = train.rows - start
+            let count = if left < 64 { left } else { 64 }
+            for i in 0..count {
+                let row = order[start + i] as usize
+                labels[i] = train.y[row]
+                for j in 0..train.features {
+                    batch[i * train.features + j] = train.x[row * train.features + j]
+                }
+            }
+            let scores = try logits(&mut tape, params[..], batch[..count * train.features], count, train.features)
+            let loss = try scores.crossEntropy(labels[..count])
+            try tape.backward(loss)
+            optimizer.step()
+            tape.reset()
+            start += count
+        }
+    }
+    var output = text.Builder.init(alloc)
+    defer output.deinit()
+    var guesses = [1000]u32{0, ..}
+    var start: usize = 0
+    while start < samples.rows {
+        let remaining = samples.rows - start
+        let count = if remaining < 1000 { remaining } else { 1000 }
+        let end = start + count
+        let scores = try logits(&mut tape, params[..], samples.x[start * samples.features..end * samples.features], count, samples.features)
+        try tensor.argmaxRows(scores.value(), count, samples.classes, guesses[..count])
+        for label in guesses[..count] {
+            try output.appendInt(label as i64)
+            try output.appendByte('\n')
+        }
+        tape.reset()
+        start = end
+    }
+    let f = try fs.create(path)
+    defer f.close()
+    f.write(output.bytes()) catch |e| {
+        fs.remove(path) catch |_| {}
+        return e
+    }
+}
+
+fn run(alloc: Allocator) !void {
+    let args = try std.os.args(alloc)
+    defer alloc.free(args)
+    if args.len != 4 {
+        return InputError.Arguments
+    }
+    var train = try readData(alloc, args[1], true)
+    defer train.deinit(alloc)
+    var samples = try readData(alloc, args[2], false)
+    defer samples.deinit(alloc)
+    if train.features != samples.features || train.classes != samples.classes {
+        return InputError.Invalid
+    }
+    try predict(alloc, &train, &samples, args[3])
+}
+
+pub fn main() {
+    var heap = General.init()
+    run(heap.allocator()) catch |e| {
+        std.log.err("train: {}", e)
+        heap.deinit()
+        std.os.exit(1)
+        return
+    }
+    heap.deinit()
+}

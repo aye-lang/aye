@@ -1,18 +1,21 @@
 # Release binaries (docs/install.md). A pushed tag `v<version>` (the
 # version in Cargo.toml) builds `aye` on four runners, packages each as
 # aye-<version>-<target>.tar.gz (scripts/release/package.sh: bin/aye,
-# lib/aye/std, README, licenses), smoke-tests the unpacked tarball with
-# the runner's clang (scripts/release/smoke.sh: `aye --version`, hello
-# world, a std program), then publishes a GitHub Release with the four
-# tarballs, SHA256SUMS and notes from CHANGELOG.md or the tag message
-# (scripts/release/notes.sh). A pull request that touches the release
-# files runs the build, package and smoke test only (the tarballs are the
-# run's artifacts), so the workflow is checked before a tag is pushed.
+# lib/aye/ with std, the kit and the framework, README, licenses),
+# smoke-tests the unpacked tarball with the runner's clang
+# (scripts/release/smoke.sh: `aye --version`, hello world, a std program,
+# the four kit examples), then publishes a GitHub Release with the four
+# tarballs, one archive each for the packages image and tensor
+# (scripts/release/kit-archives.sh, for URL dependencies), SHA256SUMS and
+# notes from CHANGELOG.md or the tag message (scripts/release/notes.sh). A
+# pull request that touches the release files or what they package runs the
+# build, package and smoke test only (the tarballs are the run's
+# artifacts), so the workflow is checked before a tag is pushed.
 # After publishing, the install job runs install.yml: the one-line
 # installer (site/public/install.sh) installs the new release on
-# ubuntu-24.04 and macos-15 and runs hello world. The vscode job
-# (vscode.yml) packages the VS Code extension, aye-vscode-<version>.vsix,
-# which the release attaches too.
+# ubuntu-24.04 and macos-15 and runs hello world and the kit examples. The
+# vscode job (vscode.yml) packages the VS Code extension,
+# aye-vscode-<version>.vsix, which the release attaches too.
 #
 # Every target builds natively: macos-15 (arm64), macos-15-intel
 # (x86_64), ubuntu-24.04 (x86_64) and ubuntu-24.04-arm (arm64), so each
@@ -27,6 +30,10 @@ on:
     paths:
       - '.github/workflows/release.yml'
       - 'scripts/release/**'
+      - 'kit/**'
+      - 'framework/**'
+      - 'tests/eval/thumb/solution.aye/**'
+      - 'tests/eval/train/solution.aye/**'
       - 'build.rs'
   workflow_dispatch:
 
@@ -62,7 +69,9 @@ jobs:
       - if: ${{ runner.os == 'Linux' }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang
+          sudo apt-get install -y --no-install-recommends clang libclang-dev libsqlite3-dev libturbojpeg0-dev pkg-config
+      - if: ${{ runner.os == 'macOS' }}
+        run: brew install jpeg-turbo pkg-config
       - name: rust
         run: |
           if ! command -v rustup >/dev/null; then
@@ -86,6 +95,19 @@ jobs:
         with:
           name: aye-${{ matrix.target }}
           path: dist/*.tar.gz
+          if-no-files-found: error
+      - name: Build and test URL package archives
+        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        run: |
+          compiler="$PWD/target/${{ matrix.target }}/release/aye"
+          sh scripts/release/kit-archives.sh "$compiler" dist/kit
+          (cd dist/kit && sha256sum aye-kit-*.tar.gz > SHA256SUMS)
+          python3 scripts/release/kit-url-smoke.py "$compiler" "file://$PWD/dist/kit"
+      - if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: aye-kit-packages
+          path: dist/kit/*.tar.gz
           if-no-files-found: error
 
   vscode:
@@ -114,7 +136,7 @@ jobs:
         working-directory: dist
         run: |
           set -- aye-*.tar.gz
-          [ $# -eq 4 ] || { echo "want 4 tarballs, got $*" >&2; exit 1; }
+          [ $# -eq 6 ] || { echo "expected four platform archives and two package archives, got $*" >&2; exit 1; }
           sha256sum -- "$@" > SHA256SUMS
           cat SHA256SUMS
       - run: sh scripts/release/notes.sh "$GITHUB_REF_NAME" > notes.md
@@ -133,3 +155,4 @@ jobs:
     uses: ./.github/workflows/install.yml
     with:
       version: ${{ github.ref_name }}
+      check_kit: true

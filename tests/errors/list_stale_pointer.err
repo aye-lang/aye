@@ -1,0 +1,1 @@
+list_stale_pointer.aye:24:21: error[E0131]: `alias` may point into stale List storage: the call at 23:15 can grow its List. Keep an index and call `items()` again after growth

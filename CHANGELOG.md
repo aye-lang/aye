@@ -9,6 +9,24 @@ may still change between minor versions.
 
 ### Added
 
+- Module overviews appear once before the public declarations in `aye doc`.
+- `aye doc --full <path>...` prints full documentation comments, like
+  `aye doc --signatures --full`.
+- `kit/examples/sqlite-value` serves a persistent JSON value using `std.http`
+  and SQLite.
+- `kit/image` decodes JPEG, PNG and GIF, resizes images and creates
+  thumbnails. It writes PNG and uses libturbojpeg for JPEG output.
+- `kit/tensor` trains small networks on the CPU: f32 matrices, reverse-mode
+  autodiff on a tape, and the Adam optimizer.
+- Release archives include the image and tensor packages, the web
+  framework, and runnable SQLite, website, thumbnail and training examples.
+- Releases include individual image and tensor archives for URL dependencies,
+  with their SHA-256 digests in `SHA256SUMS`.
+- The [core compatibility promise](README.md#core-compatibility) covers
+  the 0.x kit releases and explains how to find migration notes.
+- E0131 reports a local slice or pointer into a `std.list.List` used
+  after a call that can grow its storage. The diagnostic identifies the
+  use and the growth call in every build mode.
 - `std.testing.FailingAllocator` wraps an allocator, fails allocation
   number N (from 0; a `resize` counts, and a failed grow leaves the old
   block live) and tracks the live allocations (`liveCount`, `liveBytes`,
@@ -53,6 +71,13 @@ may still change between minor versions.
 
 ### Compiler
 
+- The compiler skips `*_test.aye` files in dependencies. Running
+  `aye test` on the dependency itself still checks and runs those files.
+- A value-returning or `noreturn` function can end in a `while true` loop
+  when no `break` targets that loop.
+- The parser suggests `let` for a top-level constant declared with
+  `const`. It also explains how to bind the value in a pointer capture
+  and how to specify the length of a repeated array literal.
 - A panic, a leak report, an error trace or a failed `@expect` in the
   2049th or a later file of a program names its file again. The file's
   index shared an `int` with the line and overflowed it, so the report
@@ -100,6 +125,8 @@ may still change between minor versions.
 
 ### Tools
 
+- The web framework releases its argument lists after reading `--port`
+  and `--dev`, including when it returns a fallback.
 - A VS Code extension, `editors/vscode/`: syntax colors, brackets,
   indentation and snippets for `.aye`, and the `aye lsp` language server
   (errors, quick fixes, formatting, hover, go to definition). Releases

@@ -1,0 +1,157 @@
+// Tests of `Rng` (decisions 4 and 11 of docs/decisions.md, "The tensor
+// package (P6)"): the first numbers of seed 1 as a reference PCG32 gives
+// them, the bounds of `uniform`, and `shuffle`.
+//
+// The first eight `uniform(0, 1)` of `Rng.init(1)`, from a C program of
+// the PCG paper's `pcg32_srandom_r` and `pcg32_random_r` (initstate 1,
+// increment 1442695040888963407) with the mapping of `unitFromBits`,
+// printed with `%.9g`. Its raw outputs were 1412771199, 1791099446,
+// 124312908, 1968572995, 1080415314, 2578637408, 2103691749, 1218125110.
+test "Rng: seed 1 gives the reference PCG32 numbers" {
+    let want = [8]f32{0.328936398, 0.417022824, 0.0289438367, 0.458344102, 0.251553774, 0.600385785, 0.489803851, 0.283616841}
+    var rng = Rng.init(1)
+    for i in 0..8 {
+        let got = rng.uniform(0.0, 1.0)
+        if got != want[i] {
+            @println(i)
+            @println(got)
+        }
+        @expectEqual(want[i], got)
+    }
+}
+
+test "Rng: the raw outputs of seed 1 are the reference PCG32's" {
+    let want = [8]u32{1412771199, 1791099446, 124312908, 1968572995, 1080415314, 2578637408, 2103691749, 1218125110}
+    var rng = Rng.init(1)
+    for i in 0..8 {
+        @expectEqual(want[i], rng.next())
+    }
+}
+
+test "Rng: the same seed gives the same numbers, another seed others" {
+    var a = Rng.init(7)
+    var b = Rng.init(7)
+    var c = Rng.init(8)
+    var same_as_c: usize = 0
+    for i in 0..100 {
+        let x = a.uniform(-1.0, 1.0)
+        @expectEqual(x, b.uniform(-1.0, 1.0))
+        if x == c.uniform(-1.0, 1.0) {
+            same_as_c += 1
+        }
+    }
+    @expect(same_as_c < 5)
+}
+
+test "Rng: uniform stays in [lo, hi) over 100,000 draws" {
+    var rng = Rng.init(1)
+    var below_half: usize = 0
+    for i in 0..100000 {
+        let x = rng.uniform(-0.25, 0.75)
+        @expect(x >= -0.25)
+        @expect(x < 0.75)
+        if x < 0.25 {
+            below_half += 1
+        }
+    }
+    // About half below the middle: 50,000 with a standard deviation of 158.
+    @expect(below_half > 49000)
+    @expect(below_half < 51000)
+}
+
+test "Rng: the largest 32-bit output maps below 1 and never to hi" {
+    let top = unitFromBits(0xFFFFFFFF)
+    // 1 - 2^-24, the largest f32 below 1.
+    @expectEqual(0.99999994 as f32, top)
+    @expect(top < 1.0)
+    @expectEqual(0.0 as f32, unitFromBits(0xFF))
+    if scaleUnit(top, 0.0, 1.0) |x| {
+        @expectEqual(0.99999994 as f32, x)
+    } else {
+        @expect(false)
+    }
+    // lo + (hi - lo) * top rounds to hi when hi is the next f32 after lo:
+    // that draw is rejected, not returned.
+    let lo: f32 = 1.0
+    let hi = lo + (1.0 / 8388608.0) as f32
+    @expect(hi > lo)
+    if scaleUnit(top, lo, hi) |x| {
+        @println(x)
+        @expect(false)
+    }
+    if scaleUnit(0.0, lo, hi) |x| {
+        @expectEqual(lo, x)
+    } else {
+        @expect(false)
+    }
+    // A draw from that interval is lo.
+    var rng = Rng.init(3)
+    for i in 0..1000 {
+        @expectEqual(lo, rng.uniform(lo, hi))
+    }
+}
+
+test "Rng: uniform of an empty interval is lo" {
+    var rng = Rng.init(1)
+    @expectEqual(2.0 as f32, rng.uniform(2.0, 2.0))
+    @expectEqual(2.0 as f32, rng.uniform(2.0, 1.0))
+}
+
+test "Rng: shuffle of 0..1000 is a permutation and not the identity" {
+    let a = @testAllocator()
+    let items = try a.alloc(0 as u32, 1000)
+    defer a.free(items)
+    for i in 0..items.len {
+        items[i] = i as u32
+    }
+    var rng = Rng.init(1)
+    rng.shuffle(items)
+    let seen = try a.alloc(false, 1000)
+    defer a.free(seen)
+    var moved: usize = 0
+    for i in 0..items.len {
+        let v = items[i] as usize
+        @expect(v < 1000)
+        @expect(!seen[v])
+        seen[v] = true
+        if v != i {
+            moved += 1
+        }
+    }
+    // A random permutation keeps about one item in place.
+    @expect(moved > 990)
+    // The same seed, the same order.
+    let again = try a.alloc(0 as u32, 1000)
+    defer a.free(again)
+    for i in 0..again.len {
+        again[i] = i as u32
+    }
+    var rng2 = Rng.init(1)
+    rng2.shuffle(again)
+    for i in 0..items.len {
+        @expectEqual(items[i], again[i])
+    }
+}
+
+test "Rng: shuffle of zero or one item does nothing" {
+    var rng = Rng.init(1)
+    var none = [0]u32{}
+    rng.shuffle(none[0..0])
+    var one = [1]u32{42}
+    rng.shuffle(one[0..1])
+    @expectEqual(42 as u32, one[0])
+}
+
+test "Rng: below stays below its bound and reaches every value" {
+    var rng = Rng.init(5)
+    var hits = [7]usize{0, 0, 0, 0, 0, 0, 0}
+    for i in 0..7000 {
+        let k = rng.below(7)
+        @expect(k < 7)
+        hits[k as usize] += 1
+    }
+    for k in 0..7 {
+        @expect(hits[k] > 800)
+        @expect(hits[k] < 1200)
+    }
+}

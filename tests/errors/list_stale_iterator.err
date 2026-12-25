@@ -1,0 +1,1 @@
+list_stale_iterator.aye:9:17: error[E0131]: the iterator may point into stale List storage: the call at 10:16 can grow its List. Keep an index and call `items()` again after growth
