@@ -1,8 +1,9 @@
 #!/bin/bash
 # check.sh <dir>: build <dir>/main.aye with `aye` from PATH and test it.
-# Exit 0 when every case passes.
+# Exit 0 when every case passes, 2 when there is no <dir>.
 set -u
-D=$(cd "$1" && pwd)
+[ -n "${1:-}" ] || { echo "usage: check.sh <dir>" >&2; exit 2; }
+D=$(cd "$1" && pwd) || exit 2
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T"

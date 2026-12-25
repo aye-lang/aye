@@ -2,9 +2,10 @@
 # check.sh <dir>: copy <dir>/web next to hidden/main.aye in a temp dir, run
 # the module's own tests (aye test of web/), build the app with `aye` from PATH, start it on a
 # free port and send it a scripted sequence of requests (a perl client).
-# Exit 0 when every case passes.
+# Exit 0 when every case passes, 2 when there is no <dir>.
 set -u
-D=$(cd "$1" && pwd)
+[ -n "${1:-}" ] || { echo "usage: check.sh <dir>" >&2; exit 2; }
+D=$(cd "$1" && pwd) || exit 2
 H=$(cd "$(dirname "$0")" && pwd)/hidden
 T=$(mktemp -d)
 PID=

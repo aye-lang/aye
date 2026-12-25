@@ -3,9 +3,10 @@
 # zig; default aye: <dir>/main.aye with `aye` from PATH), start it on a
 # free port and run a scripted curl sequence against it. JSON bodies are
 # compared after parsing (whitespace and key order are free). Exit 0 when
-# every case passes.
+# every case passes, 2 when there is no <dir>.
 set -u
-D=$(cd "$1" && pwd)
+[ -n "${1:-}" ] || { echo "usage: check.sh <dir> [aye|go|rust|zig]" >&2; exit 2; }
+D=$(cd "$1" && pwd) || exit 2
 LANG_=${2:-aye}
 BUILD=$(cd "$(dirname "$0")/.." && pwd)/build.sh
 T=$(mktemp -d)

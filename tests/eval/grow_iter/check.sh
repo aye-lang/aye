@@ -1,13 +1,15 @@
 #!/bin/bash
 # check.sh <dir>: build the `checklist` module in <dir> with `aye` from PATH
-# and test it, templates included. Exit 0 when every case passes.
+# and test it, templates included. Exit 0 when every case passes, 2 when
+# there is no <dir>.
 #
 # The program is built in debug mode, with AddressSanitizer when a clang
 # whose AddressSanitizer works is found (the clang on PATH, then Homebrew's
 # LLVM), plainly otherwise; the mode is printed. Any sanitizer report, panic
 # or leak report on stderr fails the case. Nothing is written into <dir>.
 set -u
-D=$(cd "$1" && pwd)
+[ -n "${1:-}" ] || { echo "usage: check.sh <dir>" >&2; exit 2; }
+D=$(cd "$1" && pwd) || exit 2
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T"

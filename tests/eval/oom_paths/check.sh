@@ -3,10 +3,12 @@
 # hidden driver (hidden/main.aye) to a temp dir, builds both with `aye`
 # from PATH and runs the driver, which tests `Config.overlay` on normal
 # input and with an allocator that fails each of its allocations in turn.
-# Exit 0 when every case passes. Never writes into <dir>.
+# Exit 0 when every case passes, 2 when there is no <dir>. Never writes
+# into <dir>.
 set -u
+[ -n "${1:-}" ] || { echo "usage: check.sh <dir>" >&2; exit 2; }
 H=$(cd "$(dirname "$0")" && pwd)/hidden
-D=$(cd "$1" && pwd)
+D=$(cd "$1" && pwd) || exit 2
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir "$T/w"

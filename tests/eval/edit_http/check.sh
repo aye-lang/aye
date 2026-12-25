@@ -2,10 +2,12 @@
 # check.sh <dir>: copy <dir> (a changed copy of start/) to a temp dir, put
 # hidden/main.aye in place of its main.aye, build it with `aye` from PATH,
 # start it on free ports (once without a request limit, once with
-# maxRequests = 3) and test it over loopback. Exit 0 when every case passes.
+# maxRequests = 3) and test it over loopback. Exit 0 when every case passes,
+# 2 when there is no <dir>.
 set -u
+[ -n "${1:-}" ] || { echo "usage: check.sh <dir>" >&2; exit 2; }
 H=$(cd "$(dirname "$0")" && pwd)
-D=$(cd "$1" && pwd)
+D=$(cd "$1" && pwd) || exit 2
 T=$(mktemp -d)
 PIDS=
 trap 'for p in $PIDS; do kill "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
