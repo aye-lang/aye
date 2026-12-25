@@ -1,0 +1,143 @@
+// std.http.Server: which connections `idleMs`, here 800 ms, closes. Three
+// clients each get a short answer (so the server has accepted them all),
+// and then ask at once:
+// - The first reads nothing of its 8 MiB, more than the kernel buffers,
+//   until a second after `idleMs`. It is closed: it gets what the kernel
+//   had buffered, and then the end of the connection.
+// - The second reads nothing for 200 ms and then gets all of its 8 MiB.
+// - The third gets a short answer, sends its next request 200 ms later and
+//   gets an answer to that too.
+// The handlers of the second and the third take longer than `idleMs`: the
+// time counts from the response, not from the request. Only pass or fail is
+// printed, no times.
+
+import std.heap.General
+import std.http
+import std.http.Request
+import std.http.Response
+import std.http.Server
+import std.mem
+import std.mem.Allocator
+import std.net
+import std.net.Conn
+import std.net.ReadError
+import std.text
+import std.thread
+import std.time
+
+let BIG: usize = 8388608
+let HEAD: []u8 = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 8388608\r\n\r\n"
+
+struct App {
+    unused: u32
+}
+
+fn handle(app: *mut App, req: *Request, res: *mut Response, alloc: Allocator) {
+    if text.startsWith(req.path(), "/late") {
+        time.sleep(1000)
+    }
+    res.body = "ok"
+    if text.endsWith(req.path(), "/big") {
+        let x: u8 = 'x'
+        let body = alloc.alloc(x, BIG) catch |e| {
+            res.status = 500
+            return
+        }
+        res.body = body
+    }
+}
+
+fn run(s: *mut Server) {
+    var gpa = General.init()
+    defer gpa.deinit()
+    s.run(gpa.allocator()) catch |e| {
+        @println("run failed")
+    }
+}
+
+// Reads `c` to its end and gives the number of bytes; null when the
+// connection stays open and nothing comes for 5 s.
+fn readAll(c: Conn) ?usize {
+    var buf = @zeroed([65536]u8)
+    var got: usize = 0
+    while true {
+        let n = c.readTimeout(buf[..], 5000) catch |e| {
+            if e == ReadError.TimedOut {
+                return null
+            }
+            0
+        }
+        if n == 0 {
+            return got
+        }
+        got += n
+    }
+}
+
+// Reads one short answer on `c`; true when it is the whole one.
+fn answered(c: Conn) bool {
+    var buf = @zeroed([256]u8)
+    let n = c.readTimeout(buf[..], 5000) catch |e| {
+        return false
+    }
+    return mem.eql(buf[0..n], "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+}
+
+// A new connection to `port` that has got one answer.
+fn open(port: u16) !Conn {
+    let c = try net.connect("127.0.0.1", port)
+    try c.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    if !answered(c) {
+        @println("no first answer")
+    }
+    return c
+}
+
+pub fn main() !void {
+    var app = App { unused: 0 }
+    var s = try http.listen(App, "127.0.0.1", 0, &mut app, handle)
+    // One for each slow handler, and one for the first client.
+    s.workers = 3
+    s.idleMs = 800
+    let t = try thread.spawn(Server, run, &mut s)
+
+    let stalled = try open(s.port())
+    let paused = try open(s.port())
+    let kept = try open(s.port())
+    try stalled.write("GET /big HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    try paused.write("GET /late/big HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    try kept.write("GET /late HTTP/1.1\r\nHost: x\r\n\r\n")
+
+    // Wait for the responses to begin, without reading them.
+    _ = net.wait(stalled.fd(), net.Ready.Read, 5000)
+    let began = time.monotonicMs()
+    _ = net.wait(paused.fd(), net.Ready.Read, 5000)
+    _ = net.wait(kept.fd(), net.Ready.Read, 5000)
+    time.sleep(200)
+
+    var again = answered(kept)
+    kept.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n") catch |e| {
+        again = false
+    }
+    @print("next request after 200 ms, answered: ")
+    @println(again && answered(kept))
+    kept.close()
+
+    @print("read nothing for 200 ms, got the whole response: ")
+    @println(readAll(paused) == HEAD.len + BIG)
+    paused.close()
+
+    while time.monotonicMs() < began + 1800 {
+        time.sleep(10)
+    }
+    var cut = false
+    if readAll(stalled) |n| {
+        cut = n > 0 && n < HEAD.len + BIG
+    }
+    @print("read nothing for longer than idleMs, was closed: ")
+    @println(cut)
+    stalled.close()
+
+    s.stop()
+    t.join()
+}

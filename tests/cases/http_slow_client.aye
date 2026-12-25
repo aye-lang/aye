@@ -54,13 +54,12 @@ fn run(s: *mut Server) {
     }
 }
 
-// The slow client: what it read, the last bytes of it, and when it had
-// read half of the big body.
+// The slow client: how many bytes it read, the last 256 of them in a ring
+// (byte number k is at k % 256), and when it began to read.
 struct Slow {
     port: u16
     total: usize
     tail: [256]u8
-    tailLen: usize
     firstMs: u64
     closed: bool
 }
@@ -86,19 +85,24 @@ fn slowMain(s: *mut Slow) {
             s.closed = true
             return
         }
-        s.total += n
-        // Keep the last 256 bytes in `tail`.
         for i in 0..n {
-            if s.tailLen == 256 {
-                for k in 1..256 {
-                    s.tail[k - 1] = s.tail[k]
-                }
-                s.tailLen = 255
-            }
-            s.tail[s.tailLen] = buf[i]
-            s.tailLen += 1
+            s.tail[(s.total + i) % 256] = buf[i]
+        }
+        s.total += n
+    }
+}
+
+// True when `s` read both responses: every byte, and `TAIL` last.
+fn gotBoth(s: *Slow) bool {
+    if s.total != HEAD1.len + BIG + TAIL.len {
+        return false
+    }
+    for i, c in TAIL {
+        if s.tail[(s.total - TAIL.len + i) % 256] != c {
+            return false
         }
     }
+    return true
 }
 
 // Sends `GET /k` and reads until the answer ends with "ok"; true when it
@@ -126,7 +130,7 @@ pub fn main() !void {
     s.workers = 1
     let t = try thread.spawn(Server, run, &mut s)
 
-    var slow = Slow { port: s.port(), total: 0, tail: @zeroed([256]u8), tailLen: 0, firstMs: 0, closed: false }
+    var slow = Slow { port: s.port(), total: 0, tail: @zeroed([256]u8), firstMs: 0, closed: false }
     let st = try thread.spawn(Slow, slowMain, &mut slow)
     // Let the server answer the big request first.
     time.sleep(50)
@@ -147,8 +151,7 @@ pub fn main() !void {
     @print("fast client done before the slow one read: ")
     @println(slow.firstMs != 0 && fastMs < slow.firstMs)
     @print("slow client got both responses: ")
-    let tail = slow.tail[0..slow.tailLen]
-    @println(slow.total == HEAD1.len + BIG + TAIL.len && tail.len >= TAIL.len && mem.eql(tail[tail.len - TAIL.len..], TAIL))
+    @println(gotBoth(&slow))
     @print("slow client saw the close: ")
     @println(slow.closed)
 
