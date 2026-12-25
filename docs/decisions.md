@@ -413,7 +413,20 @@ The browser written in Aye (`browser/COMPILER_GAPS.md`, now in aye-lang/dweller)
 Decisions on the two entries of `browser/COMPILER_GAPS.md` that M9.9 deferred. They replace the M9.9 deferrals of tuples and of a check at the use of a stale pointer.
 
 - **No tuples or multiple results** (gap 21, declined). A small named struct is the one way to return several values (design principle 5), and its field names say at the call what each value means; positional results are where a reader or an AI swaps `lo` and `hi` without a compile error (principle 6). Go's multiple results serve its `(T, error)` convention, which Aye writes as an error union. The cost the browser measured is small: about 30 structs of two or three fields are returned by about 60 functions (`Flow` by 15 in `layout/block.aye`, `MinMax` by 6), and most of them are types worth naming anyway (`Metrics`, `ContentType`, `CodePoint`); about 5 functions return a second value through a `*mut` parameter (`tileSize`, `radialSize`). Tuples would need a type form, a literal and a destructuring `let`, and `(` already groups expressions. Revisit only if destructuring patterns for `let` are designed for structs, where a tuple would then cost little.
-- **No compile-time rule and no fat pointer for pointers into a `List` or `Pool` that grew** (gap 3, the language part declined). A rule that a pointer from `items()` or `get` dies at the next `append` or `insert` is a borrow check, which design.md excludes. A generation next to every pointer changes the size of `*T` and what C sees, against zero-cost C interop. The design's answer stays: long-lived references are `Handle`s or indices, and the browser follows it (`NodeId` is a `Handle(Node)`, 216 `doc.node(h)` calls; layout boxes are `usize` indices, 333 `t.bx(i)` calls, each valid until the next box is added). A pointer kept across a growth is then caught at run time by the debug allocator and by AddressSanitizer, which design.md names for this. Since P2.9 (2026-10-10) debug-mode `General` poisons the quarantined blocks under AddressSanitizer, so a stale read is reported in debug and safe mode (`tests/asan/list_stale_read.aye`, `pool_stale_read.aye`); gap 3 is fixed.
+- **No compile-time rule and no fat pointer for pointers into a `List` or `Pool` that grew** (gap 3, the language part declined). A rule that a pointer from `items()` or `get` dies at the next `append` or `insert` is a borrow check, which design.md excludes. A generation next to every pointer changes the size of `*T` and what C sees, against zero-cost C interop. The design's answer stays: long-lived references are `Handle`s or indices, and the browser follows it (`NodeId` is a `Handle(Node)`, 216 `doc.node(h)` calls; layout boxes are `usize` indices, 333 `t.bx(i)` calls, each valid until the next box is added). A pointer kept across a growth is then caught at run time by the debug allocator and by AddressSanitizer, which design.md names for this. Since P2.9 (2026-10-10) debug-mode `General` poisons the quarantined blocks under AddressSanitizer, so a stale read is reported in debug and safe mode (`tests/asan/list_stale_returned.aye`, `pool_stale_read.aye`); gap 3 is fixed.
+- **P8.S2 (K3), a local check of the List API contract.** A use of a local
+  slice from `std.list.List.items()`, or a pointer into that slice,
+  after `append` or `insert` on the same list is E0131. The contract
+  ends at either call even when there is spare capacity. The diagnostic
+  points to the use and gives the position of the call. Keep an index
+  or copy the element, then obtain the view again where needed.
+  The checker follows local view copies, the slice saved by a loop,
+  field paths, branches and helpers that grow an argument in their unconditional
+  prefix. This covers the recursive helper in the seeded `grow_iter`
+  trap. Views passed through arbitrary pointers, globals, returned
+  views and deferred code are outside the check. AddressSanitizer still
+  checks executed accesses through such paths. The check runs before
+  code generation in all build modes and adds no runtime storage.
 
 ## How std is documented as it grows (O1.2)
 
@@ -1010,6 +1023,79 @@ dweller's PNG encoder (`browser/paint/png.aye` `encodePng`) on a 250x188 thumbna
 - macOS: whether `brew install jpeg-turbo` is keg-only on the CI image (then pkg-config needs `$(brew --prefix jpeg-turbo)/lib/pkgconfig` and `@cimport` its include directory), and whether TurboJPEG 3's header marks the 2.x functions deprecated (warnings in the generated C). P5.S6 settles it on the macOS job, which runs only while the repository is public.
 - Why `aye cimport png.h` leaves out `png_image_write_to_memory` with no note (`src/cimport/generate.rs`, `Gen::function` has a `seen` set and notes for every skip it knows). Not needed by P5.
 - The release's per-package archive (point 1) is P7's to build; until then a URL dependency on `image` is not possible.
+
+### What landed (P5.S2 to P5.S11c)
+
+The package adds `dimensions` and `thumbnail` to the API in point 5.
+Two of the first three Aye agents decoded the full image. Fitting an
+already scaled 1000×501 JPEG to 256 also gave a one-pixel height error.
+`thumbnail` fits the full, oriented dimensions, decodes at a suitable
+scale and chooses the narrowest lossless pixel layout before resizing.
+All three Aye agents in the second round used it and passed the ten
+image cases. Their median JPEG peak fell from 123,292 to 39,644 KiB.
+The PNG peak was 62,608 KiB against Zig's 39,512 KiB and their PNGs
+totalled 213,310 bytes against Zig's 153,654. Both rounds and the
+separate reference measurements are in [the media comparison](aye-compare.md).
+
+**Pixel arithmetic.** Counting `as` tokens in code over physical source
+lines gives 18 in 199 lines of `resize.aye` (9.0 per 100) and 5 in 60 of
+`convert.aye` (8.3). The first round of three agents recorded E0045
+and E0006 in run 3. The second recorded E0037 in run 2 when constructing
+an empty mutable slice. None of the six runs failed on a numeric cast.
+Keep the explicit conversions. The syntax diagnostics belong to the
+tooling fixes already listed in the plan.
+
+**Rows and SIMD.** Five timed batches on arm64 macOS each resized 120
+500×375 Rgba images to 256×192, counting tap creation, both passes and
+allocation. The pixels came from the LCG in `resize_test.aye` at seed
+7919. Each mode had one warm-up batch, then the order alternated.
+Median milliseconds per batch were:
+
+| Horizontal pass | fast | safe |
+|---|---:|---:|
+| Current scalar fixed-point loop | 160 | 293 |
+| Rgba-only `simd[4]f32` accumulation | 84 | 202 |
+
+The SIMD experiment matched all 196,608 final bytes for this image,
+but can change the specified fixed-point intermediates. At column zero
+the weights are 7252, 7022 and 2110. With alpha 124, 131, 164 and
+channel values 137, 91, 41, integer rounding yields 13494 and f32
+yields 13495. Keep the integer implementation. The language already
+expresses the vector operations. The scalar resize has seven row-stride
+expressions on five lines counting both slice bounds. Convert has zero
+and walks linear pixel indices. The 133 ms safe-mode difference
+includes every safety check in the resize. It does not isolate the
+cost of indexing a row. These two functions give insufficient evidence
+for a new strided-slice type.
+
+**Clamps, bit readers and C.** The new resize and convert code has zero
+`clampOf` calls. In a fast build, 67,108,864 signed-integer clamps
+of values spanning both limits took a median 6 ms with
+`std.math.clampOf(i32, x, 0, 255)` and 7 ms with two comparisons over
+five runs (1 ms clock resolution, same sum). Use the standard clamp
+where its types fit. The package has two private readers,
+`InflateBits` and `JpegBits`, and one PNG bit writer. Defer a shared
+reader until another package needs it. Two `as c_int` casts in
+`jpegCompress` convert the TurboJPEG sampling constants to the C
+parameter type. Keep those explicit. With libpng 1.6.59,
+`aye cimport png.h` emitted one declaration for
+`png_image_write_to_memory`. The missing declaration in the design
+probe could not be reproduced. No new compiler gap is filed from P5.
+
+**JPEG decode.** A fast scratch build of the reference pipeline timed
+the calls inside `thumbnail` and `encodeJpeg` on the K2 inputs made
+by the unchanged `make-inputs.sh` using libvips 8.18.3. On arm64 macOS
+with libturbojpeg 3.2.1, the medians of five independent processes were:
+
+| Input, at side 256 | Scaled decode (ms) | Classify and convert (ms) | Resize (ms) | Encode Q85 (ms) |
+|---|---:|---:|---:|---:|
+| photo.jpg | 93.37 | 0.24 | 1.69 | 0.17 |
+| portrait.jpg | 184.77 | 0.24 | 1.70 | 0.18 |
+
+Input and output file I/O are outside these intervals. Decode took
+97.8% and 98.9% of the respective sums of the medians. This triggers
+P5.S12b. The separate post-merge PNG work follows the peak-memory and
+file-size measurements above.
 
 ## The tensor package (P6)
 

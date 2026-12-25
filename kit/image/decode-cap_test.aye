@@ -1,0 +1,80 @@
+import std
+import std.mem.Allocator
+
+fn isRefused(a: Allocator, data: []u8) bool {
+    let bmp = decode(a, data) catch |e| {
+        return e == ImageError.Unsupported
+    }
+
+    bmp.deinit(a)
+
+    return false
+}
+
+test "an image whose pixels or coefficients pass the decode cap is refused from its header" {
+    let a = @testAllocator()
+    let wide = try readFixture(a, "cap_wide.png")
+
+    defer a.free(wide)
+
+    let progressive = try readFixture(a, "cap_progressive.jpg")
+
+    defer a.free(progressive)
+
+    // Over the cap from the header alone: Unsupported, as `decode` says.
+    @expect(std.text.eql(dimensionsResult(wide), "unsupported"))
+    @expect(isRefused(a, wide))
+    @expect(isRefused(a, progressive))
+}
+
+// cap_large.jpg with its scan data: 6324x6324, three components of
+// 791x791 blocks, and tables of one 1-bit code each (DC difference 0,
+// end of block), so each block is two zero bits. The file stops at EOI
+// before them; the reader once yielded zeros past a marker and decoded
+// it, and now calls that cut short (P5.S7).
+fn capLargeWhole(a: Allocator) ![]mut u8 {
+    let file = try readFixture(a, "cap_large.jpg")
+
+    defer a.free(file)
+
+    let scan: usize = (3 * 791 * 791 * 2 + 7) / 8
+    let data = try a.alloc(0 as u8, file.len + scan)
+    let head = file.len - 2
+
+    std.mem.copy(data[..head], file[..head])
+    std.mem.copy(data[head + scan..], file[head..])
+
+    return data
+}
+
+test "a JPEG past the decode cap decodes at a scale that fits" {
+    let a = @testAllocator()
+    let data = try capLargeWhole(a)
+
+    defer a.free(data)
+
+    let bmp = try decode(a, data)
+
+    defer bmp.deinit(a)
+
+    // The one place `dimensions` and `decode` differ: the full size
+    // against the size of the scale that fits the cap.
+    let size = try dimensions(data)
+
+    @expect(bmp.width == 3162 && bmp.height == 3162)
+    @expect(size.width == 6324 && size.height == 6324)
+    @expect(bmp.pixels[0] == 128 && bmp.pixels[3] == 255)
+}
+
+test "an image whose bitmap fits but whose working buffers pass the decode cap is refused" {
+    let a = @testAllocator()
+    let deep = try readFixture(a, "cap_deep.png")
+
+    defer a.free(deep)
+
+    // The header is fine: its size, though `decode` refuses the pixels.
+    let size = try dimensions(deep)
+
+    @expect(size.width > 0)
+    @expect(isRefused(a, deep))
+}

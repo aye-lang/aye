@@ -1,0 +1,27 @@
+import std.list.List
+import std.testing
+
+struct Lists {
+    data: List(i64)
+    spare: List(i64)
+
+    fn add(self: *mut Self) !void {
+        try self.data.insert(0, 2)
+    }
+}
+
+test "element pointer across a helper call" {
+    var lists = Lists {
+        data: List(i64).init(testing.allocator()),
+        spare: List(i64).init(testing.allocator()),
+    }
+    defer lists.data.deinit()
+    defer lists.spare.deinit()
+    try lists.data.append(1)
+    let ptr = &lists.data.items()[0]
+    let alias = ptr
+    try lists.add()
+    @expectEqual(1, alias.*)
+}
+
+pub fn main() {}

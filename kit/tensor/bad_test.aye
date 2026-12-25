@@ -1,0 +1,52 @@
+test "Adam rejects empty and malformed parameter shapes before allocation" {
+    let alloc = @testAllocator()
+    if Adam.init(alloc, []*mut Param{}, 0.001) |_| {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Invalid)
+    }
+    var rng = Rng.init(7)
+    var p = try Param.init(alloc, 1, 2, &mut rng)
+    defer p.deinit(alloc)
+    let params = [_]*mut Param{&mut p}
+    p.rows = 0
+    if Adam.init(alloc, params[..], 0.001) |bad| {
+        var accepted = bad
+        accepted.deinit()
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Invalid)
+    }
+    p.rows = 2
+    if Adam.init(alloc, params[..], 0.001) |bad| {
+        var accepted = bad
+        accepted.deinit()
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Shape)
+    }
+}
+
+test "input and ten-class loss reject boundary values without recording" {
+    var t = Tape.init(@testAllocator())
+    defer t.deinit()
+    let scores = [10]f32{0.0, ..}
+    if t.input(scores[..9], 1, 10) |_| {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Shape)
+    }
+    if t.input(scores[..0], 0, 10) |_| {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Invalid)
+    }
+    let x = try t.input(scores[..], 1, 10)
+    let badLabel = [1]u32{10}
+    if x.crossEntropy(badLabel[..]) |_| {
+        @expect(false)
+    } else |e| {
+        @expect(e == TensorError.Invalid)
+    }
+    @expectEqual(1 as usize, t.nodes.len())
+}

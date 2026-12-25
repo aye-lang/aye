@@ -1,11 +1,11 @@
 # Aye AI-writability eval
 
-- Date: 2026-12-03; model: `sonnet` (`claude -p`); runs per task: 3. The `rest_json` rows (all four languages) ran at most 30 turns with `--timeout 480`: aye in P3.S9 (commit `6ae485c`, P3.S8's short `aye doc --signatures`), go, rust and zig in P3.S6 (commit `eb653b9`, standard library readable). The seeded tasks edit_web, edit_http, grow_iter and oom_paths are P2.S7 (commit `a8ecfc3`), at most 50 turns; cli_grep, file_lines, http_hello, json_total and word_freq are from 2026-10-11 (commit `0a3cca7`), at most 30 turns. The aye `rest_json` rows replace P3.S4's (in this file at commit `fb37231`); the Findings sections below describe earlier runs, not the P3.S9 rows. P3.S9 also ran the nine other aye tasks once each; those single runs are not in this table, `docs/aye-agent-cost.md` (After P3.S8) has them and compares them with the rows here.
-- aye: `/home/user/aye/target/release/aye`, from commit `6ae485c` of its checkout for the `rest_json` rows (`agent-cost-fix` with `main` fb37231 merged, built 2026-12-03 19:02) and `a8ecfc3` for the seeded tasks (built 2026-12-03 14:12); the 2026-10-11 rows used a local build from `0a3cca7` (built 2026-10-11 16:55).
+- Date: 2026-12-03 and 2026-12-04; model: `sonnet` (`claude -p`); runs per task: 3. The `thumb` rows (all four languages) are the second round, P5.S11c (2026-12-04, branch `kit-image`, after P5.S11b's `dimensions` and `thumbnail` and the tenth input `wide.jpg`), at most 30 turns with `--timeout 480`; the first round's rows (P5.S11) are in `docs/aye-compare.md` (The media domain, First round) and in this file at commit `bbc5eee`. The `rest_json` rows (all four languages) ran at most 30 turns with `--timeout 480`: aye in P3.S9 (commit `6ae485c`, P3.S8's short `aye doc --signatures`), go, rust and zig in P3.S6 (commit `eb653b9`, standard library readable). The seeded tasks edit_web, edit_http, grow_iter and oom_paths are P2.S7 (commit `a8ecfc3`), at most 50 turns; cli_grep, file_lines, http_hello, json_total and word_freq are from 2026-10-11 (commit `0a3cca7`), at most 30 turns. The aye `rest_json` rows replace P3.S4's (in this file at commit `fb37231`); the Findings sections below describe earlier runs, not the P3.S9 or P5.S11c rows. P3.S9 also ran the nine other aye tasks once each; those single runs are not in this table, `docs/aye-agent-cost.md` (After P3.S8) has them and compares them with the rows here.
+- aye: `/home/user/aye/target/release/aye`, from commit `9be90a9` of `kit-image` for the `thumb` rows (built 2026-12-04 03:56; the kit is `kit/image` of that commit), `6ae485c` of its checkout for the `rest_json` rows (`agent-cost-fix` with `main` fb37231 merged, built 2026-12-03 19:02) and `a8ecfc3` for the seeded tasks (built 2026-12-03 14:12); the 2026-10-11 rows used a local build from `0a3cca7` (built 2026-10-11 16:55).
 - Each run: a fresh agent in an empty short dir under `/tmp/aye-eval/`, tools Write, Edit, Read and `Bash(aye *)`; it learns Aye from `aye spec`, `aye check`, `aye explain`. The task's `tests/eval/<task>/check.sh` judges its `main.aye`. A task with `start/` asks for a change instead: the dir starts as a copy of `start/`, Grep and Glob are allowed too, `check.sh` judges the changed dir, the change is in `<task>-<run>.diff`.
-- Lang other than `aye` (`--lang go|rust|zig`, tasks with `prompt.any.md`): the agent gets the language-neutral prompt and `Bash(go *)`, `Bash(cargo *)` or `Bash(zig *)` instead of `aye`; `check.sh <dir> <lang>` builds it with `tests/eval/build.sh`; the check calls column counts `go build`/`vet`, `cargo build`/`check`/`clippy`, or `zig build-exe`/`ast-check`/`build`/`test`. Its toolchain's standard library source (`go env GOROOT`, `rustc --print sysroot` with rust-src, `zig env`'s `std_dir`) is added with `--add-dir`, readable by Read, Grep and Glob and denied to Edit and Write; `results.json` has each run's `std_reads`.
+- Lang other than `aye` (`--lang go|rust|zig`, tasks with `prompt.any.md`): the agent gets the language-neutral prompt and `Bash(go *)`, `Bash(cargo *)` or `Bash(zig *)` instead of `aye`; `check.sh <dir> <lang>` builds it with `tests/eval/build.sh`; the check calls column counts `go build`/`vet`, `cargo build`/`check`/`clippy`, or `zig build-exe`/`ast-check`/`build`/`test`. Its toolchain's standard library source (`go env GOROOT`, `rustc --print sysroot` with rust-src, `zig env`'s `std_dir`) is added with `--add-dir`, readable by Read, Grep and Glob and denied to Edit and Write; A task's `readable.<lang>` adds more paths that agent may read the same way (files by a Read rule, dirs by `--add-dir`, all denied to Edit and Write; `thumb`'s `readable.zig` gives Zig `/usr/include` for the C headers); reads of them count as std reads. `results.json` has each run's `std_reads` (the `thumb` Zig runs: 6, 4, 7).
 - Error codes: the compiler error codes in the results of the agent's failed `aye` calls, with counts.
-- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, `--aye <binary>`); `--self-test` checks the tasks. Transcripts: aye `rest_json` `target/eval/20261203-190400/` (P3.S9); go, rust and zig `-180632/`, `-180647/`, `-180723/` (P3.S6); the seeded tasks `-141429/` (P2.S7); the 2026-10-11 rows `target/eval/20261011-165518/` (not in git).
+- Rerun: `python3 scripts/eval.py --runs 1` (`--tasks a,b`, `--aye <binary>`); `--self-test` checks the tasks. Transcripts: `thumb` aye `target/eval/20261204-035905/`, go `-035956/`, rust `-040102/`, zig `-040300/` (P5.S11c); aye `rest_json` `target/eval/20261203-190400/` (P3.S9); go, rust and zig `-180632/`, `-180647/`, `-180723/` (P3.S6); the seeded tasks `-141429/` (P2.S7); the 2026-10-11 rows `target/eval/20261011-165518/` (not in git).
 
 | Task | Lang | Run | Pass | Check calls | Turns | Input tokens | Output tokens | Cost (USD) | Wall (s) | Refused calls | std modules | Error codes | End |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -48,8 +48,20 @@
 | rest_json | zig | 1 | yes | 1 | 13 | 87,468 | 4,658 | 0.11 | 62 | 0 | – |  | success |
 | rest_json | zig | 2 | yes | 1 | 18 | 118,573 | 5,955 | 0.14 | 68 | 0 | – |  | success |
 | rest_json | zig | 3 | yes | 1 | 22 | 188,154 | 7,662 | 0.17 | 85 | 0 | – |  | success |
+| thumb | aye | 1 | yes | 1 | 13 | 257,940 | 3,029 | 0.16 | 29 | 0 | std.fs std.heap std.mem std.os std.path std.text |  | success |
+| thumb | aye | 2 | yes | 2 | 12 | 211,076 | 3,306 | 0.15 | 27 | 0 | std.fs std.heap std.mem std.os std.text | E0037 | success |
+| thumb | aye | 3 | yes | 2 | 11 | 190,992 | 2,936 | 0.14 | 25 | 0 | std.fs std.heap std.mem std.os std.path std.text |  | success |
+| thumb | go | 1 | yes | 2 | 7 | 63,477 | 7,421 | 0.12 | 46 | 1 | – |  | success |
+| thumb | go | 2 | yes | 1 | 5 | 45,263 | 4,906 | 0.09 | 33 | 0 | – |  | success |
+| thumb | go | 3 | yes | 1 | 5 | 47,622 | 4,878 | 0.08 | 34 | 0 | – |  | success |
+| thumb | rust | 1 | yes | 1 | 6 | 47,458 | 6,491 | 0.11 | 65 | 1 | – |  | success |
+| thumb | rust | 2 | yes | 1 | 6 | 55,321 | 11,751 | 0.18 | 73 | 1 | – |  | success |
+| thumb | rust | 3 | no | 1 | 6 | 45,366 | 5,437 | 0.10 | 59 | 1 | – |  | success |
+| thumb | zig | 1 | yes | 4 | 18 | 248,675 | 18,459 | 0.32 | 137 | 0 | – |  | success |
+| thumb | zig | 2 | yes | 3 | 11 | 129,081 | 15,802 | 0.25 | 115 | 0 | – |  | success |
+| thumb | zig | 3 | yes | 4 | 21 | 218,152 | 18,825 | 0.32 | 146 | 0 | – |  | success |
 
-Passed 39 of 39 runs.
+Passed 50 of 51 runs.
 
 ## Findings (2026-12-03, seeded tasks, 3 runs per task, `eval-edit-tasks` a8ecfc3)
 

@@ -44,7 +44,9 @@ The tarball unpacks to one directory that works wherever it is put:
 aye-<version>-<target>/
   bin/aye          the compiler
   lib/aye/std/     std's sources (to read; `aye lsp` jumps into them)
-  README.md  LICENSE-MIT  LICENSE-APACHE  INSTALL.txt
+  lib/aye/kit/      image and tensor packages and kit examples
+  lib/aye/framework/   web framework, build tools and examples
+  README.md  CHANGELOG.md  LICENSE-MIT  LICENSE-APACHE  INSTALL.txt  docs/install.md
 ```
 
 std is embedded in `bin/aye` and the C runtime is emitted into each
@@ -52,6 +54,54 @@ program's C, so `bin/aye` alone compiles programs; `lib/aye/std` is there
 for reading and for the language server's go-to-definition.
 
 On an older Linux (glibc before 2.39) build from source (below).
+
+## Kit packages by URL
+
+To share the same package version across machines, add a URL dependency on the
+release asset `aye-kit-image-<version>.tar.gz` or
+`aye-kit-tensor-<version>.tar.gz`. For example,
+replace both occurrences of `VERSION` below with the kit release number.
+
+```toml
+[deps]
+image = { url = "https://github.com/aye-lang/aye/releases/download/vVERSION/aye-kit-image-VERSION.tar.gz" }
+```
+
+Run `aye check` and compare the SHA-256 in `aye.lock` with the package's
+line in the release's `SHA256SUMS`. Commit `aye.toml` and `aye.lock`.
+
+## Kit examples
+
+The first kit release includes four runnable examples. With the
+one-line installer, set `lib="${AYE_HOME:-$HOME/.aye}/lib/aye"`.
+For a manually unpacked tarball, use its `lib/aye` directory.
+
+| Domain | Command |
+|---|---|
+| SQLite JSON API | `aye run "$lib/kit/examples/sqlite-value" -- settings.sqlite 8080` |
+| Website | `aye run "$lib/framework/examples/hello" -- --port 8080` |
+| Image | `aye run "$lib/kit/examples/thumb" -- input.png output.png 128` |
+| CPU training | `aye run --mode fast "$lib/kit/examples/train" -- train.txt test.txt predictions.txt` |
+
+Run the servers one at a time on the same port. The API accepts
+`GET /value` and `PUT /value` with a JSON object such as `{"value":42}`.
+The image example takes the maximum output side in pixels. The training
+files start with `rows features classes`. Each training row contains its
+integer label followed by the space-separated features. Test rows contain
+just the features. Predictions are written one label per line.
+
+Use a package from a project by adding its installed path under
+`[deps]` in `aye.toml`, for example
+`image = { path = "/absolute/path/to/lib/aye/kit/image" }`.
+From that project, run `aye doc --signatures image`.
+To use the framework's generator, run `aye run framework/build --
+"/absolute/path/to/app"` from `"$lib"`.
+
+SQLite requires the SQLite headers and library. JPEG output requires
+libjpeg-turbo. On Ubuntu install `libclang-dev libsqlite3-dev
+libturbojpeg0-dev pkg-config`. On macOS the Command Line Tools provide
+SQLite and libclang. Install `jpeg-turbo` and `pkg-config` with Homebrew
+for JPEG output.
 
 ## clang is required
 

@@ -1,0 +1,3 @@
+loop_returns.aye:1:4: error[E0050]: function `conditional` must return a value of type `i32` on every path
+loop_returns.aye:5:4: error[E0050]: function `optional` must return a value of type `i32` on every path
+loop_returns.aye:12:4: error[E0050]: function `once` must return a value of type `i32` on every path

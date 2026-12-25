@@ -81,9 +81,15 @@ do not match is reported and left alone. `aye doc --signatures` prints the pub
 API of a file, a directory module and its submodules, or the embedded std:
 signatures without bodies, fields and variants, pub methods, and the first
 line of each declaration's `///` doc comment, grouped by module; `--full`
-prints the whole comments. It takes several paths and prints each in the
+prints the whole comments. `aye doc --full <path>...` is short for
+`aye doc --signatures --full <path>...`. It takes several paths and prints each in the
 order given, as one call each would (`aye doc --signatures std.http std.json`).
-It is meant as context for an AI agent next to `aye spec`. `aye doc --html <path> [-o <dir>]` writes the same
+The module overview comes first. Put it in a leading `//` block followed by
+a blank line in `<module>.aye`. The module name comes from its manifest
+or directory name. A module with a single source file uses that file.
+Directory and dependency documentation skip `*_test.aye` files.
+
+`aye doc --html <path> [-o <dir>]` writes the same
 documentation as static HTML (an `index.html` that links every module and one page per
 module; one embedded stylesheet, no scripts) into `<dir>`, `doc` by default.
 
@@ -160,6 +166,7 @@ f.aye:2:5: help: declare `sum` with `var`
 | E0032: assignment to (or `&mut` of) a `let` binding | `let` becomes `var` |
 | E0008: `else` on the line after the `}` of an `if` | join the lines: `} else {` (only when nothing but the line break is between them) |
 | E0006: a multi-line call, struct literal or array literal without a trailing `,` | add the `,` (only when the closing `)` or `}` is on the next line) |
+| E0006 for a top-level `const` declaration | replace `const` with `let` |
 | E0017, E0018, E0019, E0038: unknown type, variable, function or field | rename it to the one name in scope that is one edit away (a character inserted, deleted or replaced, or two adjacent characters swapped); not for names shorter than 3 characters |
 | E0084: `Allocator`, `AllocError`, `General` or `Arena` used without an import | add `import std.mem.Allocator` (or `std.mem.AllocError`, `std.heap.General`, `std.heap.Arena`) after the file's last import, or at its top |
 
@@ -170,6 +177,10 @@ before it in the same round waits for the next round. Each applied fix is
 printed to stdout as `file:line:col: fixed: <what it did>`; the errors that
 remain go to stderr as `aye check` prints them. The exit status is 0 when the
 file compiles afterwards and 1 otherwise.
+
+A pointer capture (`|*v|`) and a repeated array literal with an inferred
+length (`[_]u8{0, ..}`) get a `help:` line. The programmer chooses how
+to bind the value or how many elements to allocate.
 
 ### `aye check --json`
 

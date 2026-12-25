@@ -1,0 +1,131 @@
+import std.math
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+
+test "Adam: bias-corrected updates and gradient clearing" {
+    let alloc = @testAllocator()
+    var rng = Rng.init(2)
+    var p = try Param.init(alloc, 1, 2, &mut rng)
+    defer p.deinit(alloc)
+    p.value[0] = 1.0
+    p.value[1] = -1.0
+    let ps = [_]*mut Param{&mut p}
+    var opt = try Adam.init(alloc, ps[..], 0.1)
+    defer opt.deinit()
+    p.grad[0] = 2.0
+    p.grad[1] = -4.0
+    opt.step()
+    @expect(math.abs(p.value[0] as f64 - 0.9) < 0.000001)
+    @expect(math.abs(p.value[1] as f64 + 0.9) < 0.000001)
+    @expectEqual(0.0 as f32, p.grad[0])
+    @expectEqual(0.0 as f32, p.grad[1])
+    p.grad[0] = -2.0
+    p.grad[1] = 4.0
+    opt.step()
+    @expect(math.abs(p.value[0] as f64 - (0.9 + 0.1 / 19.0)) < 0.000001)
+    @expect(math.abs(p.value[1] as f64 + (0.9 + 0.1 / 19.0)) < 0.000001)
+    @expectEqual(0.0 as f32, p.grad[0])
+    @expectEqual(0.0 as f32, p.grad[1])
+}
+
+fn allocateMoments(alloc: Allocator, p: *mut Param) AllocError!void {
+    let params = [_]*mut Param{p}
+    var opt = Adam.init(alloc, params[..], 0.01) catch |e| {
+        @expect(e == TensorError.OutOfMemory)
+        return AllocError.OutOfMemory
+    }
+    opt.deinit()
+}
+
+test "Adam: moment allocation failure preserves the parameters" {
+    let alloc = @testAllocator()
+    var rng = Rng.init(7)
+    var p = try Param.init(alloc, 1, 2, &mut rng)
+    defer p.deinit(alloc)
+    p.value[0] = -3.0
+    p.grad[1] = 2.0
+    let count = try testing.checkAllocationFailures(Param, alloc, allocateMoments, &mut p)
+    @expectEqual(1 as usize, count)
+    @expectEqual(-3.0 as f32, p.value[0])
+    @expectEqual(2.0 as f32, p.grad[1])
+}
+
+fn spiralLogits(t: *mut Tape, params: []*mut Param, features: []f32, count: usize) TensorError!Var {
+    var x = try t.input(features, count, 2)
+    for layer in 0..3 {
+        let w = try t.param(params[layer * 2])
+        let b = try t.param(params[layer * 2 + 1])
+        x = try (try x.matmul(w)).addRow(b)
+        if layer < 2 {
+            x = try x.relu()
+        }
+    }
+    return x
+}
+
+test "Adam: two interleaved spirals at seed 7" {
+    let alloc = @testAllocator()
+    var rng = Rng.init(7)
+    var features = [1024]f32{0.0, ..}
+    var labels = [512]u32{0, ..}
+    var order = [512]u32{0, ..}
+    for i in 0..512 {
+        let label = i % 2
+        let radius = rng.uniform(0.1, 1.0) as f64
+        let theta = 5.0 * radius + label as f64 * 3.141592653589793 + rng.uniform(-0.06, 0.06) as f64
+        features[2 * i] = (radius * math.cos(theta)) as f32
+        features[2 * i + 1] = (radius * math.sin(theta)) as f32
+        labels[i] = label as u32
+        order[i] = i as u32
+    }
+    var w1 = try Param.init(alloc, 2, 16, &mut rng)
+    defer w1.deinit(alloc)
+    var b1 = try Param.init(alloc, 1, 16, &mut rng)
+    defer b1.deinit(alloc)
+    var w2 = try Param.init(alloc, 16, 16, &mut rng)
+    defer w2.deinit(alloc)
+    var b2 = try Param.init(alloc, 1, 16, &mut rng)
+    defer b2.deinit(alloc)
+    var w3 = try Param.init(alloc, 16, 2, &mut rng)
+    defer w3.deinit(alloc)
+    var b3 = try Param.init(alloc, 1, 2, &mut rng)
+    defer b3.deinit(alloc)
+    let params = [_]*mut Param{&mut w1, &mut b1, &mut w2, &mut b2, &mut w3, &mut b3}
+    var opt = try Adam.init(alloc, params[..], 0.01)
+    defer opt.deinit()
+    var t = Tape.init(alloc)
+    defer t.deinit()
+    var batchX = [128]f32{0.0, ..}
+    var batchY = [64]u32{0, ..}
+    var lastLoss: f32 = 0.0
+    for s in 0..300 {
+        if s % 8 == 0 {
+            rng.shuffle(order[..])
+        }
+        for j in 0..64 {
+            let i = order[(s % 8) * 64 + j] as usize
+            batchX[2 * j] = features[2 * i]
+            batchX[2 * j + 1] = features[2 * i + 1]
+            batchY[j] = labels[i]
+        }
+        let logits = try spiralLogits(&mut t, params[..], batchX[..], 64)
+        let loss = try logits.crossEntropy(batchY[..])
+        try t.backward(loss)
+        lastLoss = loss.value()[0]
+        opt.step()
+        t.reset()
+    }
+    let logits = try spiralLogits(&mut t, params[..], features[..], 512)
+    var predicted = [512]u32{0, ..}
+    try argmaxRows(logits.value(), 512, 2, predicted[..])
+    var correct: usize = 0
+    for i in 0..512 {
+        if predicted[i] == labels[i] {
+            correct += 1
+        }
+    }
+    @expect(correct * 100 >= 95 * 512)
+    let recorded: f64 = 0.00361701
+    @expect(math.abs(lastLoss as f64 - recorded) <= 0.01 * recorded)
+}

@@ -1,0 +1,210 @@
+import std.mem.AllocError
+import std.mem.Allocator
+import std.testing
+
+// Tests of the tape's memory (decision 3 of docs/decisions.md, "The tensor
+// package (P6)"): a steady step makes no backing allocation, a larger step
+// leaves one block of its size, and nothing leaks, also when an
+// allocation fails.
+//
+// An allocator over another that counts what passes through it, as
+// `aye spec memory`'s `Counting`.
+struct CountingAlloc {
+    backing: Allocator
+    allocs: usize = 0
+    frees: usize = 0
+    live: usize = 0
+    bytes: usize = 0
+
+    fn alloc(self: *mut Self, size: usize, align: usize) ?[*]u8 {
+        let s = self.backing.alloc(0 as u8, size) catch |e| {
+            return null
+        }
+        self.allocs += 1
+        self.live += 1
+        self.bytes += size
+        return s.ptr
+    }
+
+    fn free(self: *mut Self, p: [*]u8, size: usize) {
+        self.frees += 1
+        self.live -= 1
+        self.bytes -= size
+        self.backing.free(p[0..size])
+    }
+}
+
+// The sizes of decision 3's measurement: a batch of 64 rows through layers
+// of 128 and an output of 10.
+let stepRows: usize = 64
+let wideCols: usize = 128
+let narrowCols: usize = 10
+
+// One step's memory as the operations of a training step take it: `wide`
+// tensors of 64 x 128 f32 and `narrow` of 64 x 10, each filled with its
+// number, and a node recorded for each.
+fn fakeStep(t: *mut Tape, wide: usize, narrow: usize) AllocError!void {
+    let a = t.stepAllocator()
+    for i in 0..wide + narrow {
+        let cols = if i < wide { wideCols } else { narrowCols }
+        let v = try a.alloc(i as f32, stepRows * cols)
+        try t.nodes.append(TapeNode { op: Op.Relu, a: i, rows: stepRows, cols: cols, value: v })
+        v[0] = i as f32
+    }
+}
+
+// The bytes a step of `wide` and `narrow` tensors takes in one block: each
+// size is a multiple of 16, so nothing pads.
+fn stepBytes(wide: usize, narrow: usize) usize {
+    return (wide * wideCols + narrow * narrowCols) * stepRows * 4
+}
+
+test "Tape: a steady step makes 0 backing allocations" {
+    var c = CountingAlloc { backing: @testAllocator() }
+    var t = Tape.init(&mut c)
+    defer t.deinit()
+    @expectEqual(0 as usize, c.allocs)
+    try fakeStep(&mut t, 24, 8)
+    let first = c.allocs
+    @expect(first > 0)
+    // Fewer than std.heap.Arena's 32 (decision 3).
+    @expect(first < 32)
+    t.reset()
+    let afterReset = c.allocs
+    for s in 0..2 {
+        try fakeStep(&mut t, 24, 8)
+        t.reset()
+    }
+    @expectEqual(afterReset, c.allocs)
+    @expectEqual(c.allocs - c.live, c.frees)
+    // The reset after the first step replaces its chunks by one block.
+    @expectEqual(first + 1, afterReset)
+}
+
+test "Tape: a reset after a larger step leaves one block of its size" {
+    var c = CountingAlloc { backing: @testAllocator() }
+    var t = Tape.init(&mut c)
+    defer t.deinit()
+    try fakeStep(&mut t, 24, 8)
+    t.reset()
+    try fakeStep(&mut t, 24, 8)
+    t.reset()
+    try fakeStep(&mut t, 40, 8)
+    t.reset()
+    // The block and the node list's buffer, nothing else.
+    @expectEqual(2 as usize, c.live)
+    let nodeBytes = t.nodes.buf.len * @sizeOf(TapeNode)
+    @expectEqual(stepBytes(40, 8) + nodeBytes, c.bytes)
+    @expectEqual(0 as usize, t.nodes.len())
+    // The larger step and the smaller one now allocate nothing.
+    let before = c.allocs
+    try fakeStep(&mut t, 40, 8)
+    t.reset()
+    try fakeStep(&mut t, 24, 8)
+    t.reset()
+    @expectEqual(before, c.allocs)
+    @expectEqual(stepBytes(40, 8) + nodeBytes, c.bytes)
+}
+
+test "Tape: a step's allocations do not overlap" {
+    let a = @testAllocator()
+    var t = Tape.init(a)
+    defer t.deinit()
+    for s in 0..3 {
+        let sa = t.stepAllocator()
+        let x = try sa.alloc(1.0 as f32, 1000)
+        let y = try sa.alloc(2 as u8, 3)
+        let z = try sa.alloc(3.0 as f64, 5000)
+        let w = try sa.alloc(4 as u32, 17)
+        for i in 0..x.len {
+            @expectEqual(1.0 as f32, x[i])
+        }
+        for i in 0..y.len {
+            @expectEqual(2 as u8, y[i])
+        }
+        for i in 0..z.len {
+            @expectEqual(3.0 as f64, z[i])
+        }
+        for i in 0..w.len {
+            @expectEqual(4 as u32, w[i])
+        }
+        t.reset()
+    }
+}
+
+test "Tape: alignment as asked, at most 16" {
+    let a = @testAllocator()
+    var t = Tape.init(a)
+    defer t.deinit()
+    let sa = t.stepAllocator()
+    let b = try sa.alloc(1 as u8, 1)
+    @expectEqual(1 as usize, t.mem.used)
+    let d = try sa.alloc(1 as u64, 1)
+    @expectEqual(16 as usize, t.mem.used)
+    let h = try sa.alloc(1 as u16, 1)
+    @expectEqual(18 as usize, t.mem.used)
+    let v = try sa.alloc(@splat(simd[4]f32, 1.0), 1)
+    @expectEqual(48 as usize, t.mem.used)
+    @expectEqual(48 as usize, t.mem.need)
+}
+
+test "Tape: reset counts steps" {
+    let a = @testAllocator()
+    var t = Tape.init(a)
+    defer t.deinit()
+    @expectEqual(0 as u64, t.step)
+    t.reset()
+    t.reset()
+    @expectEqual(2 as u64, t.step)
+}
+
+test "Tape: a size no allocator gives is OutOfMemory, nothing leaks" {
+    var c = CountingAlloc { backing: @testAllocator() }
+    var t = Tape.init(&mut c)
+    defer t.deinit()
+    let sa = t.stepAllocator()
+    if sa.alloc(0 as u8, ~(0 as usize) - 4) |s| {
+        @expect(false)
+    } else |e| {
+        @expect(e == AllocError.OutOfMemory)
+    }
+    @expectEqual(0 as usize, c.allocs)
+    // The tape still works.
+    try fakeStep(&mut t, 2, 1)
+    t.reset()
+}
+
+test "Tape: deinit frees everything" {
+    var c = CountingAlloc { backing: @testAllocator() }
+    var t = Tape.init(&mut c)
+    try fakeStep(&mut t, 24, 8)
+    t.reset()
+    try fakeStep(&mut t, 30, 8)
+    t.deinit()
+    @expectEqual(0 as usize, c.live)
+    @expectEqual(0 as usize, c.bytes)
+}
+
+// What `checkAllocationFailures` runs: init, a step, a reset, a larger
+// step on the grown tape, deinit.
+struct TapeRun {
+    runs: usize = 0
+}
+
+fn twoSteps(alloc: Allocator, run: *mut TapeRun) AllocError!void {
+    run.runs += 1
+    var t = Tape.init(alloc)
+    defer t.deinit()
+    try fakeStep(&mut t, 24, 8)
+    t.reset()
+    try fakeStep(&mut t, 30, 8)
+    t.reset()
+}
+
+test "Tape: each allocation failing once over two steps leaks nothing" {
+    let a = @testAllocator()
+    var run = TapeRun {}
+    let tried = try testing.checkAllocationFailures(TapeRun, a, twoSteps, &mut run)
+    @expect(tried > 2)
+    @expectEqual(tried + 1, run.runs)
+}

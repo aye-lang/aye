@@ -1,0 +1,98 @@
+import std.heap.General
+import std.list.List
+import std.mem.Allocator
+import std.testing.FailingAllocator
+
+struct Counter {
+    fn items(self: *Self) []u8 {
+        return "ok"
+    }
+
+    fn append(self: *mut Self) {}
+}
+
+fn maybeGrow(xs: *mut List(i64), grow: bool) !bool {
+    if grow {
+        try xs.append(2)
+        return true
+    }
+    return false
+}
+
+fn appendOne(xs: *mut List(i64)) !void {
+    try xs.append(8)
+}
+
+fn readOnFailure(parent: Allocator, insert: bool, forward: bool) !void {
+    var failing = FailingAllocator.init(parent, 1)
+    defer failing.deinit()
+    var xs = List(i64).init(failing.allocator())
+    defer xs.deinit()
+    for i in 0..8 {
+        try xs.append(i as i64)
+    }
+    let old = xs.items()
+    if insert {
+        if xs.insert(0, -1) {
+            unreachable
+        } else |_| {
+            @println(old[7])
+        }
+    } else if forward {
+        appendOne(&mut xs) catch {
+            @println(old[7])
+        }
+    } else {
+        xs.append(8) catch {
+            @println(old[7])
+        }
+    }
+}
+
+pub fn main() !void {
+    var general = General.init()
+    defer general.deinit()
+    var xs = List(i64).init(general.allocator())
+    defer xs.deinit()
+    var ys = List(i64).init(general.allocator())
+    defer ys.deinit()
+
+    try xs.append(1)
+    var view = xs.items()
+    for _ in 0..0 {
+        try xs.append(99)
+    }
+    while false {
+        try xs.append(99)
+    }
+    if false {
+        try xs.append(99)
+    }
+    let saved = view[0]
+    try ys.append(saved)
+    @println(view[0])
+    if try maybeGrow(&mut xs, true) {
+        view = xs.items()
+    }
+    @println(view[0])
+    for _ in 0..1 {
+        @println(view[0])
+        try xs.append(3)
+    }
+    @println(saved)
+    @println(view.len)
+    view = xs.items()
+    @println(view[2])
+    for x in xs.items() {
+        try xs.append(x)
+        break
+    }
+
+    var counter = Counter {}
+    let word = counter.items()
+    counter.append()
+    @println(word)
+    try readOnFailure(general.allocator(), false, false)
+    try readOnFailure(general.allocator(), false, true)
+    try readOnFailure(general.allocator(), true, false)
+}

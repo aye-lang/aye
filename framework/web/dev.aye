@@ -18,6 +18,7 @@ pub fn devArg(alloc: Allocator) bool {
     let args = os.args(alloc) catch |e| {
         return false
     }
+    defer alloc.free(args)
     var i: usize = 1
     while i < args.len {
         if text.eql(args[i], "--dev") {
@@ -98,6 +99,10 @@ test "the build frame is one event with the id" {
     var arena = Arena.init(@testAllocator())
     defer arena.deinit()
     @expectEqual("event: build\ndata: 42\n\n", try devBuildFrame(arena.allocator(), "42"))
+}
+
+test "devArg releases the argument list" {
+    _ = devArg(@testAllocator())
 }
 
 test "a page without a closing body tag gets the tag at the end" {
