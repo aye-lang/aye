@@ -1,0 +1,87 @@
+// `target = call()`: the target is where it is after the call. Here the
+// call moves the memory that the target is in to a larger allocation.
+
+import std.heap.General
+import std.mem.Allocator
+
+struct Node { id: i64, left: usize, right: usize }
+
+interface Maker {
+    fn make(self: *mut Self) Node
+}
+
+struct Tree {
+    alloc: Allocator
+    nodes: []mut Node
+    moves: i64
+
+    fn init(alloc: Allocator) !Tree {
+        let nodes = try alloc.alloc(Node { id: 0, left: 0, right: 0 }, 2)
+        return Tree { alloc: alloc, nodes: nodes, moves: 0 }
+    }
+
+    fn deinit(self: *mut Self) {
+        self.alloc.free(self.nodes)
+    }
+
+    // Moves the nodes; the new node is not stored.
+    fn make(self: *mut Self) Node {
+        let empty = Node { id: 0, left: 0, right: 0 }
+        let bigger = self.alloc.alloc(empty, self.nodes.len * 2) catch |_| unreachable
+        for i, n in self.nodes {
+            bigger[i] = n
+        }
+        self.alloc.free(self.nodes)
+        self.nodes = bigger
+        self.moves += 1
+        return Node { id: self.moves, left: 10, right: 20 }
+    }
+
+    fn count(self: *mut Self) usize {
+        return self.make().left + self.nodes.len
+    }
+
+    fn fill(self: *mut Self) {
+        self.nodes[1] = self.make()
+        self.nodes[1].right = self.count()
+    }
+
+    fn at(self: *Self, i: usize) {
+        let n = self.nodes[i]
+        @print(n.id)
+        @print(" ")
+        @print(n.left)
+        @print(" ")
+        @println(n.right)
+    }
+}
+
+fn make(t: *mut Tree) Node {
+    return t.make()
+}
+
+pub fn main() !void {
+    var gpa = General.init()
+    defer gpa.deinit()
+    var t = try Tree.init(gpa.allocator())
+    defer t.deinit()
+
+    // a whole struct, then one field
+    t.nodes[0] = t.make()
+    t.at(0)
+    t.nodes[0].right = t.count()
+    t.at(0)
+
+    // through a pointer
+    t.fill()
+    t.at(1)
+
+    // through a function value and a `dyn`
+    let f: fn(*mut Tree) Node = make
+    t.nodes[1] = f(&mut t)
+    t.at(1)
+    let d: dyn Maker = &mut t
+    t.nodes[1] = d.make()
+    t.at(1)
+    @println(t.nodes.len)
+}

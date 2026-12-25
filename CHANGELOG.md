@@ -7,6 +7,21 @@ may still change between minor versions.
 
 ## [Unreleased]
 
+### Fixed
+
+- A `var` keeps its value when a call later in the same expression changes
+  it: `m + bump(&mut m)`, `f(i, next(&mut i))` and `Pair { a: k, b:
+  next(&mut k) }` used the new value. `a[i] = next(&mut i)` checked the old
+  index and wrote at the new one, which could be past the end of `a`, in
+  safe mode too.
+- `self.nodes[0] = self.add()` stores into the nodes that `add` moved to a
+  larger allocation; a struct went to the freed memory. The index is
+  checked after the call.
+- `for x in rows[r]` over an array walks the same row to the end when the
+  body changes `r`.
+- `_ = [2]i64{ 1, 2 }` compiles, and a value dropped with `_ =` no longer
+  makes clang print a warning.
+
 ## [0.2.0] - 2026-12-25
 
 The first release with the kit: a package for images, a package that

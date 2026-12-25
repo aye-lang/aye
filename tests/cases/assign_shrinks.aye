@@ -1,0 +1,21 @@
+// `target = call()`: the index is checked after the call, which here leaves
+// the slice too short for it.
+
+struct Window {
+    s: []mut i64
+
+    fn shrink(self: *mut Self) i64 {
+        self.s = self.s[0..1]
+        return 9
+    }
+}
+
+pub fn main() {
+    var room = [4]i64{1, 2, 3, 4}
+    var w = Window { s: room[..] }
+    w.s[0] = w.shrink()
+    @println(room[0])
+    w.s = room[..]
+    w.s[3] = w.shrink()
+    @println("not reached")
+}

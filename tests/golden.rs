@@ -76,7 +76,8 @@
 //! - `aye run`, `aye build -o`, `aye check`, `aye test --filter` and `aye
 //!   test --module` are also run through the built binary.
 //! - `aye build` of `tests/cases/embed_binary.aye` (embedded bytes with
-//!   trigraph spellings) prints nothing on stderr in every mode.
+//!   trigraph spellings) and `drop_values.aye` (values dropped with `_ =`)
+//!   prints nothing on stderr in every mode.
 //! - `tests/asan/X.aye`: built with `--cflags -fsanitize=address` in debug
 //!   and safe mode, the program reads freed memory and must die with a
 //!   report that contains each line of `X.asan` (`debug: ` and `safe: `
@@ -1111,15 +1112,15 @@ fn cli_run(work: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `aye build` of a program that embeds bytes with trigraph spellings
-/// (`??(`) prints nothing on stderr in every mode, the program prints its
-/// golden, and `aye emit-c` writes the same C twice.
-fn cli_build_embed_binary(work: &Path) -> Result<(), String> {
+/// `aye build` of the case `name`, whose C could make clang warn, prints
+/// nothing on stderr in every mode, the program prints its golden, and
+/// `aye emit-c` writes the same C twice.
+fn cli_build_quiet(work: &Path, name: &str) -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = "tests/cases/embed_binary.aye";
+    let src = &format!("tests/cases/{name}.aye");
     let want = read(&root.join(src).with_extension("out")).unwrap();
     for mode in ["debug", "safe", "fast"] {
-        let exe = work.join(format!("embed_binary_{mode}"));
+        let exe = work.join(format!("{name}_{mode}"));
         let (_, err, code) = aye(
             root,
             &["build", src, "--mode", mode, "-o", exe.to_str().unwrap()],
@@ -2601,7 +2602,12 @@ fn main() {
         add(
             &mut jobs,
             "cli/aye build embed_binary".to_string(),
-            move || cli_build_embed_binary(w),
+            move || cli_build_quiet(w, "embed_binary"),
+        );
+        add(
+            &mut jobs,
+            "cli/aye build drop_values".to_string(),
+            move || cli_build_quiet(w, "drop_values"),
         );
         add(
             &mut jobs,

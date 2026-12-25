@@ -1,0 +1,1 @@
+assign_shrinks.aye:19:8: panic: index out of bounds: index 3, len 1

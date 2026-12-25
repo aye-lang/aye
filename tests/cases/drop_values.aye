@@ -1,0 +1,70 @@
+// `_ = x` drops any value: the expression is evaluated, its checks run, and
+// clang has nothing to warn about (`cli/aye build drop_values`).
+
+struct Point { x: i64, y: i64 }
+
+enum Shape {
+    Dot
+    Circle { r: i64 }
+}
+
+interface Named {
+    fn name(self: *Self) []u8
+}
+
+struct Dog {
+    fn name(self: *Self) []u8 {
+        return "dog"
+    }
+}
+
+fn note(v: i64) i64 {
+    @println(v)
+    return v
+}
+
+pub fn main() {
+    var g: i64 = 3
+    let s: []u8 = "abc"
+    let o: ?i64 = 4
+    let dog = Dog {}
+    let d: dyn Named = &dog
+
+    // operators
+    _ = g + 1
+    _ = g +% 1
+    _ = g / 2
+    _ = g << 1
+    _ = -g
+    _ = ~g
+    _ = g == 1
+    _ = !(g == 1)
+    _ = o == null
+    _ = g as i32
+    _ = g as f64
+
+    // literals, also of types that the program has nowhere else
+    _ = [2]i64{1, 2}
+    _ = [3]bool{true, ..}
+    _ = Point { x: 1, y: 2 }
+    _ = Shape.Circle { r: 1 }
+    _ = Shape.Dot
+    _ = []f32{}
+    _ = 5
+    _ = "abc"
+
+    // views, reads and builtins
+    _ = &mut g
+    _ = s[0..2]
+    _ = s[0]
+    _ = s.len
+    _ = o orelse 0
+    _ = @sizeOf(Point)
+    _ = @hash(g)
+
+    // calls run
+    _ = note(1) + note(2)
+    _ = [2]i64{note(3), note(4)}
+    _ = note(g + 2)
+    _ = d.name()
+}
