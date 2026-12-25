@@ -155,6 +155,11 @@ void *aye_fs_malloc(size_t n) {
     aye_fs_brk += total;
     return p;
 }
+void *aye_fs_calloc(size_t n, size_t m) {
+    void *p = aye_fs_malloc(n * m);
+    if (p) aye_fs_memset(p, 0, n * m);
+    return p;
+}
 void aye_fs_free(void *p) {
     if (!p) return;
     size_t c = *(size_t *)((uint8_t *)p - 16);
@@ -513,6 +518,7 @@ extern void aye_rt_abort(void) __asm__(AYE_SYM("abort")) __attribute__((noreturn
 extern void aye_rt_exit(int) __asm__(AYE_SYM("exit")) __attribute__((noreturn));
 extern void *aye_rt_malloc(size_t) __asm__(AYE_SYM("malloc"));
 extern void aye_rt_free(void *) __asm__(AYE_SYM("free"));
+extern void *aye_rt_calloc(size_t, size_t) __asm__(AYE_SYM("calloc"));
 extern int aye_rt_memcmp(const void *, const void *, size_t) __asm__(AYE_SYM("memcmp"));
 extern int aye_rt_open(const char *, int, ...) __asm__(AYE_SYM("open"));
 extern int aye_rt_access(const char *, int) __asm__(AYE_SYM("access"));
@@ -544,20 +550,42 @@ extern void aye_rt_rewinddir(uint8_t *) __asm__(AYE_SYM("rewinddir"));
 #define AYE_FILE(c) aye_files[(unsigned)(c) >> 16]
 #define AYE_COL(c) ((c) & 0xffff)
 
+/* Debug mode: where the program's own code, the code outside std, makes the
+   call that is running (`line << 32 | col`; 0: nowhere). Each function
+   outside std that calls sets it before a call and restores it when it
+   returns, so while std runs it is the call that led there. A message adds
+   it to a position in std: that is the line to look at. */
+AYE_DATA _Thread_local __attribute__((unused)) uint64_t aye_from;
+AYE_RT __attribute__((cold)) bool aye_has_from(int col, uint64_t from) {
+    const char *f = AYE_FILE(col);
+    return from && f[0] == 's' && f[1] == 't' && f[2] == 'd' && f[3] == '/';
+}
+AYE_RT __attribute__((cold)) void aye_print_from(int col, uint64_t from) {
+    if (!aye_has_from(col, from)) return;
+    aye_rt_dprintf(2, " (called from %s:%d:%d)", AYE_FILE((uint32_t)from), (int)(from >> 32), AYE_COL((uint32_t)from));
+}
+/* The end of a message about `line:col`, which the running call led to. */
+AYE_RT __attribute__((cold)) void aye_print_end(int col) {
+    aye_print_from(col, aye_from);
+    aye_rt_dprintf(2, "\n");
+}
 AYE_RT __attribute__((noreturn, cold)) void aye_panic(int line, int col, const char *msg) {
     aye_rt_fflush(0);
-    aye_rt_dprintf(2, "%s:%d:%d: panic: %s\n", AYE_FILE(col), line, AYE_COL(col), msg);
+    aye_rt_dprintf(2, "%s:%d:%d: panic: %s", AYE_FILE(col), line, AYE_COL(col), msg);
+    aye_print_end(col);
     aye_rt_abort();
 }
 AYE_RT __attribute__((noreturn, cold)) void aye_panic_index(int line, int col, size_t i, size_t len) {
     aye_rt_fflush(0);
-    aye_rt_dprintf(2, "%s:%d:%d: panic: index out of bounds: index %llu, len %llu\n", AYE_FILE(col), line, AYE_COL(col),
+    aye_rt_dprintf(2, "%s:%d:%d: panic: index out of bounds: index %llu, len %llu", AYE_FILE(col), line, AYE_COL(col),
                    (unsigned long long)i, (unsigned long long)len);
+    aye_print_end(col);
     aye_rt_abort();
 }
 AYE_RT __attribute__((noreturn, cold)) void aye_panic_slice(int line, int col, size_t lo, size_t hi, size_t len) {
     aye_rt_fflush(0);
-    aye_rt_dprintf(2, "%s:%d:%d: panic: slice bounds out of range: [%llu..%llu] with len %llu\n", AYE_FILE(col), line, AYE_COL(col), (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)len);
+    aye_rt_dprintf(2, "%s:%d:%d: panic: slice bounds out of range: [%llu..%llu] with len %llu", AYE_FILE(col), line, AYE_COL(col), (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)len);
+    aye_print_end(col);
     aye_rt_abort();
 }
 #define AYE_UNLIKELY(c) __builtin_expect(!!(c), 0)
@@ -637,10 +665,30 @@ typedef struct aye_alloc_vt {
     void (*free)(void *self, void *p, size_t size, int line, int col);
 } aye_alloc_vt;
 typedef struct aye_Allocator { void *ptr; const aye_alloc_vt *vt; } aye_Allocator;
+/* Debug mode: a use of freed memory panics where it happens. Freed memory is
+   filled with AYE_POISON, so before a read or write through a pointer or a
+   slice the generated code looks at the first byte there (`AYE_FRESH`), and
+   only when that is AYE_POISON does `aye_stale` look the address up. Memory
+   that goes to C or to the runtime is looked up at once, unless its length
+   `n` is 0 (`AYE_FRESH_N`). AddressSanitizer does this by itself. */
+#if AYE_TRACE && !defined(AYE_ASAN)
+#define AYE_STALE 1
+AYE_RT __attribute__((noinline)) void aye_stale(const void *p, int line, int col);
+#define AYE_FRESH(lv, line, col) \
+    if (sizeof(lv) && *(const uint8_t *)&(lv) == AYE_POISON) aye_stale((const void *)&(lv), line, col);
+#define AYE_FRESH_N(p, n, line, col) if (n) aye_stale((const void *)(p), line, col);
+#else
+#define AYE_FRESH(lv, line, col)
+#define AYE_FRESH_N(p, n, line, col)
+#endif
 AYE_RT void *aye_alloc(aye_Allocator a, size_t size, size_t align, int line, int col) {
+    AYE_FRESH_N(a.ptr, 1, line, col)
     return a.vt->alloc(a.ptr, size, align, line, col);
 }
-AYE_RT void aye_free(aye_Allocator a, void *p, size_t size, int line, int col) { a.vt->free(a.ptr, p, size, line, col); }
+AYE_RT void aye_free(aye_Allocator a, void *p, size_t size, int line, int col) {
+    AYE_FRESH_N(a.ptr, 1, line, col)
+    a.vt->free(a.ptr, p, size, line, col);
+}
 /* `n` elements of `size` bytes; null when the size overflows. */
 AYE_RT void *aye_alloc_n(aye_Allocator a, size_t n, size_t size, size_t align, int line, int col) {
     if (size && n > SIZE_MAX / size) return 0;
@@ -669,12 +717,26 @@ AYE_RT void aye_free_n(aye_Allocator a, void *p, size_t n, size_t size, int line
 #define AYE_POISON 0xdd
 #define AYE_QUARANTINE ((size_t)32 << 20)
 typedef struct __attribute__((aligned(16))) aye_alloc_hdr {
-    struct aye_alloc_hdr *prev, *next; /* the live list, or (next) the quarantine */
+    union {
+        struct aye_alloc_hdr *prev; /* the live list */
+        uint64_t free_from;         /* of a freed block: `aye_from` then */
+    };
+    struct aye_alloc_hdr *next; /* the live list, or the quarantine */
     void *owner;
     size_t size;
     int line, col, free_line, free_col;
     uint64_t state; /* AYE_LIVE or AYE_FREED */
+    uint64_t from;  /* `aye_from` when it was allocated */
 } aye_alloc_hdr;
+/* Where a block was allocated and freed, with the calls that led there. */
+AYE_RT __attribute__((cold)) void aye_print_alloc(const aye_alloc_hdr *h) {
+    aye_rt_dprintf(2, "memory allocated at %s:%d:%d", AYE_FILE(h->col), h->line, AYE_COL(h->col));
+    aye_print_from(h->col, h->from);
+}
+AYE_RT __attribute__((cold)) void aye_print_free(const aye_alloc_hdr *h) {
+    aye_rt_dprintf(2, " freed at %s:%d:%d", AYE_FILE(h->free_col), h->free_line, AYE_COL(h->free_col));
+    aye_print_from(h->free_col, h->free_from);
+}
 #ifndef __wasm32__
 extern int aye_rt_sched_yield(void) __asm__(AYE_SYM("sched_yield"));
 #endif
@@ -701,6 +763,71 @@ AYE_RT void aye_general_unlock(aye_General *g) {
     (void)g;
 #endif
 }
+#ifdef AYE_STALE
+/* The freed memory: a bit per 16 bytes of address, in tables for 1 MiB each
+   that are made when something in them is freed. */
+#define AYE_GRANULE(p) ((uintptr_t)(p) >> 4)
+#ifdef __wasm32__
+AYE_DATA void *aye_freed[1];
+#else
+AYE_DATA void *aye_freed[1 << 14];
+#endif
+/* The table that `*at` points to; with `make`, a new one of `n` zero bytes
+   if there is none. */
+AYE_RT void *aye_table(void **at, size_t n, bool make) {
+    void *t = __atomic_load_n(at, __ATOMIC_ACQUIRE), *old = 0;
+    if (t || !make || !(t = aye_rt_calloc(1, n))) return t;
+    if (__atomic_compare_exchange_n(at, &old, t, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return t;
+    aye_rt_free(t);
+    return old;
+}
+AYE_RT uint64_t *aye_freed_bits(uintptr_t g, bool make) {
+    if (g >> 30 >= sizeof aye_freed / sizeof *aye_freed) return 0;
+    void **t = aye_table(&aye_freed[g >> 30], sizeof(void *) << 14, make);
+    return t ? aye_table(&t[(g >> 16) & 0x3fff], 1 << 13, make) : 0;
+}
+AYE_RT bool aye_is_freed(uintptr_t g) {
+    uint64_t *w = aye_freed_bits(g, false);
+    return w && __atomic_load_n(&w[(g & 0xffff) >> 6], __ATOMIC_RELAXED) >> (g & 63) & 1;
+}
+AYE_RT void aye_mark(uintptr_t g, uintptr_t end, bool freed) {
+    while (g < end) {
+        uintptr_t stop = (g | 0xffff) + 1;
+        if (stop > end) stop = end;
+        uint64_t *w = aye_freed_bits(g, freed);
+        if (!w) g = stop;
+        while (g < stop) {
+            unsigned b = g & 63, n = 64 - b < stop - g ? 64 - b : (unsigned)(stop - g);
+            uint64_t m = ~0ull >> (64 - n) << b, *at = &w[(g & 0xffff) >> 6];
+            if (freed) __atomic_fetch_or(at, m, __ATOMIC_RELAXED);
+            else __atomic_fetch_and(at, ~m, __ATOMIC_RELAXED);
+            g += n;
+        }
+    }
+}
+/* The bytes `from..to` are freed, or live again. */
+#define AYE_HIDE(from, to) aye_mark(AYE_GRANULE(from), AYE_GRANULE(to), true)
+#define AYE_SHOW(from, to) aye_mark(AYE_GRANULE(from), AYE_GRANULE(to), false)
+/* Panic if `p` is in freed memory. */
+AYE_RT void aye_stale(const void *p, int line, int col) {
+    uintptr_t g = AYE_GRANULE(p);
+    if (!aye_is_freed(g)) return;
+    /* A header is between two blocks: this block begins where the bits do. */
+    while (aye_is_freed(g - 1)) g--;
+    const aye_alloc_hdr *h = (const aye_alloc_hdr *)(g << 4) - 1;
+    aye_rt_fflush(0);
+    aye_rt_dprintf(2, "%s:%d:%d: panic: use after free: ", AYE_FILE(col), line, AYE_COL(col));
+    aye_print_alloc(h);
+    aye_rt_dprintf(2, " and");
+    aye_print_free(h);
+    aye_rt_dprintf(2, " is used here");
+    aye_print_end(col);
+    aye_rt_abort();
+}
+#else
+#define AYE_HIDE(from, to) ((void)0)
+#define AYE_SHOW(from, to) ((void)0)
+#endif
 AYE_RT void *aye_general_alloc(void *self, size_t size, size_t align, int line, int col) {
     aye_General *g = self;
     (void)align;
@@ -709,15 +836,14 @@ AYE_RT void *aye_general_alloc(void *self, size_t size, size_t align, int line, 
     aye_alloc_hdr *h = aye_rt_malloc(sizeof *h + size);
     if (!h) return 0;
     aye_general_lock(g);
-    *h = (aye_alloc_hdr){g->tail, 0, g, size, line, col, 0, 0, AYE_LIVE};
+    *h = (aye_alloc_hdr){.prev = g->tail, .owner = g, .size = size, .line = line, .col = col, .state = AYE_LIVE, .from = aye_from};
     if (g->tail) g->tail->next = h; else g->head = h;
     g->tail = h;
     aye_general_unlock(g);
     return h + 1;
 }
-/* Give a quarantined block back to libc, after checking that nothing wrote
-   to it since it was freed. */
-AYE_RT void aye_general_release(aye_alloc_hdr *h) {
+/* Check that nothing wrote to a quarantined block since it was freed. */
+AYE_RT void aye_general_verify(const aye_alloc_hdr *h) {
     const unsigned char *b = (const unsigned char *)(h + 1);
     size_t i = 0;
     AYE_ASAN_UNPOISON(b, h->size);
@@ -729,45 +855,30 @@ AYE_RT void aye_general_release(aye_alloc_hdr *h) {
     for (; i < h->size; i++) {
         if (b[i] != AYE_POISON) {
             aye_rt_fflush(0);
-            aye_rt_dprintf(2, "%s:%d:%d: panic: use after free: memory allocated at %s:%d:%d and freed here was written after it was freed\n",
-                           AYE_FILE(h->free_col), h->free_line, AYE_COL(h->free_col), AYE_FILE(h->col), h->line, AYE_COL(h->col));
+            aye_rt_dprintf(2, "%s:%d:%d: panic: use after free: ", AYE_FILE(h->free_col), h->free_line, AYE_COL(h->free_col));
+            aye_print_alloc(h);
+            aye_rt_dprintf(2, " and freed here");
+            aye_print_from(h->free_col, h->free_from);
+            aye_rt_dprintf(2, " was written after it was freed\n");
             aye_rt_abort();
         }
     }
-    h->state = 0;
-    aye_rt_free(h);
 }
-AYE_RT void aye_general_free(void *self, void *p, size_t size, int line, int col) {
-    aye_General *g = self;
-    (void)size;
-    if (!g->track) {
-        aye_rt_free(p);
-        return;
+/* Give quarantined blocks back to libc. */
+AYE_RT void aye_general_release(aye_alloc_hdr *h) {
+    for (aye_alloc_hdr *next; h; h = next) {
+        next = h->next;
+        aye_general_verify(h);
+        h->state = 0;
+        AYE_SHOW(h + 1, (char *)(h + 1) + h->size + 15);
+        aye_rt_free(h);
     }
-    if ((uintptr_t)p % 16) {
-        aye_panic(line, col, "free of memory that this allocator did not allocate");
-    }
-    aye_alloc_hdr *h = (aye_alloc_hdr *)p - 1;
+}
+/* Add the freed block `h` to the quarantine of `g`, which is locked. Returns
+   the blocks that no longer fit, for `aye_general_release`. */
+AYE_RT aye_alloc_hdr *aye_quarantine(aye_General *g, aye_alloc_hdr *h) {
     aye_alloc_hdr *evict = 0;
-    aye_general_lock(g);
-    if (h->owner != g || (h->state != AYE_LIVE && h->state != AYE_FREED)) {
-        aye_panic(line, col, "free of memory that this allocator did not allocate");
-    }
-    if (h->state == AYE_FREED) {
-        aye_rt_fflush(0);
-        aye_rt_dprintf(2, "%s:%d:%d: panic: double free of memory allocated at %s:%d:%d and already freed at %s:%d:%d\n",
-                       AYE_FILE(col), line, AYE_COL(col), AYE_FILE(h->col), h->line, AYE_COL(h->col),
-                       AYE_FILE(h->free_col), h->free_line, AYE_COL(h->free_col));
-        aye_rt_abort();
-    }
-    if (h->prev) h->prev->next = h->next; else g->head = h->next;
-    if (h->next) h->next->prev = h->prev; else g->tail = h->prev;
-    h->state = AYE_FREED;
-    h->free_line = line;
-    h->free_col = col;
-    __builtin_memset(h + 1, AYE_POISON, h->size);
-    AYE_ASAN_POISON(h + 1, h->size);
-    h->prev = h->next = 0;
+    h->next = 0;
     if (g->qtail) g->qtail->next = h; else g->qhead = h;
     g->qtail = h;
     g->qbytes += sizeof *h + h->size;
@@ -779,11 +890,51 @@ AYE_RT void aye_general_free(void *self, void *p, size_t size, int line, int col
         old->next = evict;
         evict = old;
     }
-    aye_general_unlock(g);
-    for (aye_alloc_hdr *old = evict, *next; old; old = next) {
-        next = old->next;
-        aye_general_release(old);
+    return evict;
+}
+#ifdef AYE_STALE
+/* The quarantine of the Generals that are gone: a use of their memory is
+   still found. */
+AYE_DATA aye_General aye_gone;
+#endif
+AYE_RT void aye_general_free(void *self, void *p, size_t size, int line, int col) {
+    aye_General *g = self;
+    (void)size;
+    if (!g->track) {
+        aye_rt_free(p);
+        return;
     }
+    if ((uintptr_t)p % 16) {
+        aye_panic(line, col, "free of memory that this allocator did not allocate");
+    }
+    aye_alloc_hdr *h = (aye_alloc_hdr *)p - 1;
+    aye_alloc_hdr *evict;
+    aye_general_lock(g);
+    if (h->owner != g || (h->state != AYE_LIVE && h->state != AYE_FREED)) {
+        aye_panic(line, col, "free of memory that this allocator did not allocate");
+    }
+    if (h->state == AYE_FREED) {
+        aye_rt_fflush(0);
+        aye_rt_dprintf(2, "%s:%d:%d: panic: double free of ", AYE_FILE(col), line, AYE_COL(col));
+        aye_print_alloc(h);
+        aye_rt_dprintf(2, " and already");
+        aye_print_free(h);
+        if (aye_has_from(col, aye_from)) aye_rt_dprintf(2, ", freed again here");
+        aye_print_end(col);
+        aye_rt_abort();
+    }
+    if (h->prev) h->prev->next = h->next; else g->head = h->next;
+    if (h->next) h->next->prev = h->prev; else g->tail = h->prev;
+    h->state = AYE_FREED;
+    h->free_line = line;
+    h->free_col = col;
+    __builtin_memset(h + 1, AYE_POISON, h->size);
+    AYE_HIDE(h + 1, (char *)(h + 1) + h->size + 15);
+    AYE_ASAN_POISON(h + 1, h->size);
+    h->free_from = aye_from;
+    evict = aye_quarantine(g, h);
+    aye_general_unlock(g);
+    aye_general_release(evict);
 }
 AYE_DATA __attribute__((unused)) const aye_alloc_vt aye_general_vt AYE_INIT({aye_general_alloc, aye_general_free});
 AYE_RT aye_General aye_general_init(void) { return (aye_General){.track = AYE_TRACK}; }
@@ -803,24 +954,35 @@ AYE_RT size_t aye_general_deinit(aye_General *g) {
     for (aye_alloc_hdr *h = live, *next; h; h = next) {
         next = h->next;
         if (!leaks) aye_rt_fflush(0);
-        aye_rt_dprintf(2, "%s:%d:%d: leak: %llu bytes allocated here were never freed\n", AYE_FILE(h->col), h->line, AYE_COL(h->col), (unsigned long long)h->size);
+        aye_rt_dprintf(2, "%s:%d:%d: leak: %llu bytes allocated here were never freed", AYE_FILE(h->col), h->line, AYE_COL(h->col), (unsigned long long)h->size);
+        aye_print_from(h->col, h->from);
+        aye_rt_dprintf(2, "\n");
         leaks++;
         h->state = 0;
         aye_rt_free(h);
     }
+#ifdef AYE_STALE
     for (aye_alloc_hdr *h = quar, *next; h; h = next) {
         next = h->next;
-        aye_general_release(h);
+        aye_general_verify(h);
+        aye_general_lock(&aye_gone);
+        aye_alloc_hdr *evict = aye_quarantine(&aye_gone, h);
+        aye_general_unlock(&aye_gone);
+        aye_general_release(evict);
     }
+#else
+    aye_general_release(quar);
+#endif
     return leaks;
 }
 
 /* Arena: bump allocation in chunks from the backing allocator. `free` does
    nothing; `deinit` frees every chunk; `reset` frees every chunk but the
-   first (the oldest, last in the list) and rewinds it. Under
-   AddressSanitizer `reset` poisons the kept chunk and each allocation
-   unpoisons its bytes, so a stale pointer from before `reset` is reported
-   where it is used. */
+   first (the oldest, last in the list) and rewinds it. In debug mode it
+   frees that one too: given out again, its memory would hide each use of a
+   stale pointer from before. Under AddressSanitizer `reset` poisons the
+   kept chunk and each allocation unpoisons its bytes, so such a use is
+   reported until the memory is given out again. */
 typedef struct aye_arena_chunk { struct aye_arena_chunk *next; size_t size; } aye_arena_chunk;
 typedef struct aye_Arena { aye_Allocator backing; aye_arena_chunk *chunks; size_t used; } aye_Arena;
 #define AYE_ARENA_CHUNK 4096
@@ -858,6 +1020,9 @@ AYE_RT void aye_arena_deinit(aye_Arena *a, int line, int col) {
     a->used = 0;
 }
 AYE_RT void aye_arena_reset(aye_Arena *a, int line, int col) {
+#ifdef AYE_STALE
+    aye_arena_deinit(a, line, col);
+#else
     aye_arena_chunk *c = a->chunks;
     if (!c) return;
     while (c->next) {
@@ -868,6 +1033,7 @@ AYE_RT void aye_arena_reset(aye_Arena *a, int line, int col) {
     AYE_ASAN_POISON(c + 1, c->size);
     a->chunks = c;
     a->used = 0;
+#endif
 }
 
 /* A `[]u8` is written by its length: `%.*s` stops at a NUL byte and takes
@@ -891,7 +1057,8 @@ AYE_RT aye_Allocator aye_test_allocator(void) { return aye_general_allocator(&ay
 #define AYE_ASSERT_FAILED(line, col, fmt, ...)                                                                  \
     do {                                                                                                         \
         aye_rt_fflush(0);                                                                                        \
-        aye_rt_dprintf(2, "%s:%d:%d: assertion failed: " fmt "\n", AYE_FILE(col), line, AYE_COL(col), __VA_ARGS__); \
+        aye_rt_dprintf(2, "%s:%d:%d: assertion failed: " fmt, AYE_FILE(col), line, AYE_COL(col), __VA_ARGS__);   \
+        aye_print_end(col);                                                                                      \
         aye_rt_exit(1);                                                                                          \
     } while (0)
 AYE_RT void aye_expect(bool c, int line, int col) {
@@ -980,6 +1147,8 @@ AYE_RT void aye_log_e(uint16_t e) { aye_rt_dprintf(2, "%s", aye_error_names[e]);
 AYE_DATA int aye_argc;
 AYE_DATA char **aye_argv;
 AYE_RT int32_t aye_std_argc(void) { return aye_argc; }
+/* Debug mode? std frees memory then that it would reuse otherwise. */
+AYE_RT bool aye_std_debug(void) { return AYE_TRACE; }
 AYE_RT uint8_t *aye_std_argv(int32_t i) { return (uint8_t *)aye_argv[i]; }
 #ifdef __wasm32__
 /* WASI has no processes and wasi-libc no `getpid`; programs use it for
@@ -1376,6 +1545,7 @@ typedef struct aye_coro {
     uintptr_t saved_top, saved_size;
     aye_trace_ent *saved_trace;
     uint32_t saved_trace_len, trace_len;
+    uint64_t saved_from, from; /* `aye_from` of the resumer and of the coroutine */
     int state;
     aye_trace_ent trace[AYE_TRACE ? AYE_TRACE_MAX : 1];
 } aye_coro;
@@ -1750,6 +1920,8 @@ AYE_RT void aye_coro_leave(aye_coro *c) {
         c->trace_len = aye_trace_len;
         aye_trace_buf = c->saved_trace;
         aye_trace_len = c->saved_trace_len;
+        c->from = aye_from;
+        aye_from = c->saved_from;
     }
     aye_coro_switch(&c->sp, c->back);
 #endif
@@ -1826,6 +1998,8 @@ AYE_RT void aye_coro_resume(uint64_t *block) {
         c->saved_trace_len = aye_trace_len;
         aye_trace_buf = c->trace;
         aye_trace_len = c->trace_len;
+        c->saved_from = aye_from;
+        aye_from = c->from;
     }
     c->parent = aye_coro_current;
     c->state = AYE_CORO_RUNNING;
@@ -1996,6 +2170,8 @@ pub fn emit(
         // `trace` is on in debug mode only.
         join: checks && !trace,
         joined: std::cell::Cell::new(0),
+        at: Span::new(1, 1),
+        from: false,
     };
     g.program(p, checks, track, tests);
     (g.out, g.parts)
@@ -2095,6 +2271,10 @@ struct Gen {
     /// The kinds of panic the current function jumps to (`PANIC_MSG`,
     /// `PANIC_INDEX`, `PANIC_SLICE`), for the calls at its end.
     joined: std::cell::Cell<u8>,
+    /// The position of the statement being written.
+    at: Span,
+    /// Does the function being written keep `aye_from`?
+    from: bool,
 }
 
 /// The kinds of panic call at the end of a function (`Gen::joined`).
@@ -2319,6 +2499,18 @@ fn c_float_of(v: f64, ft: FloatTy) -> String {
 /// The C name of the global `name`.
 fn global_name(name: &str) -> String {
     format!("aye_g_{}", c_name(name))
+}
+
+/// Does `rv` run a function of the program or of std?
+fn is_call(rv: &Rvalue) -> bool {
+    matches!(
+        rv,
+        Rvalue::Call {
+            is_extern: false,
+            ..
+        } | Rvalue::CallValue { .. }
+            | Rvalue::DynCall { .. }
+    )
 }
 
 /// A position for the runtime: the line with the file index in its upper
@@ -2811,8 +3003,15 @@ impl Gen {
             self.line(1, "AYE_PANIC_VARS");
             self.joined.set(0);
         }
+        self.from = self.trace && self.calls_from(&f.body);
+        if self.from {
+            self.line(1, "const uint64_t aye_from_ = aye_from;");
+        }
         self.line(1, "AYE_STACK_CHECK();");
         self.block(f, &f.body, 1);
+        if self.from && c_type(&f.ret) == "void" {
+            self.line(1, "aye_from = aye_from_;");
+        }
         let joined = self.joined.get();
         // The body of a function that returns nothing may end without a
         // `return`: it must not run into the calls.
@@ -2864,6 +3063,21 @@ impl Gen {
         }
     }
 
+    /// Does `b` call a function from outside std?
+    fn calls_from(&self, b: &Block) -> bool {
+        b.iter().any(|s| match &s.kind {
+            StmtKind::Assign(_, rv) | StmtKind::Eval(rv) => is_call(rv) && !self.in_std(s.span),
+            StmtKind::If { then, els, .. } => self.calls_from(then) || self.calls_from(els),
+            StmtKind::Loop { body, cont } => self.calls_from(body) || self.calls_from(cont),
+            StmtKind::Safety { body, .. } => self.calls_from(body),
+            _ => false,
+        })
+    }
+
+    fn in_std(&self, span: Span) -> bool {
+        self.files[span.file as usize].starts_with("\"std/")
+    }
+
     fn stmt(&mut self, f: &Func, s: &Stmt, ind: usize) {
         let _ = writeln!(
             self.out,
@@ -2871,10 +3085,24 @@ impl Gen {
             s.span.line, self.files[s.span.file as usize]
         );
         self.last_line = Some((s.span.line, s.span.file as usize, self.out.len()));
+        self.at = s.span;
+        if self.from {
+            match &s.kind {
+                StmtKind::Assign(_, rv) | StmtKind::Eval(rv)
+                    if is_call(rv) && !self.in_std(s.span) =>
+                {
+                    let col = (s.span.file as u64) << 16 | s.span.col.min(0xffff) as u64;
+                    let at = (s.span.line as u64) << 32 | col;
+                    self.line(ind, &format!("aye_from = {at:#x}ull;"));
+                }
+                StmtKind::Return(_) => self.line(ind, "aye_from = aye_from_;"),
+                _ => {}
+            }
+        }
         match &s.kind {
             StmtKind::Assign(place, rv) => {
                 let mut checks = Vec::new();
-                self.place_checks(f, place, &mut checks);
+                self.place_checks(f, place, true, &mut checks);
                 self.rvalue_checks(f, rv, &mut checks);
                 for c in &checks {
                     self.line(ind, c);
@@ -3058,14 +3286,42 @@ impl Gen {
         }
     }
 
-    /// The bounds checks of the place `p`, in order (a later length can be
-    /// read through an earlier index).
-    fn place_checks(&self, f: &Func, p: &Place, out: &mut Vec<String>) {
+    /// The checks of the place `p`, in order (a later length can be read
+    /// through an earlier index): bounds, and in debug mode that the memory
+    /// it goes through is not freed. `access`: `p` itself is read or written.
+    fn place_checks(&self, f: &Func, p: &Place, access: bool, out: &mut Vec<String>) {
         if !self.checks {
             return;
         }
         let mut s = Self::local_name(f, p.local);
+        // Is `s` in memory that a pointer or a slice leads to?
+        let mut hop = false;
+        let mut at = self.at;
+        let fresh = |s: &str, at: Span| format!("AYE_FRESH({s}, {})", line_col(at));
         for proj in &p.proj {
+            let through = matches!(
+                proj,
+                Proj::Deref
+                    | Proj::Index {
+                        len: Len::Slice | Len::Unchecked,
+                        ..
+                    }
+            );
+            let lane = matches!(
+                proj,
+                Proj::Index {
+                    len: Len::Lanes(_),
+                    ..
+                }
+            );
+            if hop && (through || lane) && self.trace {
+                out.push(fresh(&s, at));
+                hop = false;
+            }
+            hop = hop || through;
+            if let Proj::Index { span, .. } = proj {
+                at = *span;
+            }
             if let Proj::Index {
                 index,
                 len,
@@ -3091,6 +3347,9 @@ impl Gen {
             }
             s = self.project(f, s, proj);
         }
+        if hop && access && self.trace {
+            out.push(fresh(&s, at));
+        }
     }
 
     /// The checks of the rvalue `rv` other than overflow of `+ - *`: its
@@ -3106,11 +3365,14 @@ impl Gen {
                 self.panic(span, &format!("\"{msg}\""))
             )
         };
+        if self.trace {
+            self.handed_checks(f, rv, out);
+        }
         match rv {
-            Rvalue::Load(p)
-            | Rvalue::AddrOf(p)
-            | Rvalue::IsSome { place: p, .. }
-            | Rvalue::IsErr(p) => self.place_checks(f, p, out),
+            Rvalue::Load(p) | Rvalue::IsSome { place: p, .. } | Rvalue::IsErr(p) => {
+                self.place_checks(f, p, true, out)
+            }
+            Rvalue::AddrOf(p) => self.place_checks(f, p, false, out),
             Rvalue::Slice {
                 base,
                 len,
@@ -3120,7 +3382,8 @@ impl Gen {
                 checked,
                 ..
             } => {
-                self.place_checks(f, base, out);
+                let access = matches!(len, Len::Slice | Len::Unchecked);
+                self.place_checks(f, base, access, out);
                 if !checked {
                     return;
                 }
@@ -3226,6 +3489,73 @@ impl Gen {
                     }
                     _ => {}
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// Debug mode: the checks that memory which `rv` hands to C or to the
+    /// runtime is not freed. An `extern fn` gets a pointer without its
+    /// length; one with a length of 0 among its arguments (a `usize` or a
+    /// `u64`) is taken to use no memory.
+    fn handed_checks(&self, f: &Func, rv: &Rvalue, out: &mut Vec<String>) {
+        let at = line_col(self.at);
+        let mut check = |ptr: &str, n: &str| out.push(format!("AYE_FRESH_N({ptr}, {n}, {at})"));
+        let mut slice = |op: &Operand, ty: &Type| {
+            if matches!((op, ty), (Operand::Local(_), Type::Slice(..))) {
+                let v = self.operand(f, op);
+                check(&format!("({v}).ptr"), &format!("({v}).len"));
+            }
+        };
+        match rv {
+            Rvalue::Print {
+                arg: Some((op, ty)),
+                ..
+            } => slice(op, ty),
+            Rvalue::Log { args, .. }
+            | Rvalue::Intrinsic {
+                op: Intrinsic::ExpectEqual,
+                args,
+                ..
+            } => args.iter().for_each(|(op, ty)| slice(op, ty)),
+            Rvalue::Intrinsic {
+                op:
+                    Intrinsic::AtomicLoad
+                    | Intrinsic::AtomicStore
+                    | Intrinsic::AtomicAdd
+                    | Intrinsic::AtomicSub
+                    | Intrinsic::AtomicCas
+                    | Intrinsic::GeneralDeinit
+                    | Intrinsic::ArenaDeinit
+                    | Intrinsic::ArenaReset,
+                args,
+                ..
+            } => check(&self.operand(f, &args[0].0), "1"),
+            Rvalue::Call {
+                is_extern: true,
+                args,
+                ..
+            } => {
+                let is_len = |t: &Type| matches!(t, Type::Int(IntTy::Usize | IntTy::U64));
+                let (mut ptrs, mut lens) = (Vec::new(), Vec::new());
+                for a in args {
+                    match a {
+                        Operand::Local(id) => match &f.locals[*id].ty {
+                            Type::Ptr(..) | Type::CPtr(_) => ptrs.push(self.operand(f, a)),
+                            t if is_ptr_optional(t) => ptrs.push(self.operand(f, a)),
+                            t if is_len(t) => lens.push(self.operand(f, a)),
+                            _ => {}
+                        },
+                        Operand::Int(0, IntTy::Usize | IntTy::U64) => return,
+                        _ => {}
+                    }
+                }
+                let n = if lens.is_empty() {
+                    "1".to_string()
+                } else {
+                    lens.join(" && ")
+                };
+                ptrs.iter().for_each(|p| check(p, &n));
             }
             _ => {}
         }

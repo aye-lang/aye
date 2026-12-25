@@ -65,13 +65,12 @@ core compatibility promise.
 |---|---|---|
 | K1 | the ten tasks of 2026-12-03 and `thumb`, 3 of 3 Aye runs each | `catalog_site` and `train`: no agent run yet |
 | K2 | server and media, by agents in four languages | the same for `catalog_site` and `train` (24 runs, about 4 USD); their references are measured (`docs/aye-compare.md`) |
-| K3 | a leak on an out-of-memory path (`std.testing.checkAllocationFailures`); a local `items()` view used after `append` or `insert` (E0131) | every other stale pointer: the finding of 2026-12-24 below |
+| K3 | a leak on an out-of-memory path (`std.testing.checkAllocationFailures`); a local `items()` view used after `append` or `insert` (E0131); every other use of freed memory, where it happens and with the lines of the program that allocated and freed it, in debug mode (P8.S3) | done; what the check cannot see is in `docs/decisions.md`, "P8.S3" |
 | K4 | done (#46) | |
 | K5 | the four programs, which a release carries and `scripts/release/kit-smoke.sh` runs: `kit/examples/sqlite-value`, `framework/examples/hello`, and the Aye solutions of `thumb` and `train` | |
 | K6 | done: v0.2.0 (the tag is on 2fe25b1) has the kit in its four archives and `image` and `tensor` as URL packages; `install.yml` installed it on Linux and macOS and ran the four programs; the promise is in the README, "Core compatibility" | |
 
-Proposed next, in this order: the rest of K3, starting with what `aye test`
-under AddressSanitizer costs; P6.S12 together with the agent runs of
+Proposed next, in this order: P6.S12 together with the agent runs of
 `catalog_site`; then P6.S13, which decides the language findings of both
 packages. Also open: the two steps of "Open in `kit/image`", which the list
 of 2026-12-04 had before the release.
@@ -200,7 +199,7 @@ measured, 62.8 MB against 39.7 to 60.2), and a dynamic-Huffman deflate for
 | P5 | media slice: the kit package `image` (decode, resize, encode; dweller's Aye decoders copied, libjpeg-turbo for JPEG encode) and K2 for the media domain | S2 to S12b done 2026-12-04 (#55), in `main` with the pull request of 2026-12-24; the design is P5.S1 (`docs/decisions.md`, "The image package (P5)"), cards below |
 | P6 | backprop slice: the kit package `tensor` (dense f32 rank-2 tensors, reverse-mode autodiff on a tape, Adam, an Aye `simd` matmul kernel; no BLAS by default) and K2 for the backprop domain (`train`, against Go, Rust, Zig, PyTorch and NumPy on CPU) | S2 to S11 done 2026-12-04 (#57 to S9), in `main` with the pull request of 2026-12-24; open: S12 (the agent runs), S13, and S13b if S13 says so; the design is P6.S1 (#50 1f89eef; `docs/decisions.md`, "The tensor package (P6)"), cards below |
 | P7 | K6: release | done 2026-12-25: v0.2.0 (#64 the scripts, the package archives and the promise; #67 the version and the changelog) |
-| P8 | K3: trust | P8.S1 done 2026-12-04 (#48 78dbc67: std.testing.FailingAllocator and checkAllocationFailures); P8.S2 done the same day: E0131; open: the stale pointers that E0131 does not follow |
+| P8 | K3: trust | P8.S1 done 2026-12-04 (#48 78dbc67: std.testing.FailingAllocator and checkAllocationFailures); P8.S2 done the same day: E0131; P8.S3 done 2026-12-25: a use of freed memory panics in debug mode, and messages name the program's own line |
 | P9 | fixes from an outside review (2026-12-04) | done 2026-12-04 (#49, 932e4ab): `aye test --filter` no longer hides a module that does not compile; `&&` and `\|\|` short-circuit in top-level constants; `-2^63` as a float converts to `i64`; `--json` prints JSON when a command fails before compiling |
 
 Backlog entries that already have a reason: `std.testing.FailingAllocator`
@@ -326,10 +325,23 @@ tensor package (P6)"):
   misses a stale `[]u8` that is only printed: `@println` calls
   `printf("%.*s")`, which it does not check. So what the finding of
   2026-12-03 (P2.S4) says of a debug build is true of its program, not in
-  general.
+  general. Since P8.S3 (2026-12-25) debug mode reports all six at the use.
+- 2026-12-25, K3: a stale pointer hides where memory is used again. The
+  check found nothing in a handler that kept `req.body` until debug mode
+  stopped reusing the request buffer and the first chunk of an arena, and
+  until freed memory outlived its `General`: a claim about a server needs a
+  test with a server.
+- 2026-12-25, K3: the check found a bug in Dweller at the commit that the
+  downstream check used. Cmd+Shift+K laid the page out again, and the window
+  went on painting from the old layout. No test had failed: the text was read
+  as `0xDD` bytes and painted. Dweller had fixed it six commits later
+  (aye-lang/dweller#24), so `DWELLER_REV` moved there (c99b8727).
+- 2026-12-25, found on the way to K3: a variable was read after a call later
+  in the same expression, and `self.nodes[0] = self.add()` stored into the
+  memory that `add` had freed (#70).
 - 2026-12-24: for the same reason `@println` of a `[]u8` stops at the first
   zero byte (`"a\x00b"` prints `a`). `fwrite` prints all of it, and
-  AddressSanitizer checks it.
+  AddressSanitizer checks it. Fixed in 0.2.0 (#65).
 - 2026-12-24, K2: on Linux wait4's `ru_maxrss` of a child that Python
   started is at least Python's own peak. `tests/eval/timed.py` avoids it for
   `catalog_site` and `train`. `scripts/bench/sqlite_value.py` still has it;

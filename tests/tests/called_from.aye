@@ -1,0 +1,50 @@
+// In debug mode a message about a position in std ends with the call that
+// led there from outside std, also when std called back in between.
+
+import std.list.List
+import std.sort
+import std.testing
+
+var sorted: ?*mut List(i64) = null
+
+fn removeThird(xs: *mut List(i64)) i64 {
+    return xs.swapRemove(3)
+}
+
+fn lessAndFree(a: i64, b: i64) bool {
+    if sorted |xs| {
+        xs.deinit()
+    }
+    sorted = null
+    return a < b
+}
+
+test "an index that std checks" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(7)
+    @println(xs.orderedRemove(3))
+}
+
+test "the innermost call outside std" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(7)
+    @println(removeThird(&mut xs))
+}
+
+test "std goes on after it called back" {
+    var xs = List(i64).init(testing.allocator())
+    try xs.append(2)
+    try xs.append(1)
+    sorted = &mut xs
+    sort.sort(i64, xs.items(), lessAndFree)
+}
+
+test "a list freed through a copy" {
+    var xs = List(i64).init(testing.allocator())
+    try xs.append(7)
+    var ys = xs
+    ys.deinit()
+    xs.deinit()
+}

@@ -7,6 +7,22 @@ may still change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- In debug mode, the default of `aye run` and `aye test`, a read or write of
+  freed memory panics where it happens, with the positions of the allocation
+  and the free: a pointer or slice into a `List`, `StrMap` or `Builder` that
+  has grown since, one from before an arena's `reset`, or a slice of an HTTP
+  request that a handler kept after its answer. Before, only writes were
+  found, and later. It makes `aye test` 1 to 11 % slower; safe and fast mode
+  do not change.
+- In debug mode a message with a position in std also names the call of your
+  program that led there: `std/list/list.aye:73:47: panic: index out of
+  bounds: index 3, len 1 (called from main.aye:26:5)`. The same goes for
+  leaks, failed assertions, and the places where freed memory was allocated
+  and freed.
+- `aye test --json` gives the `file` of each position in `failures`.
+
 ### Fixed
 
 - A `var` keeps its value when a call later in the same expression changes

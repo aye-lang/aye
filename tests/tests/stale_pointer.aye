@@ -1,0 +1,235 @@
+// K3: in debug mode a use of freed memory panics where it happens, through
+// a pointer or a slice, in generated code and in what goes to C.
+
+import std.heap.Arena
+import std.heap.General
+import std.list.List
+import std.map.StrMap
+import std.mem.AllocError
+import std.testing
+import std.text.Builder
+
+extern fn strlen(s: [*]u8) usize
+extern fn memchr(s: [*]u8, c: i32, n: usize) ?[*]u8
+
+struct Holder {
+    v: []i64
+}
+
+struct Node {
+    id: i64
+    next: ?*mut Node
+}
+
+fn first(xs: *mut List(i64)) *mut i64 {
+    return &mut xs.items()[0]
+}
+
+fn grow(xs: *mut List(i64)) !void {
+    for i in (0 as i64)..500 {
+        try xs.append(i)
+    }
+}
+
+test "a read through a pointer that a function returned" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(7)
+    let p = first(&mut xs)
+    try grow(&mut xs)
+    @println(p.*)
+}
+
+test "a write" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(7)
+    let p = first(&mut xs)
+    try grow(&mut xs)
+    p.* = 9
+}
+
+test "a view in a struct" {
+    var xs = List(i64).init(testing.allocator())
+    defer xs.deinit()
+    try xs.append(7)
+    let h = Holder { v: xs.items() }
+    try grow(&mut xs)
+    @println(1 + h.v[0])
+}
+
+test "a loop over a view" {
+    var xs = List(i64).init(testing.allocator())
+    try xs.append(7)
+    let h = Holder { v: xs.items() }
+    xs.deinit()
+    for x in h.v {
+        @println(x)
+    }
+}
+
+test "StrMap.getPtr across put" {
+    var m = StrMap(i64).init(testing.allocator())
+    defer m.deinit()
+    try m.put("a", 7)
+    let p = m.getPtr("a").?
+    for k in "bcdefghijklmnopq" {
+        let key = [1]u8{k}
+        try m.put(key[..], 1)
+    }
+    p.* += 1
+}
+
+test "a field of a freed struct" {
+    let alloc = testing.allocator()
+    let a = try alloc.create(Node { id: 1, next: null })
+    let b = try alloc.create(Node { id: 2, next: a })
+    alloc.destroy(a)
+    @println(b.next.?.id)
+}
+
+test "an optional in a freed struct" {
+    let alloc = testing.allocator()
+    let a = try alloc.create(Node { id: 1, next: null })
+    alloc.destroy(a)
+    if a.next |n| {
+        @println(n.id)
+    }
+}
+
+test "text that is only printed" {
+    var b = Builder.init(testing.allocator())
+    defer b.deinit()
+    try b.append("abc")
+    let s = b.bytes()
+    for i in 0..500 {
+        try b.append("xyz")
+    }
+    @println(s)
+}
+
+test "text in an assertion" {
+    let alloc = testing.allocator()
+    let s = try alloc.alloc('a' as u8, 3)
+    alloc.free(s)
+    @expectEqual("aaa", s)
+}
+
+test "memory that goes to C" {
+    let alloc = testing.allocator()
+    let s = try alloc.alloc(0 as u8, 4)
+    alloc.free(s)
+    @println(strlen(s.ptr))
+}
+
+test "an atomic" {
+    let alloc = testing.allocator()
+    let n = try alloc.create(1 as i64)
+    alloc.destroy(n)
+    _ = @atomicAdd(n, 1)
+}
+
+test "a pointer from before the reset of its arena" {
+    var arena = Arena.init(testing.allocator())
+    defer arena.deinit()
+    let p = try arena.allocator().create(7 as i64)
+    arena.reset()
+    @println(p.*)
+}
+
+test "a pointer from before the reset, when the arena is in use again" {
+    var arena = Arena.init(testing.allocator())
+    defer arena.deinit()
+    let alloc = arena.allocator()
+    let p = try alloc.create(7 as i64)
+    arena.reset()
+    let q = try alloc.create(8 as i64)
+    @println(q.*)
+    @println(p.*)
+}
+
+test "a pointer that outlives its arena" {
+    var arena = Arena.init(testing.allocator())
+    let p = try arena.allocator().create(7 as i64)
+    arena.reset()
+    arena.deinit()
+    @println(p.*)
+}
+
+fn outlived() AllocError!*i64 {
+    var gpa = General.init()
+    defer gpa.deinit()
+    var arena = Arena.init(gpa.allocator())
+    defer arena.deinit()
+    return try arena.allocator().create(7 as i64)
+}
+
+test "a pointer that outlives its General" {
+    let p = try outlived()
+    @println(p.*)
+}
+
+test "an allocator that was freed" {
+    let arena = try testing.allocator().create(Arena.init(testing.allocator()))
+    let alloc = arena.allocator()
+    testing.allocator().destroy(arena)
+    _ = try alloc.create(7 as i64)
+}
+
+// None of these is a use of freed memory.
+
+test "live memory may hold the byte that fills freed memory" {
+    let alloc = testing.allocator()
+    let gone = try alloc.alloc(0 as u8, 64)
+    alloc.free(gone)
+    let s = try alloc.alloc(0xDD as u8, 64)
+    defer alloc.free(s)
+    var sum: i64 = 0
+    for b in s {
+        sum += b as i64
+    }
+    @expectEqual(64 * 0xDD, sum)
+    let all: u64 = 0xDDDDDDDDDDDDDDDD
+    let n = try alloc.create(all)
+    defer alloc.destroy(n)
+    n.* -= 1
+    @expectEqual(all, n.* + 1)
+}
+
+test "an arena gives its memory out again after a reset" {
+    var arena = Arena.init(testing.allocator())
+    defer arena.deinit()
+    let alloc = arena.allocator()
+    for round in 0..50 {
+        let a = try alloc.create(0xDD as u8)
+        let s = try alloc.alloc(0xDD as u8, 100 * round)
+        let b = try alloc.create(round)
+        for x in s {
+            @expectEqual(a.*, x)
+        }
+        @expectEqual(round, b.*)
+        arena.reset()
+    }
+}
+
+test "memory is live again after the quarantine" {
+    let alloc = testing.allocator()
+    for i in 0..100 {
+        let s = try alloc.alloc(0xDD as u8, 1 << 20)
+        @expectEqual(0xDD, s[i])
+        alloc.free(s)
+    }
+}
+
+test "an empty view and an address" {
+    let alloc = testing.allocator()
+    let s = try alloc.alloc(0 as u8, 4)
+    let none = s[4..]
+    alloc.free(s)
+    @expectEqual("", none)
+    @print(none)
+    @expect(memchr(none.ptr, 0, none.len) == null)
+    let t = try alloc.alloc(0 as u8, 4)
+    defer alloc.free(t)
+    @expect(s.ptr != t.ptr)
+}

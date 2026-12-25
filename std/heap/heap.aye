@@ -2,7 +2,7 @@
 //
 //     General.init() General               libc malloc/free; debug mode
 //                                          reports leaks, double frees and
-//                                          writes after free
+//                                          uses of freed memory
 //     Arena.init(backing: Allocator) Arena
 //     x.allocator() Allocator              (x must be a `var`)
 //     x.deinit()

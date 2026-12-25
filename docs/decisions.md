@@ -260,8 +260,8 @@ The rest of std is Aye too: no container or text function is a compiler builtin.
 - **`alloc.alloc`** asks the allocator for `n * sizeof(T)` bytes (`OutOfMemory` when that overflows), then stores `value` into every element. Leak and double-free tracking treat the allocation like one from `create`, at the position of the `alloc` call.
 - **`dyn I` layout:** `struct { void *ptr; const struct aye_VT_I *vt; }`. The vtable has one function pointer per interface method, in declaration order. Each (interface, struct) pair that is converted gets one static vtable of thunks; a thunk casts `ptr` back to the struct pointer (or copies the value for `self: Self`) and calls the method.
 - **`General`** calls libc `malloc` and `free`.
-  - In debug mode each block has a 64-byte header before it: the allocator, the size, a state (live or freed) and the positions of the `create` and `destroy` calls. Live blocks are in a doubly linked list, oldest first, so allocation and free take constant time and the leak report keeps allocation order (M9.7; before, every allocation got a record that `free` found by scanning the list from the oldest, and freed memory was kept until `deinit`, so a program that allocated and freed a million times was quadratic: `fib(22)` in the browser's JavaScript interpreter took 40 s).
-  - A freed block is filled with `0xDD` and goes into a FIFO quarantine of at most 32 MiB (headers included) before libc gets it back, as AddressSanitizer does. While it is there, its address is not reused: a second free panics at the second `destroy` with `double free of memory allocated at F:L:C and already freed at F:L:C`. When it leaves the quarantine, or at `deinit`, its bytes are checked: one that is not `0xDD` panics with `use after free: memory allocated at F:L:C and freed here was written after it was freed`, at the `destroy`. Reads after free read `0xDD` and are not detected by the allocator itself; under AddressSanitizer the quarantined body is poisoned, so a stale read reports `use-after-poison` in debug mode and `heap-use-after-free` in safe mode (P2.9, `tests/asan/`). A double free of a block that already left the quarantine is not caught: that is the price of reusing memory. Freeing memory that this allocator did not allocate (a pointer that is not 16-aligned, or whose header does not name this allocator) also panics.
+  - In debug mode each block has a 64-byte header before it: the allocator, the size, a state (live or freed) and the positions of the `create` and `destroy` calls and of the calls outside std that led to them. Live blocks are in a doubly linked list, oldest first, so allocation and free take constant time and the leak report keeps allocation order (M9.7; before, every allocation got a record that `free` found by scanning the list from the oldest, and freed memory was kept until `deinit`, so a program that allocated and freed a million times was quadratic: `fib(22)` in the browser's JavaScript interpreter took 40 s).
+  - A freed block is filled with `0xDD` and goes into a FIFO quarantine of at most 32 MiB (headers included) before libc gets it back, as AddressSanitizer does. While it is there, its address is not reused: a second free panics at the second `destroy` with `double free of memory allocated at F:L:C and already freed at F:L:C`. When it leaves the quarantine, or at `deinit`, its bytes are checked: one that is not `0xDD` panics with `use after free: memory allocated at F:L:C and freed here was written after it was freed`, at the `destroy`. That is how a write by C code or in a `@setSafety(false)` block is found; a use in checked code panics where it happens (P8.S3, below). Under AddressSanitizer the quarantined body is poisoned, so a stale read reports `use-after-poison` in debug mode and `heap-use-after-free` in safe mode (P2.9, `tests/asan/`). A double free of a block that already left the quarantine is not caught: that is the price of reusing memory. Freeing memory that this allocator did not allocate (a pointer that is not 16-aligned, or whose header does not name this allocator) also panics.
   - `deinit` writes `file:line:col: leak: N bytes allocated here were never freed` to stderr for each allocation that was not freed, in allocation order, then frees all memory. A leak does not change the exit status of a program; under `aye test` it fails the test.
   - In safe and fast mode there are no headers: `destroy` is `free`, `deinit` does nothing, and a double free or use after free is undefined behavior.
 - **`Arena`** takes chunks of 4096 bytes (more for a larger value) from its backing allocator and bumps a pointer in the newest chunk. `destroy` does nothing; `deinit` gives every chunk back. A leaked arena shows up in its backing allocator as chunks allocated at the `create` that needed them.
@@ -282,7 +282,7 @@ The rest of std is Aye too: no container or text function is a compiler builtin.
 - The doc's `Allocator` interface has `alloc`, `resize` and `free`. Stage0's vtable has `alloc` and `free`, and Aye code uses the typed `create`, `destroy`, `alloc`, `free` and `resize` (which may move, and takes a fill value).
 - Example 3 declares `slots: []Slot(T)` and then takes `&mut self.slots[h.index]`. With slice elements read-only by default this does not compile, so `tests/cases/pool.aye` declares `slots: []mut Slot(T)`; the rest of `get` is the doc's text. The doc's `Pool(T)` is in `std`: since M8 it is `std.pool` (`tests/cases/std_pool.aye`); `pool.aye` still declares `Pool`, `Slot` and `Handle` itself. Its `Pool` keeps the allocator that `init` takes, allocates on the first `insert` (there is no value to fill the slots with before), and moves to a larger allocation when full.
 - The doc does not say where `where` goes; stage0 puts it after the return type, as Rust does.
-- The doc says `General` detects use-after-free in debug mode. Stage0 (M9.7) detects writes after free when the block leaves its quarantine; reads are not detected.
+- The doc says `General` detects use-after-free in debug mode. Stage0 (M9.7) detected writes after free when the block left its quarantine; since P8.S3 a read or write panics where it happens.
 - The doc says tests use a debug allocator by default. Stage0 spells it `std.testing.allocator()` or `@testAllocator()`; tests ask for it explicitly. Examples in doc comments do not run as tests yet.
 - The doc's `FixedBuffer` allocator does not exist yet.
 - The doc's `cimport "foo.h"` is spelled `let c = @cimport("foo.h")` (M11, section "C headers").
@@ -306,7 +306,7 @@ The browser written in Aye (`browser/COMPILER_GAPS.md`, now in aye-lang/dweller)
   - A local named like an import is still E0016 (no shadowing, imports included), but the message says it is the import's name and to rename the local, and later uses of the name in that function are taken as the local, so the cascading E0085 ("is a module, not a value") is gone.
   - A method that takes `*Self` or `*mut Self` can be called on a temporary, `text.split(s, "=").next()`: the value goes to a hidden local and the method gets its address, as Rust does for method calls. A named value still has to be a `var` for `*mut Self`. `&f()` stays E0035: a pointer that outlives the expression is the case worth a variable.
   - `@testAllocator()` stays limited to `test` blocks (E0075); helpers shared by tests take an `Allocator` parameter. The message already says so.
-- **Pointers into a growing `List` or `Pool`** are a trap the compiler does not see: `insert` may move the slots, and the pointer from `get` then reads freed memory (in debug mode `General` holds freed memory back for a while, filled with `0xDD`, so it reads those bytes instead of crashing). The spec's pitfalls and the `Pool.get` line say so. A debug-mode check would need each pointer to carry the allocation's generation, a pointer representation change, so it waits; Handles and indices are the stable names.
+- **Pointers into a growing `List` or `Pool`** are a trap the compiler does not see: `insert` may move the slots, and the pointer from `get` then reads freed memory (in debug mode the read panics since P8.S3). The spec's pitfalls and the `Pool.get` line say so. Handles and indices are the stable names.
 
 ## Ergonomics, round 2 (M9.6)
 
@@ -360,7 +360,7 @@ The browser written in Aye (`browser/COMPILER_GAPS.md`, now in aye-lang/dweller)
 - **Deferred or declined in M9.9** (the rest of the browser's list, `browser/COMPILER_GAPS.md`):
   - **Tuples and multiple results** are deferred. They need a type form, a literal and a destructuring `let (a, b) = f()`, and `(` already groups expressions, so every place that parses a pattern or a parenthesized expression would change. A small named struct (`MinMax { lo, hi }`) costs a few lines and names what each value means, which a reader of the call needs anyway. Worth doing when a pattern syntax for `let` is designed as a whole (it would serve structs too). Declined in P2.3 (see "Compiler gaps closed out").
   - **Stackful coroutines** in std are deferred (done in M12: see "Coroutines (M12)"). A stack switch needs assembly per target or `ucontext`, which macOS deprecates and musl lacks; each stack needs a guard page, and the stack overflow check (M9.7) and the error return trace must know which stack runs. Stackless coroutines would be a compiler transformation of every function that can suspend. The browser's generators run on a thread each (`std.thread.spawnWithStack`) and hand control back and forth through two `Channel`s, which works with a few thousand live generators.
-  - **A check at the use of a stale pointer** (into a `List` that grew) is deferred. It needs a generation next to every pointer into an allocation (a fat pointer, which changes the size of `*T` and what C sees) or shadow memory as AddressSanitizer keeps. Debug-mode `General` already reports a write to freed memory at the next check (M9.7), and `Pool` handles carry a generation, which is the checked way to refer to an element that may move. The language part is declined in P2.3 (see "Compiler gaps closed out").
+  - **A check at the use of a stale pointer** (into a `List` that grew) is deferred (done for debug mode in P8.S3, with shadow memory that is only read when the bytes look freed). It needs a generation next to every pointer into an allocation (a fat pointer, which changes the size of `*T` and what C sees) or shadow memory as AddressSanitizer keeps. Debug-mode `General` already reports a write to freed memory at the next check (M9.7), and `Pool` handles carry a generation, which is the checked way to refer to an element that may move. The language part is declined in P2.3 (see "Compiler gaps closed out").
   - **Locals without an initializer** stay declined (section "Types and checking": Aye has no uninitialized variables). Definite assignment would add a flow analysis to every read to save writing `= 0`; the cases the browser met are a value chosen in branches, which `orelse` and `catch` blocks with a value (M9.9) and `if |v| else |e|` (M9.7) now write as one `let`.
   - **`@zeroed` of an Aye struct** stays declined: field defaults (M9.7) give a struct its starting values where it is declared, field by field and checked, and a field added later must state its own. All-zero bytes are C's idea of an empty value, so `@zeroed` stays for `extern struct`s and arrays, where C code reads the memory.
 
@@ -426,9 +426,63 @@ Decisions on the two entries of `browser/COMPILER_GAPS.md` that M9.9 deferred. T
   field paths, branches and helpers that grow an argument in their unconditional
   prefix. This covers the recursive helper in the seeded `grow_iter`
   trap. Views passed through arbitrary pointers, globals, returned
-  views and deferred code are outside the check. AddressSanitizer still
-  checks executed accesses through such paths. The check runs before
+  views and deferred code are outside the check; debug mode finds them
+  when they run (P8.S3). The check runs before
   code generation in all build modes and adds no runtime storage.
+- **P8.S3 (K3), a use of freed memory panics in debug mode**, where it
+  happens: `F:L:C: panic: use after free: memory allocated at F:L:C and
+  freed at F:L:C is used here`. `aye run` and `aye test` build in debug mode,
+  so what E0131 does not follow (a returned pointer, a view in a struct,
+  `StrMap.getPtr`, `Builder.bytes`) fails the first test that uses it.
+  - Freed memory is filled with `0xDD`. Before a read or write through a
+    pointer or a slice, the generated code compares the first byte there
+    with `0xDD`, and only when it matches looks the address up in a bitmap
+    of freed memory (a bit per 16 bytes, in tables for 1 MiB each). Live
+    memory costs a compare; a live `0xDD` costs a lookup and no false alarm.
+  - Memory that goes to C is looked up by its address, since C has no
+    length: the pointer arguments of an `extern fn`, unless a `usize` or
+    `u64` argument is 0 (an empty slice may point anywhere). So is text that
+    is printed, logged or compared, an atomic, and the allocator of an
+    allocation.
+  - A stale pointer is found only while its memory is not in use again, so
+    debug mode does not reuse what the other modes do. `Arena.reset` frees
+    the first chunk too, `std.http` frees the buffer of the requests that it
+    has answered, and `General.deinit` hands its quarantine to one of 32 MiB
+    for all `General`s that are gone. So a handler that keeps a slice of a
+    request fails at the next use of the slice, on the same connection or
+    another one (`tests/tests/stale_request.aye`). Before, it read the bytes
+    of a later request.
+  - Cost of `aye test`, in CPU time: 1 % (`framework/web`), 11 %
+    (`kit/image`), 10 % (`kit/tensor`). Safe and fast mode have no check and
+    no cost.
+  - Building `aye test` on AddressSanitizer was the other candidate. It
+    costs 60 to 100 %, needs a runtime library that is a package of its own
+    on Ubuntu (`libclang-rt-18-dev`), and does not exist for wasm. It stays
+    the tool for memory bugs inside C code.
+  - Not found: a block that left the quarantine (32 MiB freed after it, or
+    larger than that itself), memory that C frees, a slot of a `Pool` or
+    `List` that was removed but not freed, and accesses in
+    `@setSafety(false)` blocks.
+- **P8.S3 (K3), the program's own line.** The memory of a `List`, `StrMap` or
+  `Builder` is allocated and freed in std, and an index that `orderedRemove`
+  checks fails in std. Those positions do not say what to change. So in debug
+  mode a message adds to each position in std the call that led there from
+  outside std: `std/list/list.aye:73:47: panic: index out of bounds: index 3,
+  len 1 (called from main.aye:26:5)`.
+  - A function outside std that calls stores the position of a call in a
+    thread-local before it, and puts the old value back when it returns. So
+    the value is right again when std goes on after it called the program (a
+    `less`, an HTTP handler). A block's header keeps it for the allocation
+    and for the free, and a coroutine has its own.
+  - Only the innermost call outside std is named. A stack trace says more, but
+    needs unwinding and a symbolizer on each target, wasm included. On a
+    thread that std started, code of std that no call outside std led to names
+    none.
+  - The line still starts with the position of the failure, which editors and
+    `aye test --json` read. `--json` gives the `file` of each position since:
+    the line alone was one of a file of std.
+  - Its cost is within the noise of the measurement; the numbers above
+    include it.
 
 ## How std is documented as it grows (O1.2)
 

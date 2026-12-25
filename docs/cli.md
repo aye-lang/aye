@@ -125,7 +125,27 @@ block not freed, a second free panics, and freed blocks wait in a
 quarantine. `build`, `run` and `test` take `--leak-check` to turn these
 checks on in `safe` and `fast` mode too (`aye build --mode safe
 --leak-check`), at `-O2` speed; in debug mode it changes nothing. It does not
-turn on the error return trace.
+turn on the error return trace, nor the check at each use of freed memory:
+
+In debug mode a read or write through a pointer or slice to freed memory
+panics where it happens:
+
+```
+main.aye:9:5: panic: use after free: memory allocated at main.aye:7:23 and freed at main.aye:8:11 is used here
+```
+
+A `List`, `StrMap` or `Builder` frees memory when it grows, an arena when it
+is `reset`, and `std.http` when a request is answered. The check knows the
+last 32 MiB freed. For what C code does with a pointer that it was given,
+build with `--cflags -fsanitize=address`.
+
+In debug mode a message with a position in std also names the call that led
+there from outside std. Here line 13 appended the first element, line 16
+appended more, and line 18 used a pointer from before:
+
+```
+main.aye:18:5: panic: use after free: memory allocated at std/list/list.aye:102:39 (called from main.aye:13:5) and freed at std/list/list.aye:102:39 (called from main.aye:16:9) is used here
+```
 
 `build`, `run` and `test` take `--coverage` to count which branches run, for
 a fuzzer that keeps the inputs which reach new code (the coverage
@@ -264,7 +284,7 @@ status is 1 if a test failed or the file does not compile, and 0 otherwise.
 ```
 {"file":"list.aye","diagnostics":[],
  "tests":[{"name":"leaks a node","status":"fail","ms":3,"cpu_ms":2,
-           "failures":[{"kind":"leak","line":5,"col":23,"message":"16 bytes allocated here were never freed"}],
+           "failures":[{"kind":"leak","file":"list.aye","line":5,"col":23,"message":"16 bytes allocated here were never freed"}],
            "stdout":"","stderr":"list.aye:5:23: leak: 16 bytes allocated here were never freed\n"}],
  "passed":0,"failed":1}
 ```
@@ -275,9 +295,9 @@ status is 1 if a test failed or the file does not compile, and 0 otherwise.
   of the test's process; `"timed_out":true` is there when the time limit
   killed it.
 - `failures`, in the order they happened:
-  - `{"kind":"assertion"|"panic"|"leak","line":L,"col":C,"message":"..."}`
-  - `{"kind":"error","error":"Name","trace":[{"line":L,"col":C},...]}`: the
-    test returned an error; `trace` is empty outside debug mode.
+  - `{"kind":"assertion"|"panic"|"leak","file":"F","line":L,"col":C,"message":"..."}`
+  - `{"kind":"error","error":"Name","trace":[{"file":"F","line":L,"col":C},...]}`:
+    the test returned an error; `trace` is empty outside debug mode.
   - `{"kind":"crash","message":"terminated by signal 11"}`: the test ended
     in another way.
 - `stdout`, `stderr`: the test's output.

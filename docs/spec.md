@@ -1308,13 +1308,14 @@ pub fn main() !void {
   never freed` for every allocation not freed. Leaks do not change the exit
   status of a program (they fail a test). Freed memory is filled with
   `0xDD` bytes and held back (the last 32 MiB freed) before it is reused: a
-  second free of it panics (`double free`), and a write to it panics (`use
-  after free`, at the free) when it is reused or at `deinit`. Allocation
-  and free take constant time.
+  second free of it panics (`double free`), and so does a read or write
+  through a pointer or slice to it, where it happens (`use after free`, with
+  the positions of the allocation and the free). Memory of an arena that was
+  `reset` counts as freed. Allocation and free take constant time.
 - `std.heap.Arena.init(backing)` allocates from `backing` and frees
   everything at once with `deinit()`; its `destroy`/`free` do nothing.
-  `reset()` keeps only its first block for reuse; pointers from before
-  it are invalid.
+  `reset()` keeps only its first block for reuse (none in debug mode);
+  pointers from before it are invalid.
 - `x.allocator()` gives the `Allocator` of a `General` or `Arena`; it,
   `deinit()` and `reset()` need `x` to be a `var`.
 - On an `Allocator`: `create(value)` returns `AllocError!*mut T` holding
@@ -2597,7 +2598,8 @@ pub fn main() !void {
   `division by zero`, `index out of bounds: index I, len N`, `slice bounds
   out of range`, `integer cast out of range`, `shift amount out of range`,
   `unwrap of null`, `reached unreachable code`, `double free ...`, `use
-  after free ...`.
+  after free ...`. In debug mode `(called from file:line:col)` after a
+  position in std is the call outside std that led there.
 - Running out of stack (deep recursion) panics with `panic: stack
   overflow` (no position) in debug and safe mode, on any thread; in `fast`
   mode it is a crash. A thread's stack is 8 MiB unless `spawnWithStack`
@@ -2697,7 +2699,7 @@ end. The edits of one diagnostic are applied together.
 - `dyn I` is made from `&x`, never from a value; it does not box.
 - A pointer or slice into a `List` or `Pool` (`list.items()`,
   `pool.get(h).?`) dangles after the next `append`, `insert` or `resize`,
-  which may move the elements; nothing detects it. Copy the fields you
+  which may move the elements; debug mode panics where it is used. Copy the fields you
   need, or fetch the pointer again after growing; keep indices or
   `Handle(T)`s across calls that grow.
 - No `@import`, no `const` (a top-level `let` is a constant), no closures

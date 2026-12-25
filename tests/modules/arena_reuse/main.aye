@@ -1,0 +1,24 @@
+// In safe and fast mode `Arena.reset` keeps the first block: the next
+// allocation gets the first allocation's address. Debug mode frees it, so
+// that a use of a stale pointer is found (`tests/tests/stale_pointer.aye`).
+
+import std.heap.Arena
+import std.heap.General
+
+pub fn main() !void {
+    var gpa = General.init()
+    defer gpa.deinit()
+    var arena = Arena.init(gpa.allocator())
+    defer arena.deinit()
+    let alloc = arena.allocator()
+    let first = try alloc.create(0 as i64)
+    var same = true
+    for i in 0..50 {
+        arena.reset()
+        let p = try alloc.create(i as i64)
+        same = same && p == first
+        // Larger than a block: the arena takes a second one.
+        _ = try alloc.alloc(1 as u8, 5000)
+    }
+    @println(same)
+}
