@@ -5,7 +5,9 @@ Runs fresh headless Claude agents on the fixed tasks in tests/eval/<task>/.
 Each agent gets an empty short dir under /tmp/aye-eval/<stamp>/, the task's prompt.md, and a Bash tool
 that may run only `aye` commands; it learns Aye from `aye spec`,
 `aye check` and `aye explain`. The task's check.sh then builds and tests
-the agent's main.aye.
+the agent's main.aye. It exits 0 when the program passes and 1 when it does
+not; 2 means that check.sh had no directory to judge, which is neither: such
+a run gets no row in the table.
 
 A seeded task has tests/eval/<task>/start/: the agent's dir starts as a
 copy of it, the prompt asks for a change, and the agent may also Grep and
@@ -27,13 +29,16 @@ Edit and Write may not. The calls that did are counted per run (std reads).
                                           task, check.sh rejects start/,
                                           passes start/ + solution/ and
                                           rejects start/ + trap/; every
-                                          solution.<lang>/ passes check.sh
+                                          solution.<lang>/ passes check.sh;
+                                          every check.sh exits 2 at once on a
+                                          directory that does not exist and
+                                          leaves nothing in the temp dir
   python3 scripts/eval.py --runs 1        run the agents, write the table to
                                           docs/aye-eval.md, transcripts to
                                           target/eval/<stamp>/
 
 Exit status: 0 when the self-test passes, or when every agent run ended
-with a result event (a task may still fail); 1 otherwise.
+with a result event and was judged (a task may still fail); 1 otherwise.
 """
 
 import argparse
@@ -44,6 +49,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -216,7 +222,9 @@ def env_with(aye):
 
 def run_check(task, workdir, env, lang="aye"):
     """Runs the task's check.sh on workdir; returns (passed, output). A
-    language other than aye is passed as check.sh's second argument."""
+    language other than aye is passed as check.sh's second argument. passed
+    is None when check.sh exits 2: it had no directory to judge, which says
+    nothing about the program."""
     check = os.path.join(TASKS_DIR, task, "check.sh")
     try:
         p = subprocess.run(
@@ -226,7 +234,44 @@ def run_check(task, workdir, env, lang="aye"):
         )
     except subprocess.TimeoutExpired:
         return False, "check.sh timed out\n"
-    return p.returncode == 0, p.stdout + p.stderr
+    passed = None if p.returncode == 2 else p.returncode == 0
+    return passed, p.stdout + p.stderr
+
+
+def self_test_no_dir(task, env):
+    """On a directory that does not exist, check.sh exits 2 within 5 seconds,
+    before it writes a file, and leaves nothing in the temp dir; run_check
+    takes that for no verdict. Non-zero alone would not do: a check.sh that
+    goes on with an empty path mostly ends with 1, as if the program were
+    wrong."""
+    with tempfile.TemporaryDirectory(prefix=f"aye-eval-{task}-") as d:
+        missing = os.path.join(d, "missing")
+        # A check.sh that goes on may start to copy / into the temp dir. Here
+        # it can write no file (ulimit), and at the time limit its children
+        # are killed too, not only bash.
+        p = subprocess.Popen(
+            ["bash", "-c", 'ulimit -f 0 && exec bash "$@"', "bash",
+             os.path.join(TASKS_DIR, task, "check.sh"), missing],
+            env=dict(env, TMPDIR=d), stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )
+        try:
+            out, _ = p.communicate(timeout=5)
+            got = f"exit {p.returncode}"
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            out, _ = p.communicate()
+            got = "no exit in 5 s"
+        got += "".join(f", left {f}" for f in sorted(os.listdir(d)))
+        # It stops in time, so now it can run the usual way.
+        if got == "exit 2" and run_check(task, missing, env)[0] is not None:
+            got += ", but run_check takes it for a verdict"
+    good = got == "exit 2"
+    print(f"{'ok' if good else 'FAIL'} {task}: missing directory: {got}")
+    if not good:
+        print("want exit 2 and nothing left; under ulimit -f 0 it printed:\n"
+              + out.rstrip())
+    return good
 
 
 def self_test_seeded(task, env):
@@ -242,14 +287,14 @@ def self_test_seeded(task, env):
             for layer in ["start"] + overlays:
                 shutil.copytree(os.path.join(tdir, layer), d, dirs_exist_ok=True)
             passed, out = run_check(task, d, env)
-        verdict = "passes" if passed else "fails"
+        verdict = {True: "passes", False: "fails", None: "not judged"}[passed]
         # A check.sh that prints its build mode ("mode: ...") has it shown.
         mode = next((l.strip() for l in out.splitlines()
                      if l.startswith("mode: ")), "")
         print(f"{'ok' if passed == want else 'FAIL'} {task}: {label} "
               f"{verdict if passed == want else verdict.upper()}"
               f"{f' ({mode})' if mode else ''}")
-        if want and not passed:
+        if passed is None or want and not passed:
             print(out.rstrip())
         ok = ok and passed == want
     return ok
@@ -276,6 +321,7 @@ def self_test_langs(task, env):
 def self_test(names, env):
     ok = True
     for task in names:
+        ok = self_test_no_dir(task, env) and ok
         ok = self_test_langs(task, env) and ok
         if os.path.isdir(os.path.join(TASKS_DIR, task, "start")):
             ok = self_test_seeded(task, env) and ok
@@ -286,7 +332,8 @@ def self_test(names, env):
             good, out = run_check(task, d, env)
             with open(os.path.join(d, "main.aye"), "w") as f:
                 f.write(EMPTY_PROGRAM)
-            empty, _ = run_check(task, d, env)
+            # Only a failure rejects it, not the lack of a verdict (None).
+            empty = run_check(task, d, env)[0] is not False
         status = "ok" if good and not empty else "FAIL"
         print(f"{status} {task}: solution {'passes' if good else 'FAILS'}, "
               f"empty program {'PASSES' if empty else 'rejected'}")
@@ -484,7 +531,8 @@ def run_agent(task, run, args, env, outdir, stamp):
     if not args.keep:
         shutil.rmtree(workdir, ignore_errors=True)
     s.update(task=task, lang=lang, run=run, passed=passed, wall=wall)
-    print(f"{tag} run {run}: {'pass' if passed else 'FAIL'}, "
+    verdict = {True: "pass", False: "FAIL", None: "NOT JUDGED"}[passed]
+    print(f"{tag} run {run}: {verdict}, "
           f"{s['checks']} checks, {s['turns']} turns, {wall:.0f} s, "
           f"end {s['end']}"
           + ("" if std is None else f", {s['std_reads']} std reads"), flush=True)
@@ -654,11 +702,15 @@ def main():
         results = [f.result() for f in futures]
     with open(os.path.join(outdir, "results.json"), "w") as f:
         json.dump(results, f, indent=1)
-    write_doc(results, args, outdir)
+    judged = [r for r in results if r["passed"] is not None]
+    if judged:
+        write_doc(judged, args, outdir)
     if not args.keep:
         shutil.rmtree(os.path.join(WORK_ROOT, stamp), ignore_errors=True)
-    print(f"wrote {os.path.relpath(DOC, ROOT)}; transcripts in {outdir}")
-    return 0 if all(r["end"] != "no result" for r in results) else 1
+    print(f"wrote {os.path.relpath(DOC, ROOT) if judged else 'no table'}; "
+          f"transcripts in {outdir}")
+    return 0 if judged == results and all(
+        r["end"] != "no result" for r in results) else 1
 
 
 if __name__ == "__main__":
