@@ -125,7 +125,19 @@ block not freed, a second free panics, and freed blocks wait in a
 quarantine. `build`, `run` and `test` take `--leak-check` to turn these
 checks on in `safe` and `fast` mode too (`aye build --mode safe
 --leak-check`), at `-O2` speed; in debug mode it changes nothing. It does not
-turn on the error return trace.
+turn on the error return trace, nor the check at each use of freed memory:
+
+In debug mode a read or write through a pointer or slice to freed memory
+panics where it happens:
+
+```
+main.aye:9:5: panic: use after free: memory allocated at main.aye:7:23 and freed at main.aye:8:11 is used here
+```
+
+A `List`, `StrMap` or `Builder` frees memory when it grows, an arena when it
+is `reset`, and `std.http` when a request is answered. The check knows the
+last 32 MiB freed. For what C code does with a pointer that it was given,
+build with `--cflags -fsanitize=address`.
 
 `build`, `run` and `test` take `--coverage` to count which branches run, for
 a fuzzer that keeps the inputs which reach new code (the coverage

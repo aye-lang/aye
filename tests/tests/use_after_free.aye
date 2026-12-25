@@ -1,22 +1,41 @@
 // M9.7: in debug mode `General` fills freed memory with 0xDD and keeps it
 // in a quarantine (the last 32 MiB freed) before libc gets it back. A
-// second free of a quarantined block panics, and a write to one is found
-// when it leaves the quarantine or at `deinit`.
+// second free of a quarantined block panics. A use of one panics where it
+// happens (`stale_pointer.aye`); a write that no check sees, as C code or
+// code without checks can make, is found when the block leaves the
+// quarantine or at `deinit`.
 
 import std.heap.General
+
+fn peek(p: *u8) u8 {
+    @setSafety(false)
+    return p.*
+}
+
+fn poke(p: *mut u8) {
+    @setSafety(false)
+    p.* = 8
+}
 
 test "freed memory reads as 0xDD" {
     let alloc = @testAllocator()
     let s = try alloc.alloc(7 as u8, 4)
     alloc.free(s)
-    @expectEqual(0xDD, s[2])
+    @expectEqual(0xDD, peek(&s[2]))
 }
 
-test "a write after free is found at deinit" {
+test "a write after free is found where it happens" {
     let alloc = @testAllocator()
     let p = try alloc.create(7 as i64)
     alloc.destroy(p)
     p.* = 8
+}
+
+test "a write that no check sees is found at deinit" {
+    let alloc = @testAllocator()
+    let p = try alloc.create(7 as u8)
+    alloc.destroy(p)
+    poke(p)
 }
 
 test "a double free is found after many other frees" {
@@ -30,11 +49,11 @@ test "a double free is found after many other frees" {
     alloc.destroy(p)
 }
 
-test "a write after free is found when the block leaves the quarantine" {
+test "a write that no check sees is found when the block leaves the quarantine" {
     let alloc = @testAllocator()
     let s = try alloc.alloc(0 as u8, 64)
     alloc.free(s)
-    s[3] = 1
+    poke(&mut s[3])
     let big = try alloc.alloc(0 as u8, 40 << 20)
     alloc.free(big)
     @println("not reached")

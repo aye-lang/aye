@@ -196,8 +196,8 @@ binds nothing; use `match` when you need the payload.
 **Context:** any function that allocates; scratch data for one call or
 one request.
 **Bad:** freeing each temporary by hand on every path, or a module-level
-allocator. Reads after free are not detected, so every manual `free` is a
-chance to read freed memory later.
+allocator. Every manual `free` is a chance to read freed memory later, and
+only debug mode notices.
 **Good:** the caller passes an `Allocator`; scratch work goes into an
 arena freed with `defer`. `browser/ui/agents.aye:751`:
 ```aye
@@ -250,8 +250,8 @@ for i in 0..100 {
 }
 items[0] = 5                   // writes freed memory
 ```
-Debug-mode `General` reports the write only later (`panic: use after
-free: ... was written after it was freed`); a read is not reported.
+In debug mode the last line panics (`use after free: memory allocated at
+... and freed at ... is used here`); in safe and fast mode nothing notices.
 **Good:** keep an index or a `Handle(T)` and fetch again after growing
 (`xs.items()[at] = 5`), or copy the fields out first.
 `browser/html/parser.aye:986`:
@@ -408,7 +408,7 @@ is mostly in debug builds.
 **Context:** testing, measuring, shipping.
 **Bad:** timing a debug build. Debug mode gives every `General` block a
 64-byte header, holds freed blocks in a 32 MiB quarantine and checks
-every operation at `-O0`; a decode
+every operation and every memory access at `-O0`; a decode
 loop took 0.54 s in debug and 0.05 s in safe mode (c6a8cfb). Equally bad:
 reaching for `fast` to make a panic go away; the bug stays and becomes
 undefined behavior.
@@ -419,7 +419,7 @@ aye run app --mode safe          # optimized, all checks still on
 aye build app --mode fast        # optimized, no checks: for measurements and release
 ```
 `browser/js/PERF.md` measures in `fast` mode.
-**Why:** debug finds bugs (double free, use after free writes, leaks,
+**Why:** debug finds bugs (double free, use after free, leaks,
 traces); `safe` keeps panics with optimized code; in `fast` overflow
 wraps, out-of-bounds access and `std.coro` misuse are undefined behavior,
 and a stack overflow is a plain crash.

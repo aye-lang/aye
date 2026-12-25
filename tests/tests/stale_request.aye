@@ -1,0 +1,106 @@
+// K3: a handler that keeps a slice of a request. The request is gone once it
+// is answered, so in debug mode the next use of the slice panics, for a later
+// request on the same connection and on another one.
+
+import std.heap.Arena
+import std.heap.General
+import std.http
+import std.http.Request
+import std.http.Response
+import std.http.Server
+import std.mem
+import std.mem.AllocError
+import std.mem.Allocator
+import std.net
+import std.testing
+import std.text
+import std.text.Builder
+import std.thread
+
+struct App {
+    name: []u8
+    alloc: Allocator
+}
+
+fn copy(alloc: Allocator, s: []u8) AllocError![]u8 {
+    let out = try alloc.alloc(0 as u8, s.len)
+    mem.copy(out, s)
+    return out
+}
+
+fn handle(app: *mut App, req: *Request, res: *mut Response, alloc: Allocator) {
+    if text.eql(req.path(), "/keep-body") {
+        app.name = req.body
+    } else if text.eql(req.path(), "/keep-query") {
+        app.name = (req.query(alloc, "name") catch null) orelse ""
+    } else if text.eql(req.path(), "/copy-body") {
+        app.name = copy(app.alloc, req.body) catch ""
+    } else {
+        var sum: i64 = 0
+        for c in app.name {
+            sum += c as i64
+        }
+        res.body = if sum == 'A' + 'd' + 'a' { "Ada" } else { "not Ada" }
+        return
+    }
+    res.body = "kept"
+}
+
+fn run(s: *mut Server) {
+    var gpa = General.init()
+    defer gpa.deinit()
+    s.run(gpa.allocator()) catch |e| {
+        @println("run failed")
+    }
+}
+
+fn url(alloc: Allocator, port: u16, path: []u8) AllocError![]u8 {
+    var b = Builder.init(alloc)
+    try b.append("http://127.0.0.1:")
+    try b.appendUint(port as u64)
+    try b.append(path)
+    return b.bytes()
+}
+
+// The answers to a POST of "Ada" to `path` and to a GET after it, each on a
+// connection of its own.
+fn two(backing: Allocator, path: []u8) !void {
+    var arena = Arena.init(backing)
+    defer arena.deinit()
+    let a = arena.allocator()
+    var app = App { name: "", alloc: a }
+    var s = try http.listen(App, "127.0.0.1", 0, &mut app, handle)
+    // One worker: it is done with the first request before the second.
+    s.workers = 1
+    let t = try thread.spawn(Server, run, &mut s)
+    let first = try http.post(a, try url(a, s.port(), path), "text/plain", "Ada")
+    @println(first.body)
+    let second = try http.get(a, try url(a, s.port(), "/name"))
+    @println(second.body)
+    s.stop()
+    t.join()
+}
+
+test "the body, on another connection" {
+    try two(testing.allocator(), "/keep-body")
+}
+
+test "a decoded query value, on the same connection" {
+    var app = App { name: "", alloc: testing.allocator() }
+    var s = try http.listen(App, "127.0.0.1", 0, &mut app, handle)
+    s.workers = 1
+    let t = try thread.spawn(Server, run, &mut s)
+    let c = try net.connect("127.0.0.1", s.port())
+    defer c.close()
+    var buf = @zeroed([256]u8)
+    try c.write("GET /keep-query?name=Ada HTTP/1.1\r\nHost: x\r\n\r\n")
+    @println(text.endsWith(buf[0..try c.read(buf[..])], "kept"))
+    try c.write("GET /name HTTP/1.1\r\nHost: x\r\n\r\n")
+    @println(text.endsWith(buf[0..try c.read(buf[..])], "Ada"))
+    s.stop()
+    t.join()
+}
+
+test "a copy of the body" {
+    try two(testing.allocator(), "/copy-body")
+}

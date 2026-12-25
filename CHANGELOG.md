@@ -7,6 +7,16 @@ may still change between minor versions.
 
 ## [Unreleased]
 
+### Added
+
+- In debug mode, the default of `aye run` and `aye test`, a read or write of
+  freed memory panics where it happens, with the positions of the allocation
+  and the free: a pointer or slice into a `List`, `StrMap` or `Builder` that
+  has grown since, one from before an arena's `reset`, or a slice of an HTTP
+  request that a handler kept after its answer. Before, only writes were
+  found, and later. It makes `aye test` 3 to 11 % slower; safe and fast mode
+  do not change.
+
 ### Fixed
 
 - A `var` keeps its value when a call later in the same expression changes

@@ -1,0 +1,39 @@
+test "a read through a pointer that a function returned" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:40:5: panic: use after free: memory allocated at std/list/list.aye:102:39 and freed at std/list/list.aye:102:39 is used here
+test "a write" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:49:9: panic: use after free: memory allocated at std/list/list.aye:102:39 and freed at std/list/list.aye:102:39 is used here
+test "a view in a struct" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:58:21: panic: use after free: memory allocated at std/list/list.aye:102:39 and freed at std/list/list.aye:102:39 is used here
+test "a loop over a view" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:66:5: panic: use after free: memory allocated at std/list/list.aye:102:39 and freed at std/list/list.aye:21:24 is used here
+test "StrMap.getPtr across put" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:80:9: panic: use after free: memory allocated at std/map/map.aye:179:41 and freed at std/map/map.aye:185:24 is used here
+test "a field of a freed struct" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:88:5: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:85:23 and freed at tests/tests/stale_pointer.aye:87:11 is used here
+test "an optional in a freed struct" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:95:5: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:93:23 and freed at tests/tests/stale_pointer.aye:94:11 is used here
+test "text that is only printed" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:108:5: panic: use after free: memory allocated at std/text/text.aye:507:35 and freed at std/text/text.aye:507:35 is used here
+test "text in an assertion" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:115:5: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:113:23 and freed at tests/tests/stale_pointer.aye:114:11 is used here
+test "memory that goes to C" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:122:5: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:120:23 and freed at tests/tests/stale_pointer.aye:121:11 is used here
+test "an atomic" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:129:7: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:127:23 and freed at tests/tests/stale_pointer.aye:128:11 is used here
+test "a pointer from before the reset of its arena" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:137:5: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:135:35 and freed at tests/tests/stale_pointer.aye:136:11 is used here
+test "a pointer from before the reset, when the arena is in use again" ... FAILED (N ms)
+    8
+    tests/tests/stale_pointer.aye:148:5: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:144:23 and freed at tests/tests/stale_pointer.aye:145:11 is used here
+test "a pointer that outlives its arena" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:156:5: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:153:35 and freed at tests/tests/stale_pointer.aye:154:11 is used here
+test "a pointer that outlives its General" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:169:5: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:164:34 and freed at tests/tests/stale_pointer.aye:163:17 is used here
+test "an allocator that was freed" ... FAILED (N ms)
+    tests/tests/stale_pointer.aye:176:19: panic: use after free: memory allocated at tests/tests/stale_pointer.aye:173:41 and freed at tests/tests/stale_pointer.aye:175:25 is used here
+test "live memory may hold the byte that fills freed memory" ... ok (N ms)
+test "an arena gives its memory out again after a reset" ... ok (N ms)
+test "memory is live again after the quarantine" ... ok (N ms)
+test "an empty view and an address" ... ok (N ms)
+
+4 passed; 16 failed; 1 modules; N ms

@@ -1031,8 +1031,7 @@ pub struct Server {
             if res.streaming && !text.eql(req.method, "HEAD") {
                 let ok = self.openStream(a, o, res)
                 req.deinit()
-                o.inbuf.clear()
-                o.off = 0
+                forget(o)
                 return ok
             }
             let wire = encode(a, res, how, text.eql(req.method, "HEAD")) catch |e| {
@@ -1044,8 +1043,7 @@ pub struct Server {
                 return false
             }
             if o.off == o.inbuf.len() {
-                o.inbuf.clear()
-                o.off = 0
+                forget(o)
             }
             if o.pending.len > 0 {
                 return true
@@ -1156,6 +1154,19 @@ fn makeOpen(s: *mut Server, c: Conn, now: u64) ?*mut Open {
     o.arena = Arena.init(o.gpa.allocator())
     o.inbuf = Builder.init(o.gpa.allocator())
     return o
+}
+
+// Empties `o.inbuf`, whose requests are all answered. In debug mode its
+// memory is freed: the next request in it would hide a use of a slice of
+// one of them that a handler has kept.
+fn forget(o: *mut Open) {
+    if aye_std_debug() {
+        o.inbuf.deinit()
+        o.inbuf = Builder.init(o.gpa.allocator())
+    } else {
+        o.inbuf.clear()
+    }
+    o.off = 0
 }
 
 fn closeOpen(s: *mut Server, o: *mut Open) {
@@ -1480,6 +1491,7 @@ fn writable(conn: Conn) bool {
     return poll(fds[..].ptr, 1, 0) > 0 && (fds[0].revents & POLLOUT) != 0
 }
 
+extern fn aye_std_debug() bool
 extern fn poll(fds: [*]PollFd, n: u64, timeout: i32) i32
 extern fn sched_yield() i32
 extern fn ioctl(fd: i32, request: c_ulong, ...) i32

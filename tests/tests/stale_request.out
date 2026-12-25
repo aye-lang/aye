@@ -1,0 +1,9 @@
+test "the body, on another connection" ... FAILED (N ms)
+    kept
+    tests/tests/stale_request.aye:40:9: panic: use after free: memory allocated at std/text/text.aye:507:35 and freed at std/text/text.aye:279:20 is used here
+test "a decoded query value, on the same connection" ... FAILED (N ms)
+    true
+    tests/tests/stale_request.aye:40:9: panic: use after free: memory allocated at std/list/list.aye:102:39 and freed at std/http/http.aye:1452:17 is used here
+test "a copy of the body" ... ok (N ms)
+
+1 passed; 2 failed; 1 modules; N ms
