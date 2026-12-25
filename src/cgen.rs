@@ -381,6 +381,10 @@ int aye_fs_dprintf(int fd, const char *f, ...) {
     __builtin_va_end(ap);
     return 0;
 }
+long aye_fs_write(int fd, const void *p, size_t n) {
+    aye_js_write(fd, p, n);
+    return (long)n;
+}
 int aye_fs_puts(const char *s) {
     aye_js_write(1, s, aye_fs_strlen(s));
     aye_js_write(1, "\n", 1);
@@ -503,6 +507,7 @@ int aye_fs_pthread_cond_wait(void *c, void *m) {
 #endif
 extern int aye_rt_printf(const char *, ...) __asm__(AYE_SYM("printf"));
 extern int aye_rt_dprintf(int, const char *, ...) __asm__(AYE_SYM("dprintf"));
+extern long aye_rt_write(int, const void *, size_t) __asm__(AYE_SYM("write"));
 extern int aye_rt_fflush(void *) __asm__(AYE_SYM("fflush"));
 extern void aye_rt_abort(void) __asm__(AYE_SYM("abort")) __attribute__((noreturn));
 extern void aye_rt_exit(int) __asm__(AYE_SYM("exit")) __attribute__((noreturn));
@@ -865,6 +870,20 @@ AYE_RT void aye_arena_reset(aye_Arena *a, int line, int col) {
     a->used = 0;
 }
 
+/* A `[]u8` is written by its length: `%.*s` stops at a NUL byte and takes
+   an `int`. Out of line, so that a use costs clang one call, as `printf`
+   did. This one goes to stderr, for `std.log` and assertions; macOS's
+   `write` rejects more than INT_MAX bytes at once. */
+AYE_RT __attribute__((noinline)) void aye_log_s(const uint8_t *p, size_t n) {
+    const size_t max = (size_t)1 << 30;
+    while (n) {
+        long w = aye_rt_write(2, p, n < max ? n : max);
+        if (w <= 0) return;
+        p += w;
+        n -= (size_t)w;
+    }
+}
+
 /* Tests: the leak-checked allocator, assertions, and the end of a test. A
    failed assertion ends the test process with status 1. */
 AYE_DATA __attribute__((unused)) aye_General aye_test_gpa AYE_INIT({.track = true});
@@ -892,8 +911,14 @@ AYE_RT void aye_expect_eq_b(bool want, bool got, int line, int col) {
     if (want != got) AYE_ASSERT_FAILED(line, col, "expected %s, found %s", want ? "true" : "false", got ? "true" : "false");
 }
 AYE_RT void aye_expect_eq_s(const uint8_t *wp, size_t wn, const uint8_t *gp, size_t gn, int line, int col) {
-    if (wn != gn || aye_rt_memcmp(wp, gp, wn) != 0)
-        AYE_ASSERT_FAILED(line, col, "expected \"%.*s\", found \"%.*s\"", (int)wn, (const char *)wp, (int)gn, (const char *)gp);
+    if (wn == gn && aye_rt_memcmp(wp, gp, wn) == 0) return;
+    aye_rt_fflush(0);
+    aye_rt_dprintf(2, "%s:%d:%d: assertion failed: expected \"", AYE_FILE(col), line, AYE_COL(col));
+    aye_log_s(wp, wn);
+    aye_rt_dprintf(2, "\", found \"");
+    aye_log_s(gp, gn);
+    aye_rt_dprintf(2, "\"\n");
+    aye_rt_exit(1);
 }
 /* A test returned `err` (0: no error): report it (with the trace in debug
    mode) and the leaks of the test allocator. Returns the exit status. */
@@ -907,12 +932,40 @@ AYE_RT void aye_print_i(int64_t v, bool nl) { aye_rt_printf(nl ? "%lld\n" : "%ll
 AYE_RT void aye_print_u(uint64_t v, bool nl) { aye_rt_printf(nl ? "%llu\n" : "%llu", (unsigned long long)v); }
 AYE_RT void aye_print_f(double v, bool nl) { aye_rt_printf(nl ? "%g\n" : "%g", v); }
 AYE_RT void aye_print_b(bool v, bool nl) { aye_rt_printf(nl ? "%s\n" : "%s", v ? "true" : "false"); }
-AYE_RT void aye_print_s(const uint8_t *p, size_t n, bool nl) {
-    aye_rt_printf(nl ? "%.*s\n" : "%.*s", (int)n, (const char *)p);
+#ifdef AYE_FREESTANDING
+/* one `env.aye_write` when it all fits the buffer, as for `printf` */
+AYE_RT __attribute__((noinline)) void aye_print_s(const uint8_t *p, size_t n, bool nl) {
+    aye_fs_out o = {1, 0};
+    aye_fs_put(&o, (const char *)p, n);
+    if (nl) aye_fs_put(&o, "\n", 1);
+    aye_fs_flush(&o);
 }
+#else
+#ifdef __APPLE__
+extern void *aye_rt_stdout __asm__(AYE_SYM("__stdoutp"));
+#else
+extern void *aye_rt_stdout __asm__(AYE_SYM("stdout"));
+#endif
+extern size_t aye_rt_fwrite(const void *, size_t, size_t, void *) __asm__(AYE_SYM("fwrite"));
+extern int aye_rt_putc_unlocked(int, void *) __asm__(AYE_SYM("putc_unlocked"));
+#ifdef __wasm32__ /* one thread, and not every wasi-libc has the lock */
+#define aye_rt_flockfile(f) ((void)0)
+#define aye_rt_funlockfile(f) ((void)0)
+#else
+extern void aye_rt_flockfile(void *) __asm__(AYE_SYM("flockfile"));
+extern void aye_rt_funlockfile(void *) __asm__(AYE_SYM("funlockfile"));
+#endif
+/* Into the buffer that `printf` fills, so the output stays in order; the
+   lock keeps a line whole when several threads print, as `printf` does. */
+AYE_RT __attribute__((noinline)) void aye_print_s(const uint8_t *p, size_t n, bool nl) {
+    aye_rt_flockfile(aye_rt_stdout);
+    aye_rt_fwrite(p, 1, n, aye_rt_stdout);
+    if (nl) aye_rt_putc_unlocked('\n', aye_rt_stdout);
+    aye_rt_funlockfile(aye_rt_stdout);
+}
+#endif
 
 /* std.log: each piece of the format and argument is written to stderr. */
-AYE_RT void aye_log_s(const uint8_t *p, size_t n) { aye_rt_dprintf(2, "%.*s", (int)n, (const char *)p); }
 AYE_RT void aye_log_i(int64_t v) { aye_rt_dprintf(2, "%lld", (long long)v); }
 AYE_RT void aye_log_u(uint64_t v) { aye_rt_dprintf(2, "%llu", (unsigned long long)v); }
 AYE_RT void aye_log_f(double v) { aye_rt_dprintf(2, "%g", v); }
@@ -1302,7 +1355,6 @@ typedef struct { void *action; uint64_t mask[16]; int flags; void *restorer; } a
 extern int aye_rt_sigaltstack(const aye_stack_t *, aye_stack_t *) __asm__(AYE_SYM("sigaltstack"));
 extern int aye_rt_sigaction(int, const aye_sigaction_t *, aye_sigaction_t *) __asm__(AYE_SYM("sigaction"));
 extern int aye_rt_getrlimit(int, uint64_t *) __asm__(AYE_SYM("getrlimit"));
-extern long aye_rt_write(int, const void *, size_t) __asm__(AYE_SYM("write"));
 AYE_DATA _Thread_local __attribute__((unused)) uintptr_t aye_stack_top, aye_stack_size;
 AYE_DATA _Thread_local __attribute__((unused)) void *aye_altstack;
 /* std.coro: a coroutine (see `aye_coro_init` below). While one runs,

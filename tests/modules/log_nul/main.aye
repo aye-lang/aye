@@ -1,0 +1,10 @@
+// `std.log` writes every byte of its format and of a `[]u8` argument to
+// stderr: a NUL byte does not end them.
+
+import std
+
+pub fn main() {
+    std.log.line("ab\x00cd")
+    std.log.err("\x00{}: {}", "a\x00b", 3)
+    std.log.info("{}\x00{}", "\x00", "")
+}
