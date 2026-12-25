@@ -68,6 +68,13 @@ may still change between minor versions.
 
 - `std.crypto`: `sha384`, `sha512` (and the streaming `Sha384`, `Sha512`),
   `hmacSha384`, `hmacSha512` (and `HmacSha384`, `HmacSha512`).
+- `std.http.Server` no longer cuts off a large response to a client that
+  reads slowly but steadily. On Linux it closed the connection when the
+  client had not taken about a third of the send buffer (up to 4 MiB)
+  within `idleMs`; now only when it took nothing in that time. `idleMs`
+  also counts from the response, not from the request, so a handler that
+  takes longer than `idleMs` no longer has its connection closed right
+  after it answers.
 
 ### Compiler
 

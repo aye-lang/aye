@@ -712,8 +712,12 @@ fn defaultWorkers() u32 {
 /// does not take of a response at once stays in the connection's arena
 /// until `poll` says there is room, so a client that reads slowly holds up
 /// only itself. Its next request (pipelined or not) is answered only after
-/// the response is all written, and a client that takes no bytes for
-/// `idleMs` is closed. A write error closes the connection.
+/// the response is all written. A client that takes no bytes of it for
+/// `idleMs` is closed; one that reads slowly but steadily gets all of it.
+/// What counts is what the client's system acknowledges, which it does in
+/// steps that can be several 100 KiB: a client that needs longer than
+/// `idleMs` for one step counts as taking nothing. A write error closes the
+/// connection.
 ///
 /// Slow handlers (O3.9b): a worker that has run one handler for more than
 /// 20 ms has its other connections taken over by another worker, which
@@ -747,8 +751,9 @@ pub struct Server {
     /// The size limits for parsing requests; `defaultLimits()` to begin with.
     limits: Limits
     /// Milliseconds an open connection may wait for its next request (5000 to begin with).
-    /// `stop` takes at most this long to
-    /// finish the connections that are open.
+    /// A client may take nothing of a response for as long (see `Server`),
+    /// and `stop` takes at most this long to finish the connections that
+    /// are open.
     idleMs: u32
     /// How many threads `run` serves on (at most 64): the number of CPUs,
     /// at least 2, to begin with. Set it before `run`. A handler that blocks
@@ -1113,13 +1118,15 @@ pub struct Server {
 }
 
 // A connection that a worker holds: the bytes from `off` on are read and not
-// yet parsed; `last` is when bytes last came (`time.monotonicMs`). `arena`
+// yet parsed; `last` is when it was last served, or when the client was last
+// seen to take bytes of a pending response (`time.monotonicMs`). `arena`
 // serves one request at a time (parse, handler, send) and is reset after
 // each; `inbuf` survives the reset. Both are on the connection's own `gpa`,
 // so the connection can move to another worker (O3.9b).
 // `pending` is the part of the last response the socket has not taken yet:
 // it is in the arena, so the arena is reset only once it is written, and
-// `closing` says to close the connection then.
+// `closing` says to close the connection then. While there is some, `queued`
+// is the length of the socket's send queue at the last write or look (`took`).
 struct Open {
     conn: Conn
     gpa: General
@@ -1128,6 +1135,7 @@ struct Open {
     off: usize
     last: u64
     pending: []u8
+    queued: i32
     closing: bool
     // True once the connection is an event stream: it is on the server's
     // list (`next`), the worker only discards what the client sends, and
@@ -1142,7 +1150,7 @@ fn makeOpen(s: *mut Server, c: Conn, now: u64) ?*mut Open {
     s.openLock.lock()
     defer s.openLock.unlock()
     let shared = s.openGpa.allocator()
-    let o = shared.create(Open { conn: c, gpa: General.init(), arena: Arena.init(shared), inbuf: Builder.init(shared), off: 0, last: now, pending: []u8{}, closing: false, stream: false, next: null, dead: Atomic(u32).init(0) }) catch |e| {
+    let o = shared.create(Open { conn: c, gpa: General.init(), arena: Arena.init(shared), inbuf: Builder.init(shared), off: 0, last: now, pending: []u8{}, queued: 0, closing: false, stream: false, next: null, dead: Atomic(u32).init(0) }) catch |e| {
         return null
     }
     o.arena = Arena.init(o.gpa.allocator())
@@ -1178,7 +1186,7 @@ struct Worker {
     state: Atomic(u32)
     since: Atomic(u64)
     moved: bool
-    // When it last looked for a slow worker.
+    // When it last looked at the send queues (`took`) and for a slow worker.
     lastLook: u64
     // The listener it accepts from: its own when `own` (O3.9c, Linux), else
     // the server's, which the workers share under `Server.accepting`.
@@ -1312,6 +1320,7 @@ fn workerMain(w: *mut Worker) {
             s.stopped.store(1)
         }
         let now = time.monotonicMs()
+        let look = now - w.lastLook >= 10
         // Backwards, so that `swapRemove` moves only entries already seen
         // and `fds.items()[i + 1]` stays the entry of `w.open.items()[i]`.
         var i = w.open.len()
@@ -1325,11 +1334,17 @@ fn workerMain(w: *mut Worker) {
                 } else {
                     keep = s.serveReady(w, o)
                 }
-                o.last = now
+                // Not `now`: the handler may have run longer than `idleMs`.
+                o.last = time.monotonicMs()
             } else if o.stream {
                 keep = o.dead.load() == 0
-            } else if now - o.last >= s.idleMs as u64 {
-                keep = false
+            } else {
+                keep = now - o.last < s.idleMs as u64
+                // Always before closing, else every 10 ms at most.
+                if o.pending.len > 0 && (look || !keep) && took(o) {
+                    o.last = now
+                    keep = true
+                }
             }
             if w.moved {
                 // Another worker took the rest during a slow handler: only
@@ -1351,7 +1366,7 @@ fn workerMain(w: *mut Worker) {
                 w.open.swapRemove(i)
             }
         }
-        if now - w.lastLook >= 10 {
+        if look {
             w.lastLook = now
             rescue(w, now)
         }
@@ -1424,9 +1439,37 @@ fn put(o: *mut Open, wire: []u8) bool {
     o.pending = wire[n..]
     if o.pending.len == 0 {
         o.arena.reset()
+    } else {
+        o.queued = sendQueue(o.conn)
     }
     return true
 }
+
+// True when the client of `o` has taken bytes of the pending response since
+// the last look (or `put`): the send queue is shorter. POLLOUT does not show
+// that a slow client reads: Linux reports it only once a third of the send
+// buffer (up to 4 MiB) is free.
+fn took(o: *mut Open) bool {
+    let before = o.queued
+    o.queued = sendQueue(o.conn)
+    return o.queued < before
+}
+
+// The bytes written to `conn` that the peer's system has not acknowledged.
+fn sendQueue(conn: Conn) i32 {
+    var n: i32 = 0
+    if @targetOs() is .macos {
+        var len: u32 = 4
+        _ = getsockopt(conn.fd(), SOL_SOCKET_DARWIN, SO_NWRITE_DARWIN, @ptrCast([*]u8, &mut n), &mut len)
+    } else {
+        _ = ioctl(conn.fd(), SIOCOUTQ_LINUX, &mut n)
+    }
+    return n
+}
+
+let SIOCOUTQ_LINUX: c_ulong = 0x5411
+let SOL_SOCKET_DARWIN: i32 = 0xffff
+let SO_NWRITE_DARWIN: i32 = 0x1024
 
 let POLLIN: i16 = 1
 let POLLOUT: i16 = 4
@@ -1439,6 +1482,8 @@ fn writable(conn: Conn) bool {
 
 extern fn poll(fds: [*]PollFd, n: u64, timeout: i32) i32
 extern fn sched_yield() i32
+extern fn ioctl(fd: i32, request: c_ulong, ...) i32
+extern fn getsockopt(fd: i32, level: i32, name: i32, value: [*]u8, len: *mut u32) i32
 
 // The client: HTTP/1.1, one request per connection (`Connection: close`).
 // `http://` runs over `std.net`. For `https://`, libcurl (linked only where

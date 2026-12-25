@@ -1,0 +1,3 @@
+next request after 200 ms, answered: true
+read nothing for 200 ms, got the whole response: true
+read nothing for longer than idleMs, was closed: true

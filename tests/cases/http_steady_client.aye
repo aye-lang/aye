@@ -1,0 +1,86 @@
+// std.http.Server: a client that reads slowly but steadily gets the whole
+// response. The server closes a connection whose client takes nothing for
+// `idleMs`, here 1000 ms. The client asks for 8 MiB, more than the kernel
+// buffers, and reads 400 KB/s for 1600 ms. So it takes bytes all the time,
+// but in `idleMs` less than a third of the server's send buffer (2.5 to
+// 4 MiB on Linux), and until that much is free `poll` reports no room to
+// write. Then it reads the rest at once. Only pass or fail is printed, no
+// times.
+
+import std.heap.General
+import std.http
+import std.http.Request
+import std.http.Response
+import std.http.Server
+import std.mem.Allocator
+import std.net
+import std.thread
+import std.time
+
+let BIG: usize = 8388608
+let HEAD: []u8 = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 8388608\r\n\r\n"
+
+// The slow part: how long it lasts, and its pace in bytes per millisecond.
+let SLOW_MS: u64 = 1600
+let PACE: u64 = 400
+
+struct App {
+    unused: u32
+}
+
+fn handle(app: *mut App, req: *Request, res: *mut Response, alloc: Allocator) {
+    let x: u8 = 'x'
+    let body = alloc.alloc(x, BIG) catch |e| {
+        res.status = 500
+        return
+    }
+    res.body = body
+}
+
+fn run(s: *mut Server) {
+    var gpa = General.init()
+    defer gpa.deinit()
+    s.run(gpa.allocator()) catch |e| {
+        @println("run failed")
+    }
+}
+
+pub fn main() !void {
+    var app = App { unused: 0 }
+    var s = try http.listen(App, "127.0.0.1", 0, &mut app, handle)
+    s.workers = 1
+    s.idleMs = 1000
+    let t = try thread.spawn(Server, run, &mut s)
+
+    let c = try net.connect("127.0.0.1", s.port())
+    try c.write("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    var buf = @zeroed([16384]u8)
+    var total: usize = 0
+    var closed = false
+    let start = time.monotonicMs()
+    while true {
+        // Ahead of its pace it waits; woken late, it catches up.
+        let ms = time.monotonicMs() - start
+        if ms < SLOW_MS && total as u64 > ms * PACE {
+            time.sleep(10)
+            continue
+        }
+        let n = c.readTimeout(buf[..], 5000) catch |e| {
+            break
+        }
+        if n == 0 {
+            closed = true
+            break
+        }
+        total += n
+    }
+    c.close()
+
+    @print("steady client got the whole response: ")
+    @println(total == HEAD.len + BIG)
+    @print("steady client saw the close: ")
+    @println(closed)
+
+    s.stop()
+    t.join()
+}
