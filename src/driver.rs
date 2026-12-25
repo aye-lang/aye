@@ -735,6 +735,7 @@ pub enum Failure {
     /// `kind` is `panic`, `assertion` or `leak`.
     At {
         kind: &'static str,
+        file: String,
         line: u32,
         col: u32,
         message: String,
@@ -742,7 +743,7 @@ pub enum Failure {
     /// The test returned an error; the trace is empty outside debug mode.
     Error {
         name: String,
-        trace: Vec<(u32, u32)>,
+        trace: Vec<(String, u32, u32)>,
     },
     /// Ended in another way, such as a signal.
     Crash(String),
@@ -1144,15 +1145,20 @@ fn run_one(
 /// `file:L:C: leak: ...`, and `error: Name` followed by the error return
 /// trace. `files` are the program's files.
 fn parse_failures(files: &[String], stderr: &str) -> Vec<Failure> {
-    // `L:C` and the rest of a line that starts with `file:`.
-    let pos = |l: &str| -> Option<(u32, u32, String)> {
-        let rest = files
+    // The file, `L:C` and the rest of a line that starts with `file:`.
+    let pos = |l: &str| -> Option<(String, u32, u32, String)> {
+        let (file, rest) = files
             .iter()
-            .find_map(|f| l.strip_prefix(f.as_str())?.strip_prefix(':'))?;
+            .find_map(|f| Some((f, l.strip_prefix(f.as_str())?.strip_prefix(':')?)))?;
         let mut parts = rest.splitn(3, ':');
         let line = parts.next()?.parse().ok()?;
         let col = parts.next()?.parse().ok()?;
-        Some((line, col, parts.next().unwrap_or("").to_string()))
+        Some((
+            file.clone(),
+            line,
+            col,
+            parts.next().unwrap_or("").to_string(),
+        ))
     };
     let mut out = Vec::new();
     let mut lines = stderr.lines().peekable();
@@ -1161,11 +1167,11 @@ fn parse_failures(files: &[String], stderr: &str) -> Vec<Failure> {
             let mut trace = Vec::new();
             if lines.peek() == Some(&"error return trace:") {
                 lines.next();
-                while let Some((line, col, rest)) = lines.peek().and_then(|l| pos(l)) {
+                while let Some((file, line, col, rest)) = lines.peek().and_then(|l| pos(l)) {
                     if !rest.is_empty() {
                         break;
                     }
-                    trace.push((line, col));
+                    trace.push((file, line, col));
                     lines.next();
                 }
             }
@@ -1175,7 +1181,7 @@ fn parse_failures(files: &[String], stderr: &str) -> Vec<Failure> {
             });
             continue;
         }
-        let Some((line, col, rest)) = pos(l) else {
+        let Some((file, line, col, rest)) = pos(l) else {
             continue;
         };
         for (prefix, kind) in [
@@ -1186,6 +1192,7 @@ fn parse_failures(files: &[String], stderr: &str) -> Vec<Failure> {
             if let Some(message) = rest.strip_prefix(prefix) {
                 out.push(Failure::At {
                     kind,
+                    file: file.clone(),
                     line,
                     col,
                     message: message.to_string(),
@@ -1214,19 +1221,23 @@ impl TestResult {
             .map(|f| match f {
                 Failure::At {
                     kind,
+                    file,
                     line,
                     col,
                     message,
                 } => {
                     format!(
-                        r#"{{"kind":"{kind}","line":{line},"col":{col},"message":{}}}"#,
+                        r#"{{"kind":"{kind}","file":{},"line":{line},"col":{col},"message":{}}}"#,
+                        json_str(file),
                         json_str(message)
                     )
                 }
                 Failure::Error { name, trace } => {
                     let t: Vec<String> = trace
                         .iter()
-                        .map(|(l, c)| format!(r#"{{"line":{l},"col":{c}}}"#))
+                        .map(|(f, l, c)| {
+                            format!(r#"{{"file":{},"line":{l},"col":{c}}}"#, json_str(f))
+                        })
                         .collect();
                     format!(
                         r#"{{"kind":"error","error":{},"trace":[{}]}}"#,

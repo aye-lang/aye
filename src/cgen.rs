@@ -550,20 +550,42 @@ extern void aye_rt_rewinddir(uint8_t *) __asm__(AYE_SYM("rewinddir"));
 #define AYE_FILE(c) aye_files[(unsigned)(c) >> 16]
 #define AYE_COL(c) ((c) & 0xffff)
 
+/* Debug mode: where the program's own code, the code outside std, makes the
+   call that is running (`line << 32 | col`; 0: nowhere). Each function
+   outside std that calls sets it before a call and restores it when it
+   returns, so while std runs it is the call that led there. A message adds
+   it to a position in std: that is the line to look at. */
+AYE_DATA _Thread_local __attribute__((unused)) uint64_t aye_from;
+AYE_RT __attribute__((cold)) bool aye_has_from(int col, uint64_t from) {
+    const char *f = AYE_FILE(col);
+    return from && f[0] == 's' && f[1] == 't' && f[2] == 'd' && f[3] == '/';
+}
+AYE_RT __attribute__((cold)) void aye_print_from(int col, uint64_t from) {
+    if (!aye_has_from(col, from)) return;
+    aye_rt_dprintf(2, " (called from %s:%d:%d)", AYE_FILE((uint32_t)from), (int)(from >> 32), AYE_COL((uint32_t)from));
+}
+/* The end of a message about `line:col`, which the running call led to. */
+AYE_RT __attribute__((cold)) void aye_print_end(int col) {
+    aye_print_from(col, aye_from);
+    aye_rt_dprintf(2, "\n");
+}
 AYE_RT __attribute__((noreturn, cold)) void aye_panic(int line, int col, const char *msg) {
     aye_rt_fflush(0);
-    aye_rt_dprintf(2, "%s:%d:%d: panic: %s\n", AYE_FILE(col), line, AYE_COL(col), msg);
+    aye_rt_dprintf(2, "%s:%d:%d: panic: %s", AYE_FILE(col), line, AYE_COL(col), msg);
+    aye_print_end(col);
     aye_rt_abort();
 }
 AYE_RT __attribute__((noreturn, cold)) void aye_panic_index(int line, int col, size_t i, size_t len) {
     aye_rt_fflush(0);
-    aye_rt_dprintf(2, "%s:%d:%d: panic: index out of bounds: index %llu, len %llu\n", AYE_FILE(col), line, AYE_COL(col),
+    aye_rt_dprintf(2, "%s:%d:%d: panic: index out of bounds: index %llu, len %llu", AYE_FILE(col), line, AYE_COL(col),
                    (unsigned long long)i, (unsigned long long)len);
+    aye_print_end(col);
     aye_rt_abort();
 }
 AYE_RT __attribute__((noreturn, cold)) void aye_panic_slice(int line, int col, size_t lo, size_t hi, size_t len) {
     aye_rt_fflush(0);
-    aye_rt_dprintf(2, "%s:%d:%d: panic: slice bounds out of range: [%llu..%llu] with len %llu\n", AYE_FILE(col), line, AYE_COL(col), (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)len);
+    aye_rt_dprintf(2, "%s:%d:%d: panic: slice bounds out of range: [%llu..%llu] with len %llu", AYE_FILE(col), line, AYE_COL(col), (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)len);
+    aye_print_end(col);
     aye_rt_abort();
 }
 #define AYE_UNLIKELY(c) __builtin_expect(!!(c), 0)
@@ -695,12 +717,26 @@ AYE_RT void aye_free_n(aye_Allocator a, void *p, size_t n, size_t size, int line
 #define AYE_POISON 0xdd
 #define AYE_QUARANTINE ((size_t)32 << 20)
 typedef struct __attribute__((aligned(16))) aye_alloc_hdr {
-    struct aye_alloc_hdr *prev, *next; /* the live list, or (next) the quarantine */
+    union {
+        struct aye_alloc_hdr *prev; /* the live list */
+        uint64_t free_from;         /* of a freed block: `aye_from` then */
+    };
+    struct aye_alloc_hdr *next; /* the live list, or the quarantine */
     void *owner;
     size_t size;
     int line, col, free_line, free_col;
     uint64_t state; /* AYE_LIVE or AYE_FREED */
+    uint64_t from;  /* `aye_from` when it was allocated */
 } aye_alloc_hdr;
+/* Where a block was allocated and freed, with the calls that led there. */
+AYE_RT __attribute__((cold)) void aye_print_alloc(const aye_alloc_hdr *h) {
+    aye_rt_dprintf(2, "memory allocated at %s:%d:%d", AYE_FILE(h->col), h->line, AYE_COL(h->col));
+    aye_print_from(h->col, h->from);
+}
+AYE_RT __attribute__((cold)) void aye_print_free(const aye_alloc_hdr *h) {
+    aye_rt_dprintf(2, " freed at %s:%d:%d", AYE_FILE(h->free_col), h->free_line, AYE_COL(h->free_col));
+    aye_print_from(h->free_col, h->free_from);
+}
 #ifndef __wasm32__
 extern int aye_rt_sched_yield(void) __asm__(AYE_SYM("sched_yield"));
 #endif
@@ -780,9 +816,12 @@ AYE_RT void aye_stale(const void *p, int line, int col) {
     while (aye_is_freed(g - 1)) g--;
     const aye_alloc_hdr *h = (const aye_alloc_hdr *)(g << 4) - 1;
     aye_rt_fflush(0);
-    aye_rt_dprintf(2, "%s:%d:%d: panic: use after free: memory allocated at %s:%d:%d and freed at %s:%d:%d is used here\n",
-                   AYE_FILE(col), line, AYE_COL(col), AYE_FILE(h->col), h->line, AYE_COL(h->col),
-                   AYE_FILE(h->free_col), h->free_line, AYE_COL(h->free_col));
+    aye_rt_dprintf(2, "%s:%d:%d: panic: use after free: ", AYE_FILE(col), line, AYE_COL(col));
+    aye_print_alloc(h);
+    aye_rt_dprintf(2, " and");
+    aye_print_free(h);
+    aye_rt_dprintf(2, " is used here");
+    aye_print_end(col);
     aye_rt_abort();
 }
 #else
@@ -797,7 +836,7 @@ AYE_RT void *aye_general_alloc(void *self, size_t size, size_t align, int line, 
     aye_alloc_hdr *h = aye_rt_malloc(sizeof *h + size);
     if (!h) return 0;
     aye_general_lock(g);
-    *h = (aye_alloc_hdr){g->tail, 0, g, size, line, col, 0, 0, AYE_LIVE};
+    *h = (aye_alloc_hdr){.prev = g->tail, .owner = g, .size = size, .line = line, .col = col, .state = AYE_LIVE, .from = aye_from};
     if (g->tail) g->tail->next = h; else g->head = h;
     g->tail = h;
     aye_general_unlock(g);
@@ -816,8 +855,11 @@ AYE_RT void aye_general_verify(const aye_alloc_hdr *h) {
     for (; i < h->size; i++) {
         if (b[i] != AYE_POISON) {
             aye_rt_fflush(0);
-            aye_rt_dprintf(2, "%s:%d:%d: panic: use after free: memory allocated at %s:%d:%d and freed here was written after it was freed\n",
-                           AYE_FILE(h->free_col), h->free_line, AYE_COL(h->free_col), AYE_FILE(h->col), h->line, AYE_COL(h->col));
+            aye_rt_dprintf(2, "%s:%d:%d: panic: use after free: ", AYE_FILE(h->free_col), h->free_line, AYE_COL(h->free_col));
+            aye_print_alloc(h);
+            aye_rt_dprintf(2, " and freed here");
+            aye_print_from(h->free_col, h->free_from);
+            aye_rt_dprintf(2, " was written after it was freed\n");
             aye_rt_abort();
         }
     }
@@ -873,9 +915,12 @@ AYE_RT void aye_general_free(void *self, void *p, size_t size, int line, int col
     }
     if (h->state == AYE_FREED) {
         aye_rt_fflush(0);
-        aye_rt_dprintf(2, "%s:%d:%d: panic: double free of memory allocated at %s:%d:%d and already freed at %s:%d:%d\n",
-                       AYE_FILE(col), line, AYE_COL(col), AYE_FILE(h->col), h->line, AYE_COL(h->col),
-                       AYE_FILE(h->free_col), h->free_line, AYE_COL(h->free_col));
+        aye_rt_dprintf(2, "%s:%d:%d: panic: double free of ", AYE_FILE(col), line, AYE_COL(col));
+        aye_print_alloc(h);
+        aye_rt_dprintf(2, " and already");
+        aye_print_free(h);
+        if (aye_has_from(col, aye_from)) aye_rt_dprintf(2, ", freed again here");
+        aye_print_end(col);
         aye_rt_abort();
     }
     if (h->prev) h->prev->next = h->next; else g->head = h->next;
@@ -886,7 +931,7 @@ AYE_RT void aye_general_free(void *self, void *p, size_t size, int line, int col
     __builtin_memset(h + 1, AYE_POISON, h->size);
     AYE_HIDE(h + 1, (char *)(h + 1) + h->size + 15);
     AYE_ASAN_POISON(h + 1, h->size);
-    h->prev = h->next = 0;
+    h->free_from = aye_from;
     evict = aye_quarantine(g, h);
     aye_general_unlock(g);
     aye_general_release(evict);
@@ -909,7 +954,9 @@ AYE_RT size_t aye_general_deinit(aye_General *g) {
     for (aye_alloc_hdr *h = live, *next; h; h = next) {
         next = h->next;
         if (!leaks) aye_rt_fflush(0);
-        aye_rt_dprintf(2, "%s:%d:%d: leak: %llu bytes allocated here were never freed\n", AYE_FILE(h->col), h->line, AYE_COL(h->col), (unsigned long long)h->size);
+        aye_rt_dprintf(2, "%s:%d:%d: leak: %llu bytes allocated here were never freed", AYE_FILE(h->col), h->line, AYE_COL(h->col), (unsigned long long)h->size);
+        aye_print_from(h->col, h->from);
+        aye_rt_dprintf(2, "\n");
         leaks++;
         h->state = 0;
         aye_rt_free(h);
@@ -1010,7 +1057,8 @@ AYE_RT aye_Allocator aye_test_allocator(void) { return aye_general_allocator(&ay
 #define AYE_ASSERT_FAILED(line, col, fmt, ...)                                                                  \
     do {                                                                                                         \
         aye_rt_fflush(0);                                                                                        \
-        aye_rt_dprintf(2, "%s:%d:%d: assertion failed: " fmt "\n", AYE_FILE(col), line, AYE_COL(col), __VA_ARGS__); \
+        aye_rt_dprintf(2, "%s:%d:%d: assertion failed: " fmt, AYE_FILE(col), line, AYE_COL(col), __VA_ARGS__);   \
+        aye_print_end(col);                                                                                      \
         aye_rt_exit(1);                                                                                          \
     } while (0)
 AYE_RT void aye_expect(bool c, int line, int col) {
@@ -1497,6 +1545,7 @@ typedef struct aye_coro {
     uintptr_t saved_top, saved_size;
     aye_trace_ent *saved_trace;
     uint32_t saved_trace_len, trace_len;
+    uint64_t saved_from, from; /* `aye_from` of the resumer and of the coroutine */
     int state;
     aye_trace_ent trace[AYE_TRACE ? AYE_TRACE_MAX : 1];
 } aye_coro;
@@ -1871,6 +1920,8 @@ AYE_RT void aye_coro_leave(aye_coro *c) {
         c->trace_len = aye_trace_len;
         aye_trace_buf = c->saved_trace;
         aye_trace_len = c->saved_trace_len;
+        c->from = aye_from;
+        aye_from = c->saved_from;
     }
     aye_coro_switch(&c->sp, c->back);
 #endif
@@ -1947,6 +1998,8 @@ AYE_RT void aye_coro_resume(uint64_t *block) {
         c->saved_trace_len = aye_trace_len;
         aye_trace_buf = c->trace;
         aye_trace_len = c->trace_len;
+        c->saved_from = aye_from;
+        aye_from = c->from;
     }
     c->parent = aye_coro_current;
     c->state = AYE_CORO_RUNNING;
@@ -2118,6 +2171,7 @@ pub fn emit(
         join: checks && !trace,
         joined: std::cell::Cell::new(0),
         at: Span::new(1, 1),
+        from: false,
     };
     g.program(p, checks, track, tests);
     (g.out, g.parts)
@@ -2219,6 +2273,8 @@ struct Gen {
     joined: std::cell::Cell<u8>,
     /// The position of the statement being written.
     at: Span,
+    /// Does the function being written keep `aye_from`?
+    from: bool,
 }
 
 /// The kinds of panic call at the end of a function (`Gen::joined`).
@@ -2443,6 +2499,18 @@ fn c_float_of(v: f64, ft: FloatTy) -> String {
 /// The C name of the global `name`.
 fn global_name(name: &str) -> String {
     format!("aye_g_{}", c_name(name))
+}
+
+/// Does `rv` run a function of the program or of std?
+fn is_call(rv: &Rvalue) -> bool {
+    matches!(
+        rv,
+        Rvalue::Call {
+            is_extern: false,
+            ..
+        } | Rvalue::CallValue { .. }
+            | Rvalue::DynCall { .. }
+    )
 }
 
 /// A position for the runtime: the line with the file index in its upper
@@ -2935,8 +3003,15 @@ impl Gen {
             self.line(1, "AYE_PANIC_VARS");
             self.joined.set(0);
         }
+        self.from = self.trace && self.calls_from(&f.body);
+        if self.from {
+            self.line(1, "const uint64_t aye_from_ = aye_from;");
+        }
         self.line(1, "AYE_STACK_CHECK();");
         self.block(f, &f.body, 1);
+        if self.from && c_type(&f.ret) == "void" {
+            self.line(1, "aye_from = aye_from_;");
+        }
         let joined = self.joined.get();
         // The body of a function that returns nothing may end without a
         // `return`: it must not run into the calls.
@@ -2988,6 +3063,21 @@ impl Gen {
         }
     }
 
+    /// Does `b` call a function from outside std?
+    fn calls_from(&self, b: &Block) -> bool {
+        b.iter().any(|s| match &s.kind {
+            StmtKind::Assign(_, rv) | StmtKind::Eval(rv) => is_call(rv) && !self.in_std(s.span),
+            StmtKind::If { then, els, .. } => self.calls_from(then) || self.calls_from(els),
+            StmtKind::Loop { body, cont } => self.calls_from(body) || self.calls_from(cont),
+            StmtKind::Safety { body, .. } => self.calls_from(body),
+            _ => false,
+        })
+    }
+
+    fn in_std(&self, span: Span) -> bool {
+        self.files[span.file as usize].starts_with("\"std/")
+    }
+
     fn stmt(&mut self, f: &Func, s: &Stmt, ind: usize) {
         let _ = writeln!(
             self.out,
@@ -2996,6 +3086,19 @@ impl Gen {
         );
         self.last_line = Some((s.span.line, s.span.file as usize, self.out.len()));
         self.at = s.span;
+        if self.from {
+            match &s.kind {
+                StmtKind::Assign(_, rv) | StmtKind::Eval(rv)
+                    if is_call(rv) && !self.in_std(s.span) =>
+                {
+                    let col = (s.span.file as u64) << 16 | s.span.col.min(0xffff) as u64;
+                    let at = (s.span.line as u64) << 32 | col;
+                    self.line(ind, &format!("aye_from = {at:#x}ull;"));
+                }
+                StmtKind::Return(_) => self.line(ind, "aye_from = aye_from_;"),
+                _ => {}
+            }
+        }
         match &s.kind {
             StmtKind::Assign(place, rv) => {
                 let mut checks = Vec::new();

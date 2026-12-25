@@ -260,7 +260,7 @@ The rest of std is Aye too: no container or text function is a compiler builtin.
 - **`alloc.alloc`** asks the allocator for `n * sizeof(T)` bytes (`OutOfMemory` when that overflows), then stores `value` into every element. Leak and double-free tracking treat the allocation like one from `create`, at the position of the `alloc` call.
 - **`dyn I` layout:** `struct { void *ptr; const struct aye_VT_I *vt; }`. The vtable has one function pointer per interface method, in declaration order. Each (interface, struct) pair that is converted gets one static vtable of thunks; a thunk casts `ptr` back to the struct pointer (or copies the value for `self: Self`) and calls the method.
 - **`General`** calls libc `malloc` and `free`.
-  - In debug mode each block has a 64-byte header before it: the allocator, the size, a state (live or freed) and the positions of the `create` and `destroy` calls. Live blocks are in a doubly linked list, oldest first, so allocation and free take constant time and the leak report keeps allocation order (M9.7; before, every allocation got a record that `free` found by scanning the list from the oldest, and freed memory was kept until `deinit`, so a program that allocated and freed a million times was quadratic: `fib(22)` in the browser's JavaScript interpreter took 40 s).
+  - In debug mode each block has a 64-byte header before it: the allocator, the size, a state (live or freed) and the positions of the `create` and `destroy` calls and of the calls outside std that led to them. Live blocks are in a doubly linked list, oldest first, so allocation and free take constant time and the leak report keeps allocation order (M9.7; before, every allocation got a record that `free` found by scanning the list from the oldest, and freed memory was kept until `deinit`, so a program that allocated and freed a million times was quadratic: `fib(22)` in the browser's JavaScript interpreter took 40 s).
   - A freed block is filled with `0xDD` and goes into a FIFO quarantine of at most 32 MiB (headers included) before libc gets it back, as AddressSanitizer does. While it is there, its address is not reused: a second free panics at the second `destroy` with `double free of memory allocated at F:L:C and already freed at F:L:C`. When it leaves the quarantine, or at `deinit`, its bytes are checked: one that is not `0xDD` panics with `use after free: memory allocated at F:L:C and freed here was written after it was freed`, at the `destroy`. That is how a write by C code or in a `@setSafety(false)` block is found; a use in checked code panics where it happens (P8.S3, below). Under AddressSanitizer the quarantined body is poisoned, so a stale read reports `use-after-poison` in debug mode and `heap-use-after-free` in safe mode (P2.9, `tests/asan/`). A double free of a block that already left the quarantine is not caught: that is the price of reusing memory. Freeing memory that this allocator did not allocate (a pointer that is not 16-aligned, or whose header does not name this allocator) also panics.
   - `deinit` writes `file:line:col: leak: N bytes allocated here were never freed` to stderr for each allocation that was not freed, in allocation order, then frees all memory. A leak does not change the exit status of a program; under `aye test` it fails the test.
   - In safe and fast mode there are no headers: `destroy` is `free`, `deinit` does nothing, and a double free or use after free is undefined behavior.
@@ -452,8 +452,9 @@ Decisions on the two entries of `browser/COMPILER_GAPS.md` that M9.9 deferred. T
     request fails at the next use of the slice, on the same connection or
     another one (`tests/tests/stale_request.aye`). Before, it read the bytes
     of a later request.
-  - Cost of `aye test`: 3 % (`framework/web`), 8 % (`kit/image`), 11 %
-    (`kit/tensor`). Safe and fast mode have no check and no cost.
+  - Cost of `aye test`, in CPU time: 1 % (`framework/web`), 11 %
+    (`kit/image`), 10 % (`kit/tensor`). Safe and fast mode have no check and
+    no cost.
   - Building `aye test` on AddressSanitizer was the other candidate. It
     costs 60 to 100 %, needs a runtime library that is a package of its own
     on Ubuntu (`libclang-rt-18-dev`), and does not exist for wasm. It stays
@@ -462,6 +463,26 @@ Decisions on the two entries of `browser/COMPILER_GAPS.md` that M9.9 deferred. T
     larger than that itself), memory that C frees, a slot of a `Pool` or
     `List` that was removed but not freed, and accesses in
     `@setSafety(false)` blocks.
+- **P8.S3 (K3), the program's own line.** The memory of a `List`, `StrMap` or
+  `Builder` is allocated and freed in std, and an index that `orderedRemove`
+  checks fails in std. Those positions do not say what to change. So in debug
+  mode a message adds to each position in std the call that led there from
+  outside std: `std/list/list.aye:73:47: panic: index out of bounds: index 3,
+  len 1 (called from main.aye:26:5)`.
+  - A function outside std that calls stores the position of a call in a
+    thread-local before it, and puts the old value back when it returns. So
+    the value is right again when std goes on after it called the program (a
+    `less`, an HTTP handler). A block's header keeps it for the allocation
+    and for the free, and a coroutine has its own.
+  - Only the innermost call outside std is named. A stack trace says more, but
+    needs unwinding and a symbolizer on each target, wasm included. On a
+    thread that std started, code of std that no call outside std led to names
+    none.
+  - The line still starts with the position of the failure, which editors and
+    `aye test --json` read. `--json` gives the `file` of each position since:
+    the line alone was one of a file of std.
+  - Its cost is within the noise of the measurement; the numbers above
+    include it.
 
 ## How std is documented as it grows (O1.2)
 

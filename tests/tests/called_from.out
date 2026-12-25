@@ -1,0 +1,10 @@
+test "an index that std checks" ... FAILED (N ms)
+    std/list/list.aye:73:47: panic: index out of bounds: index 3, len 1 (called from tests/tests/called_from.aye:26:5)
+test "the innermost call outside std" ... FAILED (N ms)
+    std/list/list.aye:84:47: panic: index out of bounds: index 3, len 1 (called from tests/tests/called_from.aye:11:5)
+test "std goes on after it called back" ... FAILED (N ms)
+    std/sort/sort.aye:21:18: panic: use after free: memory allocated at std/list/list.aye:102:39 (called from tests/tests/called_from.aye:38:5) and freed at std/list/list.aye:21:24 (called from tests/tests/called_from.aye:16:9) is used here (called from tests/tests/called_from.aye:41:5)
+test "a list freed through a copy" ... FAILED (N ms)
+    std/list/list.aye:21:24: panic: double free of memory allocated at std/list/list.aye:102:39 (called from tests/tests/called_from.aye:46:5) and already freed at std/list/list.aye:21:24 (called from tests/tests/called_from.aye:48:5), freed again here (called from tests/tests/called_from.aye:49:5)
+
+0 passed; 4 failed; 1 modules; N ms
