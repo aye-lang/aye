@@ -126,7 +126,13 @@ impl Client {
             "initialize",
             r#"{"processId":null,"rootUri":null,"capabilities":{}}"#,
         );
-        let caps = reply.get("result").unwrap().get("capabilities").unwrap();
+        let result = reply.get("result").unwrap();
+        let info = result.get("serverInfo").unwrap();
+        assert_eq!(
+            info.get("version").and_then(Json::as_str),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        let caps = result.get("capabilities").unwrap();
         assert_eq!(
             caps.get("documentFormattingProvider"),
             Some(&Json::Bool(true))

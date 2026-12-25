@@ -2,7 +2,7 @@
   "name": "aye",
   "displayName": "Aye",
   "description": "Aye language support: syntax colors, and diagnostics, quick fixes, formatting, hover and go to definition from `aye lsp`.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "aye-lang",
   "license": "(MIT OR Apache-2.0)",
   "homepage": "https://ayelang.dev",
