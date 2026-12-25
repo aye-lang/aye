@@ -1,8 +1,10 @@
 #!/bin/bash
 # check.sh <dir>: build <dir>/main.aye with `aye` from PATH, start it on a
-# free port and test it with curl. Exit 0 when every case passes.
+# free port and test it with curl. Exit 0 when every case passes, 2 when
+# there is no <dir>.
 set -u
-D=$(cd "$1" && pwd)
+[ -n "${1:-}" ] || { echo "usage: check.sh <dir>" >&2; exit 2; }
+D=$(cd "$1" && pwd) || exit 2
 T=$(mktemp -d)
 PID=
 trap '[ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$T"' EXIT
