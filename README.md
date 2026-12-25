@@ -151,8 +151,7 @@ A tour of the language is being written; it will be linked here.
 
 ## Core compatibility
 
-Beginning with the first kit release, the following rules hold throughout
-the 0.x series.
+Beginning with 0.2.0, the following rules hold throughout the 0.x series.
 
 - `let` binds an immutable name and `var` binds a mutable one.
 - Storage allocated through an `Allocator` is released through that

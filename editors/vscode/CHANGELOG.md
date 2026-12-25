@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+The first version attached to a release of Aye. The extension's version now
+follows the compiler's; nothing else changed.
+
 ## 0.1.0
 
 - Syntax colors for `.aye` files: keywords, primitive types, `@builtins`,

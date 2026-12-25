@@ -7,50 +7,52 @@ may still change between minor versions.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
+The first release with the kit: a package for images, a package that
+trains small networks, the web framework, and four programs that use them,
+all in the release tarball. `if` is an expression, dependencies may have
+dependencies, and using a stale view of a `List` is a compile error.
+
+### Upgrading from 0.1.0
+
+No declaration of std was removed or changed, and an `aye.lock` written by
+0.1.0 is read as it is. These changes can need an edit or change a result:
+
+- **E0131.** A program that uses a slice or pointer into a local `List`
+  after a call that can grow the list no longer compiles: the growth may
+  have freed that memory. Take the slice again after the call, or keep an
+  index. `aye explain E0131` has an example.
+- **Spawned programs** no longer inherit the files and sockets that std
+  opened. To hand one down, clear its close-on-exec flag (C's `dup` gives
+  a copy without it).
+- **`aye test --filter`** exits with 1 when a module in scope does not
+  compile. It used to report success.
+- **`aye doc --signatures`** prints the first line of each doc comment. Add
+  `--full` for whole comments.
+- **Packages from a URL** may use only files inside their archive (E0129).
+
 ### Added
 
-- Module overviews appear once before the public declarations in `aye doc`.
-- `aye doc --full <path>...` prints full documentation comments, like
-  `aye doc --signatures --full`.
-- `kit/examples/sqlite-value` serves a persistent JSON value using `std.http`
-  and SQLite.
 - `kit/image` decodes JPEG, PNG and GIF, resizes images and creates
   thumbnails. It writes PNG and uses libturbojpeg for JPEG output.
 - `kit/tensor` trains small networks on the CPU: f32 matrices, reverse-mode
   autodiff on a tape, and the Adam optimizer.
+- `kit/examples/sqlite-value` serves a persistent JSON value using `std.http`
+  and SQLite.
 - Release archives include the image and tensor packages, the web
   framework, and runnable SQLite, website, thumbnail and training examples.
 - Releases include individual image and tensor archives for URL dependencies,
   with their SHA-256 digests in `SHA256SUMS`.
-- The [core compatibility promise](README.md#core-compatibility) covers
-  the 0.x kit releases and explains how to find migration notes.
-- E0131 reports a local slice or pointer into a `std.list.List` used
-  after a call that can grow its storage. The diagnostic identifies the
-  use and the growth call in every build mode.
-- `std.testing.FailingAllocator` wraps an allocator, fails allocation
-  number N (from 0; a `resize` counts, and a failed grow leaves the old
-  block live) and tracks the live allocations (`liveCount`, `liveBytes`,
-  `badFrees`). `std.testing.checkAllocationFailures(T, parent, f, ctx)`
-  fails each allocation of `f` in turn until a run fails none, and
-  returns `CheckError.Leak` (or `BadFree`, `UnexpectedOutOfMemory`) with a
-  message that names the failed allocation, what is still live and the
-  missing `errdefer`.
+- The [core compatibility promise](https://github.com/aye-lang/aye/blob/main/README.md#core-compatibility)
+  covers the 0.x releases from this one on and explains how to find
+  migration notes.
 - `if` is an expression: `let x = if c { a } else if d { b } else { e }`.
   The final `else` is required (E0126), and each branch is one expression
   or `return`, `break` or `continue` (E0127), as the arms of a `match` used
   as a value; a capture is not allowed there (E0128: use `orelse` or
   `catch`). An `if` that starts a statement is unchanged.
-- `aye build|run|test --coverage` adds clang's edge counters to the Aye
-  code, and the new `std.coverage` reads them (`counters`, `setCount`,
-  `reset`), for fuzzers that keep the inputs which reach new code. Without
-  the flag nothing changes and `std.coverage` sees no counters.
-- `aye doc --signatures` takes several paths in one call (`aye doc
-  --signatures std.http std.json`) and prints each in the order given. It
-  now prints the first line of each `///` comment; `--full` prints the
-  whole comments as before. The first lines of the `std.http` and
-  `std.json` items whose later lines said who frees, what an error means
-  or an argument's unit now say it.
-- Dependencies may have dependencies (K4): a path or URL dependency's
+- Dependencies may have dependencies: a path or URL dependency's
   `aye.toml` may have `[deps]` of its own, at any depth, and its imports
   name its own keys. A package is its directory (for a URL, the archive's
   SHA-256), so a diamond shares one copy and two archives are two
@@ -63,11 +65,48 @@ may still change between minor versions.
   dependency's own `aye.lock` is not read. `aye doc --signatures` takes a
   dependency's key, `<key>.<module>` or a chain (`web.json`), mixed with
   std modules, and goes on after an argument that fails.
+- E0131 reports a local slice or pointer into a `std.list.List` used
+  after a call that can grow its storage. The diagnostic identifies the
+  use and the growth call in every build mode.
+- `std.testing.FailingAllocator` wraps an allocator, fails allocation
+  number N (from 0; a `resize` counts, and a failed grow leaves the old
+  block live) and tracks the live allocations (`liveCount`, `liveBytes`,
+  `badFrees`). `std.testing.checkAllocationFailures(T, parent, f, ctx)`
+  fails each allocation of `f` in turn until a run fails none, and
+  returns `CheckError.Leak` (or `BadFree`, `UnexpectedOutOfMemory`) with a
+  message that names the failed allocation, what is still live and the
+  missing `errdefer`.
+- `aye build|run|test --coverage` adds clang's edge counters to the Aye
+  code, and the new `std.coverage` reads them (`counters`, `setCount`,
+  `reset`), for fuzzers that keep the inputs which reach new code. Without
+  the flag nothing changes and `std.coverage` sees no counters.
+- `aye build|run|test --leak-check` turns on the leak, double-free and
+  use-after-free checks of the `General` allocator in safe and fast mode.
+  Debug mode has them anyway.
+- `aye doc --signatures` takes several paths in one call (`aye doc
+  --signatures std.http std.json`) and prints each in the order given. It
+  now prints the first line of each `///` comment; `--full` prints the
+  whole comments as before. The first lines of the `std.http` and
+  `std.json` items whose later lines said who frees, what an error means
+  or an argument's unit now say it.
+- `aye doc --full <path>...` prints full documentation comments, like
+  `aye doc --signatures --full`.
+- Module overviews appear once before the public declarations in `aye doc`.
+
+### Fixed
+
+- `@print`, `@println` and `std.log` write every byte of a `[]u8`. The text
+  ended at its first NUL byte, and its length was cut to an `int`, in every
+  mode and on every target. The message of a failed `@expectEqual` of two
+  strings shows all their bytes too.
 
 ### Standard library
 
 - `std.crypto`: `sha384`, `sha512` (and the streaming `Sha384`, `Sha512`),
   `hmacSha384`, `hmacSha512` (and `HmacSha384`, `HmacSha512`).
+- `std.fs.Stat` has `uid`, `gid` and `mode`.
+- The files and sockets that std opens are close-on-exec: a program that
+  `std.process` spawns does not inherit them.
 
 ### Compiler
 
@@ -122,9 +161,18 @@ may still change between minor versions.
   `std.text` and `std.json` format floats into the caller's buffer
   instead of a shared static one, so threads that format floats at once
   get the right digits.
+- `@ptrCast` converts between a data pointer (C's `void *`, as from
+  `dlsym`) and a function pointer, and between optional function types.
+- Safe and fast builds inline small functions, such as those of `List`,
+  across the C files that a large program is split into. Dweller's
+  JavaScript benchmarks run 1.13 to 1.18 times as fast, and its build
+  takes 12% longer.
 
 ### Tools
 
+- `curl -fsSL https://ayelang.dev/install.sh | sh` installs the latest
+  release into `~/.aye` after checking it against `SHA256SUMS`. Run it
+  again to upgrade.
 - The web framework releases its argument lists after reading `--port`
   and `--dev`, including when it returns a fallback.
 - A VS Code extension, `editors/vscode/`: syntax colors, brackets,
@@ -144,13 +192,6 @@ may still change between minor versions.
   archive: it keeps that lock in memory, so the archive's URL dependencies
   are fetched once per server, and hover and go to definition find them
   through it.
-
-### Fixed
-
-- `@print`, `@println` and `std.log` write every byte of a `[]u8`. The text
-  ended at its first NUL byte, and its length was cut to an `int`, in every
-  mode and on every target. The message of a failed `@expectEqual` of two
-  strings shows all their bytes too.
 
 ## [0.1.0] - 2026-10-15
 
@@ -208,5 +249,6 @@ and `time`. `aye doc --signatures std.<module>` prints the API of each.
 - Release tarballs for macOS arm64 and x86_64 and Linux arm64 and x86_64,
   with `SHA256SUMS`; see [docs/install.md](https://github.com/aye-lang/aye/blob/main/docs/install.md).
 
-[Unreleased]: https://github.com/aye-lang/aye/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/aye-lang/aye/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/aye-lang/aye/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/aye-lang/aye/releases/tag/v0.1.0

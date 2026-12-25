@@ -41,7 +41,7 @@ Command: **Aye: Restart Language Server**.
 ```sh
 cd editors/vscode
 npm ci
-npx vsce package              # aye-0.1.0.vsix
-code --install-extension aye-0.1.0.vsix
+npx vsce package              # aye-0.2.0.vsix
+code --install-extension aye-0.2.0.vsix
 npm test                      # grammar and language server checks
 ```

@@ -710,7 +710,11 @@ impl<W: Write> Server<W> {
                 )?;
             }
             ("initialize", Some(id)) => {
-                let result = r#"{"capabilities":{"textDocumentSync":{"openClose":true,"change":1,"save":{"includeText":true}},"documentFormattingProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"aye","version":"0.1.0"}}"#;
+                let result = concat!(
+                    r#"{"capabilities":{"textDocumentSync":{"openClose":true,"change":1,"save":{"includeText":true}},"documentFormattingProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},"hoverProvider":true,"definitionProvider":true},"serverInfo":{"name":"aye","version":""#,
+                    env!("CARGO_PKG_VERSION"),
+                    r#""}}"#
+                );
                 send(&mut self.out, &response(id, result))?;
             }
             ("shutdown", Some(id)) => {
