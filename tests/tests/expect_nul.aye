@@ -1,0 +1,10 @@
+// A failed `@expectEqual` of two strings shows all of their bytes: these
+// differ only after a NUL byte.
+
+test "equal" {
+    @expectEqual("ab\x00cd", "ab\x00cd")
+}
+
+test "differ after a NUL byte" {
+    @expectEqual("ab\x00cd", "ab\x00ce")
+}

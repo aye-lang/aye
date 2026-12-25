@@ -1,0 +1,41 @@
+// `@print` and `@println` write every byte of a `[]u8`: a NUL byte does not
+// end the text. The output stays in order with that of the other types and
+// of libc's `puts`.
+
+extern fn puts(s: [*]u8) i32
+
+pub fn main() {
+    // In the middle, at the start, at the end, and nothing else.
+    @println("ab\x00cd")
+    @println("\x00ab")
+    @println("ab\x00")
+    @println("\x00\x00")
+
+    // Slices that are not literals, down to the empty one.
+    let s = "\x00a\x00b"
+    for i in 0..s.len + 1 {
+        @println(s[i..])
+    }
+
+    // `@print` and `@println` in turn, with other types between the texts.
+    @print("a\x00b")
+    @print(-7)
+    @print("\x00")
+    @print(true)
+    @println("\x00c")
+    @println(s.len)
+    @print("d\x00")
+    puts("puts".ptr)
+    @print("\x00e")
+    @print(1.5)
+    @println()
+
+    // Longer than the 128-byte buffer of wasm32-freestanding.
+    var long = [200]u8{'-', ..}
+    long[0] = 0
+    long[100] = 0
+    long[199] = 0
+    @print("[")
+    @print(long[..])
+    @println("]")
+}

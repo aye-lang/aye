@@ -145,6 +145,13 @@ may still change between minor versions.
   are fetched once per server, and hover and go to definition find them
   through it.
 
+### Fixed
+
+- `@print`, `@println` and `std.log` write every byte of a `[]u8`. The text
+  ended at its first NUL byte, and its length was cut to an `int`, in every
+  mode and on every target. The message of a failed `@expectEqual` of two
+  strings shows all their bytes too.
+
 ## [0.1.0] - 2026-10-15
 
 The first release: a stage0 compiler that emits C and builds it with clang,
