@@ -65,6 +65,9 @@ def main():
     parser.add_argument("source")
     parser.add_argument("lang", nargs="?", choices=("aye", "go", "rust", "zig", "pytorch", "numpy"), default="aye")
     args = parser.parse_args()
+    # Exit 2: no program to judge (scripts/eval.py), not a wrong one.
+    if args.lang not in ("pytorch", "numpy") and not os.path.isdir(args.source):
+        parser.error(f"no directory {args.source!r}")
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         if args.lang in ("pytorch", "numpy"):

@@ -103,6 +103,9 @@ def main():
     args.add_argument("source", type=Path)
     args.add_argument("lang", nargs="?", default="aye")
     options = args.parse_args()
+    # Exit 2: no program to judge (scripts/eval.py), not a wrong one.
+    if not options.source.is_dir():
+        args.error(f"no directory '{options.source}'")
     with tempfile.TemporaryDirectory(prefix="aye-catalog-") as temp:
         root = Path(temp)
         program = root / "catalog"
