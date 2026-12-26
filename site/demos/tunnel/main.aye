@@ -1,0 +1,282 @@
+// The wind tunnel of the showcase page. Every cell holds how much air moves
+// in each of nine directions. A step moves the air to the neighbours and lets
+// it mix there: the lattice Boltzmann method.
+
+import std.heap.General
+
+let Lanes = simd[4]f32
+
+// One step for the four cells from `i` on: gathers what the neighbours sent,
+// lets it mix, and sends it on.
+fn mix(now: []f32, next: []mut f32, wall: []f32, w: usize, i: usize) {
+    let n = wall.len
+    let rest = load(now, i)
+    let r = load(now, n + i - 1)
+    let d = load(now, 2 * n + i - w)
+    let l = load(now, 3 * n + i + 1)
+    let u = load(now, 4 * n + i + w)
+    let rd = load(now, 5 * n + i - w - 1)
+    let ld = load(now, 6 * n + i - w + 1)
+    let lu = load(now, 7 * n + i + w + 1)
+    let ru = load(now, 8 * n + i + w - 1)
+
+    // How much air there is, and where it goes.
+    let a = rd + lu
+    let b = ld + ru
+    let across = r + l + a + b
+    let along = d + u + a + b
+    let air = rest + across + d + u
+    let share = all(1.0) / air
+    let goes = r - l + (rd - lu) - (ld - ru)
+    let falls = d - u + (rd - lu) + (ld - ru)
+
+    // Air that is squeezed through a gap goes no faster than this can follow.
+    let speed = (goes * goes + falls * falls) * share * share
+    let slow = @select(speed > all(FASTEST), all(FASTEST) / speed, all(1.0))
+    let right = goes * slow
+    let down = falls * slow
+    let x = right * share
+    let y = down * share
+
+    // How it is stretched and bent, seen by one who drifts along. Hard shear
+    // fades sooner, so that no eddy gets smaller than the cells.
+    let ax = right * x
+    let ay = down * y
+    let axy = right * y
+    let pull = across - ax - along + ay
+    let twist = a - b - axy
+    let keep = all(1.0) - all(1.0) / (all(CALM) + all(DRAG) * (pull * pull + all(4.0) * twist * twist))
+    let half = all(0.5)
+    let stretch = half * keep * pull
+    let bend = keep * twist
+
+    // The moments of the air after mixing, and the flows that have them.
+    let still = all(1.0 / 3.0) * air
+    let left = still + stretch
+    let xx = left + ax
+    let yy = still - stretch + ay
+    let xy = bend + axy
+    let xxy = y * xx + (x + x) * bend
+    let xyy = x * yy + (y + y) * bend
+    let xxyy = all(1.0 / 9.0) * air + x * x * yy + y * (y * left + all(4.0) * x * bend)
+    let quarter = all(0.25)
+    let solid = load(wall, i) > half
+    store(next, i, @select(solid, rest, air - xx - yy + xxyy))
+    send(next, n + i, 3 * n + i, solid, r, l, half * (xx - xxyy), half * (right - xyy))
+    send(next, 2 * n + i, 4 * n + i, solid, d, u, half * (yy - xxyy), half * (down - xxy))
+    send(next, 5 * n + i, 7 * n + i, solid, rd, lu, quarter * (xxyy + xy), quarter * (xxy + xyy))
+    send(next, 6 * n + i, 8 * n + i, solid, ld, ru, quarter * (xxyy - xy), quarter * (xxy - xyy))
+}
+
+// Sends air one way and the opposite way: `both` in each, and `more` of it
+// the first way. A wall sends what came back where it came from.
+fn send(next: []mut f32, there: usize, back: usize, solid: simd[4]bool, came: Lanes, met: Lanes, both: Lanes, more: Lanes) {
+    store(next, there, @select(solid, met, both + more))
+    store(next, back, @select(solid, came, both - more))
+}
+
+// One step for row `y`.
+fn sweep(now: []f32, next: []mut f32, wall: []f32, w: usize, y: usize) {
+    let n = wall.len
+    let from = y * w
+    var x: usize = 1
+    while x < w - 1 {
+        mix(now, next, wall, w, from + x)
+        x += 4
+    }
+    // The air leaves on the right.
+    for way in 0..9 {
+        next[way * n + from + w - 1] = next[way * n + from + w - 2]
+    }
+    // Along the floor and the ceiling it slides: what goes into them comes
+    // back out, still going the same way along them.
+    for turn in [3][2]usize{[2]usize{2, 4}, [2]usize{5, 8}, [2]usize{6, 7}} {
+        if y == 1 {
+            for i in 0..w {
+                next[turn[0] * n + i] = next[turn[1] * n + w + i]
+            }
+        }
+        if from + 2 * w == n {
+            for i in from + w..n {
+                next[turn[1] * n + i] = next[turn[0] * n + i - w]
+            }
+        }
+    }
+}
+
+/// Lets the wind blow for `steps` steps. Up to eight steps go down the tunnel
+/// together, each two rows behind the one before it, so a row is still in the
+/// cache when the next step needs it.
+pub extern fn blow(steps: u32) {
+    let t = &mut tunnel.?
+    var left = steps as usize
+    while left > 0 {
+        let together = if left < 8 { left } else { 8 }
+        for front in 1..t.height + 2 * together - 3 {
+            for k in 0..together {
+                if front > 2 * k && front - 2 * k < t.height - 1 {
+                    let odd = k % 2 == 1
+                    sweep(if odd { t.next } else { t.now }, if odd { t.now } else { t.next }, t.wall, t.width, front - 2 * k)
+                }
+            }
+        }
+        if together % 2 == 1 {
+            let last = t.now
+            t.now = t.next
+            t.next = last
+        }
+        left -= together
+    }
+}
+
+// The speed of the wind, in cells a step, and the square of the speed that
+// air is held to.
+let WIND: f32 = 0.1
+let FASTEST: f32 = 0.09
+// How thick the air is, and how much thicker where it shears.
+let CALM: f32 = 0.505
+let DRAG: f32 = 2.0
+let GAIN: f32 = 12.0
+
+struct Tunnel {
+    width: usize
+    height: usize
+    // Nine planes of width x height cells: at rest, right, down, left, up,
+    // and the four diagonals. A step reads `now` and writes `next`.
+    now: []mut f32
+    next: []mut f32
+    // 1 where a wall stands, else 0.
+    wall: []mut f32
+    mask: []mut u8
+    // How fast the air goes right and down.
+    right: []mut f32
+    down: []mut f32
+    ramp: []mut u8
+    picture: []mut u8
+}
+
+var heap: ?General = null
+var tunnel: ?Tunnel = null
+
+/// Builds the tunnel, with an even wind; false when memory runs out. `width`
+/// - 2 is a multiple of 4. Call it once: another size is another program.
+pub extern fn start(width: u32, height: u32) bool {
+    heap = General.init()
+    tunnel = build(width as usize, height as usize) catch |_| {
+        return false
+    }
+    return true
+}
+
+fn build(w: usize, h: usize) !Tunnel {
+    let alloc = (&mut heap.?).allocator()
+    let n = w * h
+    let t = Tunnel {
+        width: w,
+        height: h,
+        now: try alloc.alloc(0.0 as f32, 9 * n),
+        next: try alloc.alloc(0.0 as f32, 9 * n),
+        wall: try alloc.alloc(0.0 as f32, n),
+        mask: try alloc.alloc(0 as u8, n),
+        right: try alloc.alloc(WIND, n),
+        down: try alloc.alloc(0.0 as f32, n),
+        ramp: try alloc.alloc(0 as u8, 512 * 4),
+        picture: try alloc.alloc(255 as u8, n * 4),
+    }
+    fillRamp(t.ramp)
+    for way in 0..9 {
+        for i in 0..n {
+            t.now[way * n + i] = even(way)
+            t.next[way * n + i] = even(way)
+        }
+    }
+    return t
+}
+
+// The share of the air that goes each way in a wind that blows evenly.
+fn even(way: usize) f32 {
+    let x = WIND * [9]f32{0.0, 1.0, 0.0, -1.0, 0.0, 1.0, -1.0, -1.0, 1.0}[way]
+    let share: f32 = if way == 0 { 4.0 / 9.0 } else if way < 5 { 1.0 / 9.0 } else { 1.0 / 36.0 }
+    return share * (1.0 + 3.0 * x + 4.5 * x * x - 1.5 * WIND * WIND)
+}
+
+/// One byte for each cell: the page writes 128 or more where a wall is.
+pub extern fn mask() [*]u8 {
+    return tunnel.?.mask.ptr
+}
+
+/// Puts up the walls of the mask, and takes the others down.
+pub extern fn raise() {
+    let t = &mut tunnel.?
+    for i in 0..t.mask.len {
+        t.wall[i] = if t.mask[i] >= 128 { 1.0 } else { 0.0 }
+    }
+}
+
+/// Paints how the air spins.
+pub extern fn paint() {
+    let t = &mut tunnel.?
+    let w = t.width
+    let n = t.wall.len
+    let now = t.now
+    for i in 0..n {
+        let a = now[5 * n + i] - now[7 * n + i]
+        let b = now[6 * n + i] - now[8 * n + i]
+        let open = 1.0 - t.wall[i]
+        t.right[i] = open * (now[n + i] - now[3 * n + i] + a - b)
+        t.down[i] = open * (now[2 * n + i] - now[4 * n + i] + a + b)
+    }
+    for y in 1..t.height - 1 {
+        for x in 1..w - 1 {
+            let i = y * w + x
+            let spin = t.down[i + 1] - t.down[i - 1] - t.right[i + w] + t.right[i - w]
+            var c = 256.0 + spin * GAIN * 256.0
+            c = if c < 0.0 { 0.0 } else if c > 511.0 { 511.0 } else { c }
+            let from = c as usize * 4
+            for k in 0..3 {
+                t.picture[i * 4 + k] = t.ramp[from + k]
+            }
+        }
+    }
+}
+
+/// The picture, `width` x `height` RGBA pixels.
+pub extern fn picture() [*]u8 {
+    return tunnel.?.picture.ptr
+}
+
+// Colors for spin from -1 to 1: blue one way, red the other, dark at rest.
+fn fillRamp(ramp: []mut u8) {
+    let stops = [5]f32{0.0, 0.22, 0.52, 0.8, 1.0}
+    let blue = [15]f32{11.0, 12.0, 13.0, 14.0, 40.0, 64.0, 44.0, 138.0, 208.0, 160.0, 222.0, 255.0, 244.0, 252.0, 255.0}
+    let red = [15]f32{11.0, 12.0, 13.0, 62.0, 22.0, 12.0, 226.0, 74.0, 28.0, 255.0, 178.0, 138.0, 255.0, 246.0, 240.0}
+    for i in 0..512 {
+        let spin = (i as f32 - 256.0) / 256.0
+        let size = if spin < 0.0 { -spin } else { spin }
+        var s: usize = 0
+        while s < 3 && size > stops[s + 1] {
+            s += 1
+        }
+        let part = (size - stops[s]) / (stops[s + 1] - stops[s])
+        for c in 0..3 {
+            let a = if spin < 0.0 { blue[s * 3 + c] } else { red[s * 3 + c] }
+            let b = if spin < 0.0 { blue[s * 3 + 3 + c] } else { red[s * 3 + 3 + c] }
+            ramp[i * 4 + c] = (a + (b - a) * part) as u8
+        }
+        ramp[i * 4 + 3] = 255
+    }
+}
+
+fn load(air: []f32, i: usize) Lanes {
+    return simd[4]f32{air[i], air[i + 1], air[i + 2], air[i + 3]}
+}
+
+fn store(air: []mut f32, i: usize, v: Lanes) {
+    for k in 0..4 {
+        air[i + k] = v[k]
+    }
+}
+
+fn all(x: f32) Lanes {
+    return @splat(Lanes, x)
+}

@@ -1,4 +1,4 @@
-name = "learn"
+name = "digits"
 
 [deps]
 tensor = { path = "../../../kit/tensor" }

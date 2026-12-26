@@ -28,30 +28,44 @@ first. `AYE=<path>` picks another compiler than `target/release/aye`.
 sh site/check.sh
 ```
 
-Exit 0 means: every `samples/*.aye` passes `aye check`; every code block in
-`public/index.html` equals its sample and every sample is on the page
+Exit 0 means: every `samples/*.aye` passes `aye check`; every code block of
+the pages equals its source and every sample is on the page
 (`highlight.py --check`); and no stale wording (the old browser name, "no public
 repository", "pre-release", ...) is left in `public/`.
 
 ## The showcase
 
 `public/showcase/` runs Aye programs in the visitor's browser. Their sources
-are in `demos/`: `learn` (a network on `kit/tensor` that paints a drawing),
-`photo` (thumbnails with `kit/image`) and `stale` (a stale pointer, in debug
-and in fast mode). The compiled `.wasm` files are committed, so a deploy needs
-no clang for wasm32. After a change to `demos/`, the two packages or the
-compiler's messages:
+are in `demos/`: `tunnel` (a wind tunnel), `digits` (a network on `kit/tensor`
+that learns to read handwriting), `photo` (thumbnails with `kit/image`) and
+`stale` (a stale pointer, in debug and in fast mode). The compiled `.wasm`
+files are committed, so a deploy needs no clang for wasm32. After a change to
+`demos/`, the two packages or the compiler's messages:
 
 ```sh
 sh site/demos/build.sh        # needs a clang that targets wasm32
+python3 site/highlight.py     # the page shows the sources
 node site/demos/check.mjs     # runs the .wasm files and checks their answers
 ```
 
-`sample.jpg` was drawn by a script, `dweller.webp` is a window of Dweller with
-`public/index.html` (`dweller URL --frames 40 --save OUT.png`), `og.jpg` is
-the top of the page, and `outfit.woff2` is the Outfit typeface (SIL Open Font
-License, `outfit-LICENSE.txt`). The numbers of the JSON service are the
-references of P3.S4 in `docs/aye-compare.md`.
+The page is grey on purpose: a color on it comes from a running program.
+
+Where the other files come from:
+
+- `demos/digits/pen.bin`: `demos/digits/pack.py` makes it from
+  [Pen-Based Recognition of Handwritten Digits](https://doi.org/10.24432/C5MG6K)
+  by E. Alpaydin and F. Alimoglu (CC BY 4.0). The page's footer names them.
+- `photo.jpg`: NASA's
+  [s125e007547](https://images.nasa.gov/details/s125e007547), saved again at
+  JPEG quality 78.
+- `martian-mono.woff2`: the Martian Mono typeface (SIL Open Font License,
+  `martian-mono-LICENSE.txt`), from `@fontsource-variable/martian-mono` 6.0.0.
+- `dweller.webp`: a window of Dweller with `public/index.html`
+  (`dweller URL --frames 40 --save OUT.png`). The lines of its parts are those
+  of `browser/*/` at the commit named in `showcase.js`, without tests.
+- `og.jpg`: the wind tunnel in a window of 1200 x 630.
+- The numbers of the JSON service: the references of P3.S4 in
+  `docs/aye-compare.md`.
 
 ## Preview
 

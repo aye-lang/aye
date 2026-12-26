@@ -5,7 +5,7 @@ Every `<pre ... data-sample="NAME.aye"><code>...</code></pre>` block in
 public/index.html and public/showcase/index.html gets the text of
 samples/NAME.aye, HTML-escaped and wrapped in `<span class="k|t|s|n|c|b|f">`
 per token. A name with a slash is a path from site/ instead, such as
-demos/stale/main.aye. With `data-lines` on the `<pre>`, each line is a
+demos/stale/main.aye or ../tests/eval/rest_json/solution.aye. With `data-lines` on the `<pre>`, each line is a
 `<span class="line" data-n="its number">`. The colors are done here, at edit
 time, not by a script of the page.
 

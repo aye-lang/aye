@@ -14,7 +14,8 @@ build() { # name, mode, output, more flags
     chmod 644 "$out/$file"
 }
 pids=
-build learn fast learn.wasm --cflags -msimd128 & pids="$pids $!"
+build tunnel fast tunnel.wasm --cflags -msimd128 & pids="$pids $!"
+build digits fast digits.wasm --cflags -msimd128 & pids="$pids $!"
 build photo fast photo.wasm & pids="$pids $!"
 build stale debug stale-debug.wasm & pids="$pids $!"
 build stale fast stale-fast.wasm & pids="$pids $!"

@@ -3,6 +3,8 @@
 
 const $ = (id) => document.getElementById(id);
 const count = (n) => Math.round(n).toLocaleString('en-US');
+const INK = '#eceeed', HOT = '#ff7a4a', COOL = '#7cc7f5';
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
 const compiled = new Map();
 function compile(file) {
@@ -32,83 +34,263 @@ async function start(file, write = () => {}) {
   return { ...exports, bytes: (at, length) => new Uint8Array(memory.buffer, at, length) };
 }
 
-// Calls `then` once, when `element` is about to be seen.
-function whenNear(element, then) {
+// Calls `then` once, when `element` comes this close to the window.
+function whenNear(element, then, rootMargin = '500px') {
   const near = new IntersectionObserver((seen) => {
     if (seen.some((s) => s.isIntersecting)) { near.disconnect(); then(); }
-  }, { rootMargin: '500px' });
+  }, { rootMargin });
   near.observe(element);
 }
 
-// ---- the painter
+// Fits a canvas to its box, for the dots of this screen; its size in CSS
+// pixels, or null when it has none yet.
+function fit(canvas, height = canvas.clientHeight) {
+  const width = canvas.clientWidth, dots = Math.min(devicePixelRatio || 1, 2);
+  if (!width || !height) return null;
+  canvas.width = Math.round(width * dots);
+  canvas.height = Math.round(height * dots);
+  const to = canvas.getContext('2d');
+  to.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+  return { to, width, height };
+}
+
+// Follows a pointer that draws on `canvas`. `add` gets each place, from 0 to
+// 1 both ways, and whether a line starts there.
+function draws(canvas, add, end = () => {}) {
+  let id = null;
+  const place = (event, starts) => {
+    const box = canvas.getBoundingClientRect();
+    add((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height, starts);
+  };
+  canvas.addEventListener('pointerdown', (event) => {
+    if (event.button || id !== null) return;
+    id = event.pointerId;
+    canvas.setPointerCapture(id);
+    place(event, true);
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (event.pointerId !== id) return;
+    for (const e of event.getCoalescedEvents?.() ?? [event]) place(e, false);
+  });
+  for (const kind of ['pointerup', 'pointercancel']) {
+    canvas.addEventListener(kind, (event) => {
+      if (event.pointerId === id) { id = null; end(kind === 'pointercancel'); }
+    });
+  }
+}
+
+// Adds a line through places from 0 to 1 to the path of `to`.
+function trace(to, line, width, height) {
+  line.forEach(([x, y], i) => to[i ? 'lineTo' : 'moveTo'](x * width, y * height));
+  if (line.length === 1) to.lineTo(line[0][0] * width + 0.01, line[0][1] * height);
+}
+
+// ---- the wind tunnel
 
 {
-  const SIDE = 96, DOTS = SIDE * SIDE, BRUSH = 3.4, ROWS = 24;
-  const calm = matchMedia('(prefers-reduced-motion: reduce)');
-  const drawing = $('drawing'), painting = $('painting');
-  const swatches = [...document.querySelectorAll('.swatches i')];
-  const dots = new Uint8Array(DOTS);
-  let colors, net, seen = true, asked = false;
-  let steps, goal, row, stale, spent;
+  const RATE = 600; // steps a second
+  const MOST = 7; // ms that the steps of one frame may take
+  const canvas = $('tunnel'), word = $('word'), pause = $('pause'), numbers = $('tunnel-numbers');
+  const EDGE = 3; // cells at the edge of the tunnel that are out of view
+  const small = document.createElement('canvas'), mask = document.createElement('canvas');
+  const face = (size) => `700 ${size}px "Martian Mono", ui-monospace, monospace`;
+  let lines = [], program, view, w = 0, h = 0, type;
+  let paused = calm.matches, seen = true, asked = false, moved = false;
+  let last = 0, owed = 0, cost = 1, done = 0, since = 0, laid = 0;
 
-  // The drawings, as a color number for each place from 0 to 1.
-  const near = (x, y, cx, cy, r) => (x - cx) ** 2 + (y - cy) ** 2 < r * r;
-  const slope = (x, cx, top, fall) => top + Math.abs(x - cx) * fall;
-  function harbour(x, y) {
-    if (y > 0.66) {
-      if (y > 0.70 && y < 0.745 && Math.abs(x - 0.36) < 0.13 - (y - 0.70) * 0.9) return 4;
-      return Math.abs(((y - 0.66) * 11) % 1 - 0.5) < 0.16 && Math.sin(x * 21 + y * 60) > 0.35 ? 1 : 0;
-    }
-    const down = (y - 0.40) / 0.29;
-    if (down > 0 && ((x > 0.365 && x < 0.365 + 0.13 * down) || (y > 0.45 && x < 0.35 && x > 0.35 - 0.085 * down))) return 2;
-    if (y > Math.min(slope(x, 0.86, 0.42, 0.95), slope(x, 1.08, 0.36, 0.8), slope(x, 0.03, 0.47, 0.8))) return 5;
-    if (near(x, y, 0.66, 0.33, 0.17)) return 3;
-    return near(x, y, 0.20, 0.20, 0.07) || near(x, y, 0.29, 0.17, 0.085) || near(x, y, 0.38, 0.21, 0.06) ? 2 : 1;
-  }
-  function letter(x, y) {
-    const r = Math.hypot(x - 0.45, y - 0.55);
-    return (r > 0.15 && r < 0.27) || (x > 0.60 && x < 0.72 && y > 0.28 && y < 0.82) ? 2 : 0;
+  // How large the word is and where it stands: a short one leaves the right
+  // half to its eddies.
+  function place() {
+    const { to, width, height } = view, text = word.value;
+    to.font = face(100);
+    const size = to.measureText(text), up = size.actualBoundingBoxAscent, down = size.actualBoundingBoxDescent;
+    const share = text.length > 4 ? 0.8 : width > 2 * height ? 0.5 : 0.62;
+    const scale = Math.min(width * share / Math.max(size.width, 1), height * 0.6 / Math.max(up + down, 60));
+    const x = Math.min(width * 0.07, (width - size.width * scale) / 2);
+    type = { text, font: face(100 * scale), x, y: (height + (up - down) * scale) / 2 };
   }
 
-  function show(canvas, rgba) {
-    canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba), SIDE, SIDE), 0, 0);
+  // Everything the wind has to go around.
+  function solids(to) {
+    to.fillStyle = to.strokeStyle = INK;
+    to.font = type.font;
+    to.fillText(type.text, type.x, type.y);
+    to.lineWidth = Math.max(9, view.width / 110);
+    to.lineCap = to.lineJoin = 'round';
+    to.beginPath();
+    for (const line of lines) trace(to, line, view.width, view.height);
+    to.stroke();
   }
 
-  function showDrawing() {
-    const rgba = new Uint8Array(DOTS * 4).fill(255);
-    dots.forEach((c, i) => rgba.set(colors[c], i * 4));
-    show(drawing, rgba);
-    if (!net) show(painting, new Uint8Array(DOTS * 4).map((_, i) => (i % 4 < 3 ? colors[1][i % 4] : 255)));
+  function raise() {
+    const to = mask.getContext('2d', { willReadFrequently: true });
+    to.setTransform(1, 0, 0, 1, 0, 0);
+    to.clearRect(0, 0, w, h);
+    to.setTransform((w - 2 * EDGE) / view.width, 0, 0, (h - 2 * EDGE) / view.height, EDGE, EDGE);
+    solids(to);
+    const dots = to.getImageData(0, 0, w, h).data, walls = program.bytes(program.mask(), w * h);
+    for (let i = 0; i < w * h; i++) walls[i] = dots[i * 4 + 3];
+    program.raise();
   }
 
-  function takeColors() {
-    colors = swatches.map((s) => getComputedStyle(s).backgroundColor.match(/[\d.]+/g).slice(0, 3).map(Number));
-    if (net) { net.bytes(net.palette(), 18).set(colors.flat()); stale = SIDE; }
-    showDrawing();
-    tick();
-  }
-
-  function changed(more) {
-    showDrawing();
-    if (!net) return;
-    net.bytes(net.drawing(), DOTS).set(dots);
-    goal = Math.max(goal, steps + more);
-    tick();
-  }
-
-  function draw(what) {
-    for (let i = 0; i < DOTS; i++) dots[i] = what((i % SIDE + 0.5) / SIDE, (Math.floor(i / SIDE) + 0.5) / SIDE);
-  }
-
-  function begin() {
-    if (!net.start(Math.floor(Math.random() * 2 ** 31))) throw new Error('out of memory');
-    [steps, goal, row, stale, spent] = [0, 3000, 0, SIDE, 0];
-    net.bytes(net.palette(), 18).set(colors.flat());
-    changed(0);
+  function show() {
+    program.paint();
+    small.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(program.bytes(program.picture(), w * h * 4)), w, h), 0, 0);
+    view.to.imageSmoothingQuality = 'high';
+    view.to.drawImage(small, EDGE, EDGE, w - 2 * EDGE, h - 2 * EDGE, 0, 0, view.width, view.height);
+    solids(view.to);
   }
 
   function tick() {
-    if (net && seen && !asked && !document.hidden && (steps < goal || stale > 0)) {
+    if (program && !asked && seen && !document.hidden && (moved || !paused)) {
+      asked = true;
+      requestAnimationFrame(frame);
+    }
+  }
+
+  function frame(now) {
+    asked = false;
+    if (moved) { moved = false; raise(); }
+    if (!paused) {
+      owed = Math.min(owed + Math.min(now - last, 60) * RATE / 1000, 60);
+      const steps = Math.max(1, Math.min(Math.floor(owed), Math.floor(MOST / cost)));
+      owed = Math.min(owed - steps, 2);
+      const from = performance.now();
+      program.blow(steps);
+      cost += ((performance.now() - from) / steps - cost) * 0.08;
+      done += steps;
+      if (now - since > 500) {
+        if (since) numbers.textContent = `${w} × ${h} cells, ${count(done / (now - since) * 1000)} steps/s, ${(cost * 1e6 / w / h).toFixed(1)} ns/cell`;
+        [since, done] = [now, 0];
+      }
+    }
+    last = now;
+    show();
+    tick();
+  }
+
+  // A new window is a new tunnel. Cells are about as many on every screen
+  // that is wide enough, so that it runs as fast on a large one.
+  async function lay() {
+    view = fit(canvas);
+    if (!view) return;
+    place();
+    const cells = Math.min(Math.max(view.width / 2.7, 230), 560);
+    const wide = Math.round(cells / 4) * 4 + 2, high = Math.round(view.height * wide / view.width);
+    if (program && wide === w && high === h) { moved = true; tick(); return; }
+    const mine = ++laid, next = await start('tunnel.wasm');
+    if (mine !== laid) return;
+    if (!next.start(wide, high)) throw new Error('out of memory');
+    [program, w, h, cost, since] = [next, wide, high, 1, 0];
+    [small.width, small.height, mask.width, mask.height] = [w, h, w, h];
+    raise();
+    if (paused) for (let i = 0; i < 30 && mine === laid; i++) { program.blow(100); await new Promise((then) => { setTimeout(then); }); }
+    moved = true;
+    tick();
+  }
+
+  function changed() {
+    $('walls').hidden = !lines.length;
+    moved = true;
+    tick();
+  }
+  draws(canvas, (x, y, starts) => {
+    if (starts) lines.push([]);
+    lines.at(-1).push([x, y]);
+    changed();
+  }, (stopped) => {
+    // The finger scrolled the page after all.
+    if (stopped && lines.at(-1).length < 6) { lines.pop(); changed(); }
+  });
+  $('walls').onclick = () => { lines = []; changed(); };
+  word.oninput = () => { if (view) { place(); changed(); } };
+  word.onkeydown = (event) => { if (event.key === 'Enter') word.blur(); };
+  const label = () => { pause.textContent = paused ? 'Play' : 'Pause'; };
+  pause.onclick = () => { paused = !paused; [owed, since] = [0, 0]; label(); tick(); };
+  label();
+
+  function failed(error) {
+    console.error(error);
+    numbers.textContent = 'This browser cannot run the wind tunnel.';
+    pause.hidden = true;
+    if (view) solids(view.to);
+  }
+  new IntersectionObserver(([entry]) => { seen = entry.isIntersecting; since = 0; tick(); }).observe(canvas);
+  document.addEventListener('visibilitychange', () => { since = 0; tick(); });
+  document.fonts.load(face(100), 'aye').catch(() => {}).then(() => {
+    let wait;
+    new ResizeObserver(() => { clearTimeout(wait); wait = setTimeout(() => lay().catch(failed), view ? 150 : 0); }).observe(canvas);
+  });
+}
+
+// ---- the reader of digits
+
+{
+  const DIGITS = 960, STEPS = 2000, LIFT = 255;
+  const wall = $('wall'), pad = $('pad'), odds = $('odds');
+  let program, digits, asked = false, seen = true, steps = 0, spent = 0, right = 0, guesses = new Uint8Array(DIGITS);
+  let written = [], lifted = 0, chosen = null, frames = 0;
+
+  odds.innerHTML = Array.from({ length: 10 }, (_, d) => `<div><i style="height:0"></i>${d}</div>`).join('');
+
+  // The digits as lines in a box from 0 to 1, each in the middle of its box.
+  function unpack(bytes) {
+    const all = [];
+    for (let at = 0; all.length < DIGITS;) {
+      const label = bytes[at], pairs = bytes[at + 1], lines = [[]];
+      let wide = 0, high = 0;
+      for (let i = 0; i < pairs; i++) {
+        const x = bytes[at + 2 + 2 * i], y = bytes[at + 3 + 2 * i];
+        if (x === LIFT) { lines.push([]); continue; }
+        lines.at(-1).push([x / 200, y / 200]);
+        wide = Math.max(wide, x / 200);
+        high = Math.max(high, y / 200);
+      }
+      for (const line of lines) for (const p of line) { p[0] += (1 - wide) / 2; p[1] += (1 - high) / 2; }
+      all.push({ label, lines });
+      at += 2 + 2 * pairs;
+    }
+    return all;
+  }
+
+  function showWall() {
+    const across = [60, 48, 40, 32, 30, 24, 20].find((n) => wall.clientWidth / n >= (wall.clientWidth < 480 ? 11 : 14.5)) ?? 20;
+    const down = DIGITS / across, side = wall.clientWidth / across;
+    wall.style.height = `${side * down}px`;
+    const view = fit(wall, side * down);
+    if (!view || !digits) return;
+    // Grey where it is right and orange where it is wrong; once you have
+    // written a digit, all that it reads as that one stand out.
+    const paint = new Map();
+    digits.forEach(({ label, lines }, i) => {
+      const wrong = steps && guesses[i] !== label;
+      const color = chosen === null ? (wrong ? HOT : '#8b9295') : guesses[i] !== chosen ? '#363b3e' : wrong ? HOT : COOL;
+      if (!paint.has(color)) paint.set(color, []);
+      paint.get(color).push([i % across, Math.floor(i / across), lines]);
+    });
+    view.to.lineWidth = Math.max(side * 0.062, 0.8);
+    view.to.lineCap = view.to.lineJoin = 'round';
+    for (const [color, some] of paint) {
+      view.to.strokeStyle = color;
+      view.to.beginPath();
+      for (const [column, row, lines] of some) {
+        for (const line of lines) trace(view.to, line.map(([x, y]) => [column + 0.17 + x * 0.66, row + 0.17 + y * 0.66]), side, side);
+      }
+      view.to.stroke();
+    }
+  }
+
+  function look() {
+    right = program.examine();
+    guesses = program.bytes(program.guesses(), DIGITS).slice();
+    $('right').textContent = `${(right / DIGITS * 100).toFixed(1)}%`;
+    $('steps').textContent = count(steps);
+    $('step-time').textContent = `${(spent / Math.max(steps, 1)).toFixed(1)} ms`;
+    showWall();
+  }
+
+  function tick() {
+    if (program && !asked && seen && !document.hidden && steps < STEPS) {
       asked = true;
       requestAnimationFrame(frame);
     }
@@ -116,76 +298,92 @@ function whenNear(element, then) {
 
   function frame() {
     asked = false;
-    // One step a frame at first, so that you can watch it learn.
-    const most = calm.matches ? 60 : 1 + (steps >> 6);
-    const from = performance.now();
-    let done = 0;
-    while (done < most && steps + done < goal && performance.now() - from < 9) { net.train(1); done++; }
-    if (done) { spent += performance.now() - from; steps += done; stale = SIDE; }
-    // With reduced motion the picture changes a few times, and all at once.
-    const rows = calm.matches ? SIDE : ROWS;
-    if (!calm.matches || steps >= goal || steps % 1000 < done) {
-      net.paint(row, rows);
-      row = (row + rows) % SIDE;
-      stale -= rows;
-      show(painting, net.bytes(net.picture(), DOTS * 4));
-      $('share').textContent = `${Math.floor(net.right() / DOTS * 100)}%`;
-    }
-    $('steps').textContent = count(steps);
-    $('speed').textContent = `${(spent / Math.max(steps, 1)).toFixed(1)} ms`;
+    // Slow at first, so that you can watch it learn.
+    const most = calm.matches ? 40 : 1 + (steps >> 5), from = performance.now();
+    const before = steps;
+    while (steps < STEPS && steps - before < most && performance.now() - from < 9) steps = program.learn(1);
+    spent += performance.now() - from;
+    if (steps >= STEPS || (!calm.matches && ++frames % 3 === 0)) { look(); if (written.length) read(); }
     tick();
   }
 
-  // Draws a line of round dabs from the last place of the pointer.
-  let last = null;
-  function dab(x, y) {
-    const color = Number(document.querySelector('[name=color]:checked').value);
-    for (let j = Math.max(0, Math.floor(y - BRUSH)); j < Math.min(SIDE, y + BRUSH); j++) {
-      for (let i = Math.max(0, Math.floor(x - BRUSH)); i < Math.min(SIDE, x + BRUSH); i++) {
-        if (near(i + 0.5, j + 0.5, x, y, BRUSH)) dots[j * SIDE + i] = color;
-      }
+  // The visitor's lines as pairs of bytes, the way the program knows digits.
+  function read() {
+    const pairs = [];
+    for (const line of written) {
+      if (pairs.length) pairs.push([LIFT, LIFT]);
+      let from = null;
+      line.forEach(([x, y], i) => {
+        const p = [x, y].map((v) => Math.round(Math.min(Math.max(v, 0), 1) * 200));
+        if (from && i < line.length - 1 && Math.hypot(p[0] - from[0], p[1] - from[1]) < 5) return;
+        pairs.push(p);
+        from = p;
+      });
     }
-  }
-  function stroke(event) {
-    const box = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - box.left) / box.width * SIDE, y = (event.clientY - box.top) / box.height * SIDE;
-    const [px, py] = last ?? [x, y];
-    const parts = Math.ceil(Math.hypot(x - px, y - py) / 1.5) || 1;
-    for (let p = 1; p <= parts; p++) dab(px + (x - px) * p / parts, py + (y - py) * p / parts);
-    last = [x, y];
-    changed(1500);
-  }
-  for (const canvas of [drawing, painting]) {
-    // A finger on the large picture scrolls the page; a mouse draws on it.
-    canvas.addEventListener('pointerdown', (event) => {
-      if (event.button || (canvas === painting && event.pointerType === 'touch')) return;
-      canvas.setPointerCapture(event.pointerId);
-      last = null;
-      stroke(event);
+    pairs.length = Math.min(pairs.length, 2048);
+    program.bytes(program.pad(), pairs.length * 2).set(pairs.flat());
+    const guess = program.read(pairs.length);
+    const likely = new Float32Array(program.bytes(program.odds(), 40).slice().buffer);
+    [...odds.children].forEach((column, d) => {
+      column.firstChild.style.height = `${(likely[d] * 100).toFixed(1)}%`;
+      column.classList.toggle('top-guess', d === guess);
     });
-    canvas.addEventListener('pointermove', (event) => { if (last) stroke(event); });
-    for (const end of ['pointerup', 'pointercancel']) canvas.addEventListener(end, () => { last = null; });
+    if (chosen !== guess) { chosen = guess; showWall(); }
+    const sure = Math.floor(likely[guess] * 100), like = guesses.reduce((n, g) => n + (g === guess), 0);
+    $('guess').textContent = `It reads a ${guess}${sure < 60 ? ', but it is not sure' : ''}. The wall lights up the ${like} digits that it reads as a ${guess}.`;
   }
-  painting.style.cursor = 'crosshair';
 
-  $('harbour').onclick = () => { draw(harbour); changed(2500); };
-  $('letter').onclick = () => { draw(letter); changed(2500); };
-  $('clear').onclick = () => { dots.fill(1); changed(1500); };
-  $('again').onclick = () => { if (net) begin(); };
+  function showPad() {
+    const view = fit(pad);
+    if (!view) return;
+    $('pad-hint').hidden = written.length > 0;
+    view.to.strokeStyle = INK;
+    view.to.lineWidth = view.width * 0.075;
+    view.to.lineCap = view.to.lineJoin = 'round';
+    view.to.beginPath();
+    for (const line of written) trace(view.to, line, view.width, view.height);
+    view.to.stroke();
+  }
 
-  draw(harbour);
-  takeColors();
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', takeColors);
-  const theme = new MutationObserver(takeColors);
-  theme.observe(document.documentElement, { attributeFilter: ['data-theme'] });
-  const sight = new IntersectionObserver(([entry]) => { seen = entry.isIntersecting; tick(); });
-  sight.observe(painting);
+  draws(pad, (x, y, starts) => {
+    if (starts) {
+      // After a pause it is a new digit.
+      if (performance.now() - lifted > 1300) written = [];
+      written.push([]);
+    }
+    written.at(-1).push([x, y]);
+    showPad();
+  }, () => { lifted = performance.now(); if (program) read(); });
+
+  function begin() {
+    if (!program.start(Math.floor(Math.random() * 2 ** 31))) throw new Error('out of memory');
+    [steps, spent, written, chosen] = [0, 0, [], null];
+    for (const column of odds.children) { column.firstChild.style.height = 0; column.classList.remove('top-guess'); }
+    showPad();
+    look();
+    tick();
+  }
+  $('again').onclick = () => { if (program) begin(); };
+
+  let across = 0;
+  new ResizeObserver(() => { if (wall.clientWidth !== across) { across = wall.clientWidth; showWall(); showPad(); } }).observe(wall);
+  new IntersectionObserver(([entry]) => { seen = entry.isIntersecting; tick(); }).observe($('digits'));
   document.addEventListener('visibilitychange', tick);
 
-  start('learn.wasm').then((program) => { net = program; begin(); }).catch((error) => {
+  function failed(error) {
     console.error(error);
-    painting.getContext('2d').drawImage(drawing, 0, 0);
-    document.querySelector('.painting figcaption').textContent = 'This browser cannot run the painter, so you see the drawing it learns from.';
+    $('guess').textContent = 'This browser cannot run the reader.';
+  }
+  whenNear(wall, () => {
+    start('digits.wasm').then((next) => {
+      if (!next.start(1)) throw new Error('out of memory');
+      program = next;
+      digits = unpack(new Uint8Array(program.memory.buffer, program.wall()));
+      showWall();
+      // It starts to learn when you can see the wall.
+      program = null;
+      whenNear(wall, () => { program = next; begin(); }, '-120px');
+    }).catch(failed);
   });
 }
 
@@ -222,7 +420,7 @@ function whenNear(element, then) {
     $('used').textContent = megabytes(used);
     $('whole-bar').style.width = `${whole / most * 100}%`;
     $('used-bar').style.width = `${used / most * 100}%`;
-    result.textContent = `${count(w)} × ${count(h)} pixels to ${count(sw)} × ${count(sh)} in ${count(Math.max(took, 1))} ms`;
+    result.textContent = `${count(w)} × ${count(h)} to ${count(sw)} × ${count(sh)} in ${count(Math.max(took, 1))} ms`;
   }
 
   function failed(error) {
@@ -233,6 +431,7 @@ function whenNear(element, then) {
   async function take(file) {
     if (!file) return;
     photo = new Uint8Array(await file.arrayBuffer());
+    $('photo-credit').hidden = true;
     await shrink();
   }
 
@@ -247,11 +446,10 @@ function whenNear(element, then) {
   }
   whenNear(drop, async () => {
     try {
-      const sample = new Uint8Array(await (await fetch('sample.jpg')).arrayBuffer());
+      const sample = new Uint8Array(await (await fetch('photo.jpg')).arrayBuffer());
       if (photo) return;
       photo = sample;
       await shrink();
-      result.textContent += '. The sample was drawn by a script.';
     } catch (error) { failed(error); }
   });
 }
@@ -272,7 +470,7 @@ whenNear($('stale'), async () => {
     await run('fast');
     $('stale-ran').textContent = 'Both programs ran in this page just now.';
   } catch (error) { console.error(error); }
-  const lines = document.querySelectorAll('.listing .line');
+  const lines = document.querySelectorAll('#stale .line');
   const notes = ['used here', 'allocated here', 'freed here'];
   [...message.matchAll(/main\.aye:(\d+)/g)].slice(0, 3).forEach(([, n], i) => {
     lines[n - 1].dataset.note = notes[i];
@@ -280,9 +478,19 @@ whenNear($('stale'), async () => {
   });
 });
 
-// ---- the service: docs/aye-compare.md, the references of P3.S4
+// ---- the numbers of Dweller, and of the service (docs/aye-compare.md, the
+// references of P3.S4)
 
 {
+  const row = (name, share, text, ours, more) => `<tr${ours ? ' class="ours"' : ''}${more ? ` title="${more}"` : ''}><th scope="row">${name}</th><td><i style="width:${(share * 100).toFixed(1)}%"></i></td><td>${text}</td></tr>`;
+
+  // browser/ of aye-lang/dweller at b3f80e4 (30 November 2026), its lines in
+  // .aye files that are not tests: 230,757.
+  const PARTS = [['page engine', 46045], ['JavaScript', 42777], ['CSS', 25484], ['windows', 21160], ['layout', 12515], ['network', 11138], ['for agents', 7301],
+    ['painting', 6490], ['renderer process', 6351], ['pictures', 5967], ['HTML', 4365], ['DOM', 4087], ['SVG', 3326], ['animation', 3156], ['fonts', 2817],
+    ['text encodings', 2686], ['audio', 2009], ['IndexedDB', 1848], ['WebAssembly', 1156], ['the rest', 20079]];
+  $('parts').innerHTML = PARTS.map(([name, lines]) => row(name, lines / PARTS[0][1], count(lines))).join('');
+
   const LANGUAGES = ['Aye', 'Zig', 'Rust', 'Go'];
   const runs = (all) => all.map((three) => `Runs: ${three.map(count).join(', ')}`);
   const bytes = (all) => all.map((n) => `${count(n)} bytes`);
@@ -290,15 +498,32 @@ whenNear($('stale'), async () => {
   const CHARTS = [
     { title: 'Requests a second', note: 'one item', show: count, values: [299086, 190551, 169248, 134859],
       more: runs([[299086, 317817, 253231], [188217, 211379, 190551], [180268, 167885, 169248], [134859, 133480, 144956]]) },
-    { title: 'Requests a second', note: 'a list of 1,000 items', show: count, values: [17043, 10609, 9297, 19872],
+    { title: 'Requests a second', note: '1,000 items', show: count, values: [17043, 10609, 9297, 19872],
       more: runs([[20843, 17043, 16899], [10609, 10823, 10290], [9306, 9297, 9079], [19961, 19872, 18416]]) },
     { title: 'Size of the program', note: 'less is better', show: size, values: [88704, 634248, 1451496, 5860576],
       more: bytes([88704, 634248, 1451496, 5860576]) },
     { title: 'Most memory in use', note: 'less is better', show: size, values: [8836, 20476, 10944, 18568].map((k) => k * 1024),
       more: bytes([8836, 20476, 10944, 18568].map((k) => k * 1024)) },
   ];
-  $('charts').innerHTML = CHARTS.map(({ title, note, show, values, more }) => `<table><caption>${title} <span>${note}</span></caption>${
-    values.map((v, i) => `<tr${i ? '' : ' class="ours"'}><th scope="row">${LANGUAGES[i]}</th><td><div tabindex="0" data-more="${more[i]}"><i style="width:${(v / Math.max(...values) * 74).toFixed(1)}%"></i><b>${show(v)}</b></div></td></tr>`).join('')}</table>`).join('');
+  $('charts').innerHTML = CHARTS.map(({ title, note, show, values, more }) => `<table class="bars"><caption>${title}<span>, ${note}</span></caption><tbody>${
+    values.map((v, i) => row(LANGUAGES[i], v / Math.max(...values), show(v), i === 0, more[i])).join('')}</tbody></table>`).join('');
+}
+
+// ---- the files: a long one opens to its full length
+
+for (const file of document.querySelectorAll('.file:not(.whole)')) {
+  const button = document.createElement('button');
+  const label = () => { button.textContent = file.classList.contains('open') ? 'Show less' : `Show all ${file.querySelectorAll('.line').length} lines`; };
+  file.classList.add('long');
+  button.type = 'button';
+  button.className = 'more';
+  button.onclick = () => {
+    const open = file.classList.toggle('open');
+    label();
+    if (!open) file.parentElement.scrollIntoView({ block: 'start' });
+  };
+  label();
+  file.append(button);
 }
 
 // ---- copying
