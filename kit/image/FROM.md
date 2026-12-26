@@ -28,7 +28,7 @@ and `jpeg.aye` names libjpeg's choices it follows; they are kept unchanged.
 | `gif.aye` | `browser/image/` | private, `Image` (P5.S3) |
 | `gif-size.aye` | `browser/image/` | none |
 | `check-side.aye`, `check-decode-bytes.aye`, `checked-size.aye` | `browser/image/` | none |
-| `tests.aye` | `browser/image/tests.aye` | fixture path, WebP and ICO tests removed |
+| `decoders_test.aye` | `browser/image/tests.aye` | renamed (see below); fixture path, WebP and ICO tests removed |
 | `decode-cap_test.aye` | `browser/image/decode-cap_test.aye` | natural size and WebP removed |
 | `header-size_test.aye` | `browser/image/header-size_test.aye` | threshold 140 to 110; dead `ico_` skip removed (P5.S3) |
 | `api_test.aye` | new in P5.S3 | tests of the API of decision 5 |
@@ -61,7 +61,10 @@ Not copied: `webp.aye`, `webp-size.aye`, `vp8.aye`, `vp8-size.aye`,
 - `header-size.aye`: the `Format.Webp` branch (`webpSize`) is removed.
 - `jpeg.aye`: `jpegOutput` no longer sets `natural_width` and
   `natural_height`; `jpegOrient` no longer computes and swaps them.
-- `tests.aye`: `FIXTURE_DIR` is `kit/image/testdata/` (from the repository
+- `decoders_test.aye`: `tests.aye` in dweller. A file named `*_test.aye` is
+  left out of a build that imports the package; under its old name its
+  `std.fs` kept `import image` from building for wasm32-freestanding.
+  `FIXTURE_DIR` is `kit/image/testdata/` (from the repository
   root, `aye test kit/image`); `readFixture` falls back to `testdata/`
   (`FIXTURE_DIR_HERE`, through the new `readFixtureIn`) so that
   `aye test .` inside `kit/image/` finds them too. The tests "webp lossless
@@ -110,11 +113,11 @@ Not copied: `webp.aye`, `webp-size.aye`, `vp8.aye`, `vp8-size.aye`,
   libjpeg does).
 - `jpeg-store-scaled.aye`, `jpeg-box.aye`: the box is `sx` by `sy`, not
   square (4:2:2 and 4:4:0 chroma).
-- `gif.aye`, `inflate.aye`, `jpeg.aye`, `png.aye`, `tests.aye`: no
+- `gif.aye`, `inflate.aye`, `jpeg.aye`, `png.aye`, `decoders_test.aye`: no
   blank line between the file's header comment and its first `import`,
   so that `aye doc --signatures image` (which prints a leading comment
   block followed by a blank line as the file's documentation) shows the
-  API only. The comments' words are unchanged, except `tests.aye`, which
+  API only. The comments' words are unchanged, except `decoders_test.aye`, which
   names where `make_fixtures.py` lives.
 - `header-size_test.aye`: the skip of `ico_` names is removed (no fixture
   has one).

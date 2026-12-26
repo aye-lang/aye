@@ -19,6 +19,9 @@
 //! - `image_bad_inputs_asan` (Linux): the tests of `kit/image/testdata/bad/`
 //!   (`bad_test.aye`) built with AddressSanitizer: every bad file gives its
 //!   error with no out-of-bounds access or leak that the sanitizer sees.
+//! - `packages_check_for_wasm`: a program that imports the image or the
+//!   tensor package passes `aye check --target wasm32-freestanding`, as the
+//!   programs of `site/demos` need.
 //! - `image_doc_signatures`: in such an app, `aye doc --signatures image`
 //!   prints the API of decision 5 (`docs/decisions.md`, "The image package
 //!   (P5)") and nothing else public, each declaration under a `///` line.
@@ -199,6 +202,37 @@ fn image_path_dependency() {
     let (out, err, ok) = app.aye(&["doc", "--signatures", "image"]);
     assert!(ok, "aye doc failed:\n{out}{err}");
     assert!(out.contains("fn decode("), "no `decode` in:\n{out}");
+}
+
+/// Programs for the browser can use the packages. wasm32-freestanding has no
+/// files: a test file that is not named `*_test.aye` is compiled into the
+/// program, and its `std.fs` is an error there.
+#[test]
+fn packages_check_for_wasm() {
+    let programs = [
+        (
+            "image",
+            "import image\n\npub fn main() {\n    @println(image.fit(image.Size { width: 40, height: 30 }, 20).width)\n}\n",
+        ),
+        (
+            "tensor",
+            "import tensor\n\npub fn main() {\n    var rng = tensor.Rng.init(1)\n    @println(rng.uniform(0.0, 1.0))\n}\n",
+        ),
+    ];
+    for (name, main) in programs {
+        let app = TempApp::new(&format!("{name}-wasm"));
+        std::fs::write(
+            app.dir.join("aye.toml"),
+            format!(
+                "name = \"app\"\n\n[deps]\n{name} = {{ path = \"{}\" }}\n",
+                root().join("kit").join(name).display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(app.dir.join("main.aye"), main).unwrap();
+        let (out, err, ok) = app.aye(&["check", "--target", "wasm32-freestanding", "."]);
+        assert!(ok, "{name}: aye check failed:\n{out}{err}");
+    }
 }
 
 /// The public names of the image package (decision 5's draft, as far as

@@ -37,6 +37,9 @@ may still change between minor versions.
   body changes `r`.
 - `_ = [2]i64{ 1, 2 }` compiles, and a value dropped with `_ =` no longer
   makes clang print a warning.
+- A program for `wasm32-freestanding` can import the image package. A test
+  file of the package was compiled into the program, and its `std.fs` is not
+  available there.
 
 ## [0.2.0] - 2026-12-25
 
