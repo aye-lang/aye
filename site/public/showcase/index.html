@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aye showcase</title>
+<meta name="description" content="Programs written in Aye, three of them running on this page: a neural network that paints, a photo shrinker, and a stale pointer caught on the line that uses it.">
+<link rel="canonical" href="https://ayelang.dev/showcase/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ayelang.dev/showcase/">
+<meta property="og:site_name" content="Aye">
+<meta property="og:title" content="An Aye program is painting this harbour">
+<meta property="og:description" content="Programs written in Aye, three of them running on the page: a neural network that paints, a photo shrinker, and a stale pointer caught on the line that uses it.">
+<meta property="og:image" content="https://ayelang.dev/showcase/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A harbour with a boat, a sun and hills, painted by a neural network written in Aye.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#86c9e3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#17365a" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="https://ayelang.dev/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="showcase.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="in">
+    <a class="brand" href="https://ayelang.dev/"><svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="7"/><circle cx="14.5" cy="18" r="6"/><path d="M20.5 11v13.5"/></svg>Aye</a>
+    <nav aria-label="Site">
+      <a href="https://ayelang.dev/#install">Install</a>
+      <a href="https://ayelang.dev/#tour">Tour</a>
+      <a href="https://ayelang.dev/std/">Library</a>
+      <a href="https://github.com/aye-lang/aye">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" aria-labelledby="title">
+  <div class="in">
+    <div class="words">
+      <h1 id="title">An Aye program is painting this harbour</h1>
+      <p>It runs in your browser: a small neural network in a 34 KB WebAssembly file. It looks at random dots of a drawing and learns to paint all of it. Change the drawing and it learns yours.</p>
+    </div>
+    <figure class="painting">
+      <canvas id="painting" width="96" height="96" role="img" aria-label="What the network paints"></canvas>
+      <figcaption>
+        <span><b id="share">0%</b> of the dots right</span>
+        <span><b id="steps">0</b> steps learned</span>
+        <span><b id="speed">0 ms</b> a step</span>
+      </figcaption>
+    </figure>
+    <div class="tools">
+      <canvas id="drawing" width="96" height="96" role="img" aria-label="The drawing that the network learns"></canvas>
+      <div>
+        <h2>Draw here</h2>
+        <div class="swatches" role="radiogroup" aria-label="Color to draw with">
+          <label><input type="radio" name="color" value="0"><i></i><span>Sea</span></label>
+          <label><input type="radio" name="color" value="1"><i></i><span>Sky</span></label>
+          <label><input type="radio" name="color" value="2"><i></i><span>Sail</span></label>
+          <label><input type="radio" name="color" value="3"><i></i><span>Sun</span></label>
+          <label><input type="radio" name="color" value="4" checked><i></i><span>Boat</span></label>
+          <label><input type="radio" name="color" value="5"><i></i><span>Hill</span></label>
+        </div>
+        <div class="row">
+          <button id="harbour" type="button">Harbour</button>
+          <button id="letter" type="button">Letter</button>
+          <button id="clear" type="button">Clear</button>
+          <button id="again" type="button">Learn again</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="photo" aria-labelledby="photo-title">
+  <div class="in two">
+    <div class="words">
+      <h2 id="photo-title">Shrink a 12-megapixel photo without holding it in memory</h2>
+      <p>The <code>image</code> package reads PNG, JPEG and GIF. It makes a JPEG smaller while it decodes it, so the full picture never exists. The same code runs on a server or, as here, on the device.</p>
+      <div class="row">
+        <label class="button"><input id="file" type="file" accept="image/jpeg,image/png,image/gif">Choose a photo</label>
+        <div class="sizes" role="radiogroup" aria-label="Longest side of the small picture">
+          <label><input type="radio" name="side" value="160"><span>160 px</span></label>
+          <label><input type="radio" name="side" value="320"><span>320 px</span></label>
+          <label><input type="radio" name="side" value="640" checked><span>640 px</span></label>
+        </div>
+      </div>
+      <dl class="memory">
+        <div><dt>The picture's pixels</dt><dd><i id="whole-bar" style="width:100%"></i><b id="whole">48 MB</b></dd></div>
+        <div class="ours"><dt>All the memory of the program</dt><dd><i id="used-bar" style="width:52%"></i><b id="used">25 MB</b></dd></div>
+      </dl>
+      <p class="fine">Your photo stays in this page. Nothing is uploaded.</p>
+    </div>
+    <figure class="photo" id="drop">
+      <canvas id="thumb" width="640" height="480" role="img" aria-label="The small picture"></canvas>
+      <figcaption id="photo-result" role="status">The sample is a JPEG of 4,000 × 3,000 pixels, drawn by a script.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="stale" class="sea" aria-labelledby="stale-title">
+  <div class="in two">
+    <div class="words">
+      <h2 id="stale-title">Catch a stale pointer on the line that uses it</h2>
+      <p><code>top</code> points into a list. The list grows, moves to a bigger block of memory and frees the old one. <code>top</code> still points there.</p>
+      <h3>In debug mode, the default of <code>aye run</code></h3>
+      <pre class="screen" id="debug-out">best score: main.aye:19:5: panic: use after free: memory allocated at std/list/list.aye:102:39 (called from main.aye:13:5) and freed at std/list/list.aye:102:39 (called from main.aye:16:9) is used here</pre>
+      <h3>In fast mode, for release</h3>
+      <pre class="screen" id="fast-out">best score: 0</pre>
+      <p>The best score is 9000. Fast mode prints a wrong one without a word, as C would. Debug mode stops there and names the three lines. <span id="stale-ran">Both outputs are recorded.</span></p>
+      <p class="fine">This check is newer than v0.2.0 and comes with the next release.</p>
+    </div>
+    <figure class="listing">
+      <figcaption>main.aye</figcaption>
+<pre class="code" data-sample="demos/stale/main.aye" data-lines><code><span class="line" data-n="1"><span class="k">import</span> std.heap.<span class="t">General</span></span><span class="line" data-n="2"><span class="k">import</span> std.list.<span class="t">List</span></span><span class="line" data-n="3"></span><span class="line" data-n="4"><span class="k">fn</span> <span class="f">best</span>(scores: *<span class="t">List</span>(<span class="t">i64</span>)) *<span class="t">i64</span> {</span><span class="line" data-n="5">    <span class="k">return</span> &amp;scores.items()[<span class="n">0</span>]</span><span class="line" data-n="6">}</span><span class="line" data-n="7"></span><span class="line" data-n="8"><span class="k">pub</span> <span class="k">fn</span> <span class="f">main</span>() !<span class="t">void</span> {</span><span class="line" data-n="9">    <span class="k">var</span> gpa = <span class="t">General</span>.init()</span><span class="line" data-n="10">    <span class="k">defer</span> gpa.deinit()</span><span class="line" data-n="11">    <span class="k">var</span> scores = <span class="t">List</span>(<span class="t">i64</span>).init(gpa.allocator())</span><span class="line" data-n="12">    <span class="k">defer</span> scores.deinit()</span><span class="line" data-n="13">    <span class="k">try</span> scores.append(<span class="n">9000</span>)</span><span class="line" data-n="14">    <span class="k">let</span> top = best(&amp;scores)</span><span class="line" data-n="15">    <span class="k">for</span> i <span class="k">in</span> (<span class="n">0</span> <span class="k">as</span> <span class="t">i64</span>)..<span class="n">64</span> {</span><span class="line" data-n="16">        <span class="k">try</span> scores.append(i)</span><span class="line" data-n="17">    }</span><span class="line" data-n="18">    <span class="b">@print</span>(<span class="s">"best score: "</span>)</span><span class="line" data-n="19">    <span class="b">@println</span>(top.*)</span><span class="line" data-n="20">}</span></code></pre>
+    </figure>
+  </div>
+</section>
+
+<section id="dweller" class="sun" aria-labelledby="dweller-title">
+  <div class="in two">
+    <div class="words">
+      <h2 id="dweller-title">Dweller, a web browser in 230,000 lines of Aye</h2>
+      <p>It has its own HTML and CSS, layout, painting and JavaScript engine. People use it in a window. AI agents read its pages as text, or drive it over MCP.</p>
+      <p>The picture is a window of Dweller with our home page.</p>
+      <p><a class="button" href="https://github.com/aye-lang/dweller">See its source</a></p>
+      <p class="fine">232,402 lines on 30 November 2026, its tests not counted.</p>
+    </div>
+    <figure class="shot"><img src="dweller.webp" width="720" height="600" alt="A window of the Dweller browser with the home page of ayelang.dev" loading="lazy"></figure>
+  </div>
+</section>
+
+<section id="service" aria-labelledby="service-title">
+  <div class="in">
+    <div class="words wide">
+      <h2 id="service-title">A JSON service in an 89 KB file</h2>
+      <p>One small service, written by hand in four languages. It keeps items in memory and reads and writes them as JSON over HTTP. Go is ahead when the answer is a list of 1,000 items; Aye is ahead on the rest.</p>
+    </div>
+    <div class="charts" id="charts"></div>
+    <p class="fine">Measured on 3 December 2026 on one cloud machine with 4 cores, which the load generator <code>wrk</code> shared. Speeds are the median of three runs. No disk, database or TLS. Another program in the same language would give other numbers. <a href="https://github.com/aye-lang/aye/blob/main/docs/aye-compare.md">The method and every run</a></p>
+  </div>
+</section>
+
+<section id="start" class="sea" aria-labelledby="start-title">
+  <div class="in two">
+    <div class="words">
+      <h2 id="start-title">Make the next one</h2>
+      <h3>Install Aye on macOS or Linux</h3>
+      <div class="copy"><pre class="screen">curl -fsSL https://ayelang.dev/install.sh | sh</pre><button type="button">Copy</button></div>
+      <h3>Give your AI agent one line</h3>
+      <div class="copy"><pre class="screen">Run `aye spec` and read it before you write any Aye. Check your code with `aye check --json` and fix every error before you run it.</pre><button type="button">Copy</button></div>
+    </div>
+    <div>
+      <h3>Read the programs of this page</h3>
+      <ul class="links">
+        <li><a href="https://github.com/aye-lang/aye/blob/main/site/demos/learn/main.aye">The painter</a><span>on the <code>tensor</code> package</span></li>
+        <li><a href="https://github.com/aye-lang/aye/blob/main/site/demos/photo/main.aye">The photo shrinker</a><span>on the <code>image</code> package</span></li>
+        <li><a href="https://github.com/aye-lang/aye/blob/main/tests/eval/rest_json/solution.aye">The JSON service</a><span>on the standard library alone</span></li>
+        <li><a href="https://github.com/aye-lang/aye/tree/main/kit/examples/sqlite-value">A JSON API on SQLite</a><span>C headers, imported as they are</span></li>
+        <li><a href="https://github.com/aye-lang/aye/tree/main/framework/examples/pages">A website</a><span>pages from the server, islands in wasm</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="sea">
+  <div class="in">
+    <p>Aye is free and open source, under MIT or Apache-2.0.</p>
+    <p><a href="https://ayelang.dev/">Home</a> <a href="https://github.com/aye-lang/aye">GitHub</a> <a href="https://github.com/aye-lang/aye/discussions">Discussions</a></p>
+  </div>
+</footer>
+<script type="module" src="showcase.js"></script>
+</body>
+</html>

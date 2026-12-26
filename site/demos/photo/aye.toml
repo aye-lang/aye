@@ -1,0 +1,4 @@
+name = "photo"
+
+[deps]
+image = { path = "../../../kit/image" }

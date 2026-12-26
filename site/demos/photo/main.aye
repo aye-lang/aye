@@ -1,0 +1,73 @@
+// The thumbnailer of the showcase page: the page writes the bytes of a PNG,
+// JPEG or GIF file into `room`, `shrink` decodes and scales it, and the page
+// shows the pixels.
+
+import image
+import std.heap.General
+import std.mem.Allocator
+
+var heap: ?General = null
+var file: []mut u8 = []mut u8{}
+var pixels: []mut u8 = []mut u8{}
+var full = image.Size { width: 0, height: 0 }
+var small = image.Size { width: 0, height: 0 }
+
+fn memory() Allocator {
+    if heap == null {
+        heap = General.init()
+    }
+    return (&mut heap.?).allocator()
+}
+
+// Scales the file's picture to at most `max_side`. A JPEG is scaled while it
+// is decoded, so that twelve megapixels never exist in memory.
+fn make(alloc: Allocator, max_side: usize) image.ImageError!void {
+    full = try image.dimensions(file)
+    let thumb = try image.thumbnail(alloc, file, max_side)
+    defer thumb.deinit(alloc)
+    let rgba = try image.convert(alloc, &thumb, image.Layout.Rgba)
+    small = image.Size { width: rgba.width, height: rgba.height }
+    pixels = rgba.pixels
+}
+
+/// Memory for a file of `len` bytes; null when there is none.
+pub extern fn room(len: usize) ?[*]u8 {
+    let alloc = memory()
+    alloc.free(file)
+    file = []mut u8{}
+    file = alloc.alloc(0 as u8, len) catch |_| {
+        return null
+    }
+    return file.ptr
+}
+
+/// Makes the thumbnail: 0, or 1 out of memory, 2 a broken file, 3 a kind of
+/// file that it does not read.
+pub extern fn shrink(max_side: usize) i32 {
+    let alloc = memory()
+    alloc.free(pixels)
+    pixels = []mut u8{}
+    make(alloc, max_side) catch |e| {
+        return match e {
+            .OutOfMemory => 1
+            .Invalid => 2
+            .Unsupported => 3
+        }
+    }
+    return 0
+}
+
+/// The thumbnail, `size(2)` x `size(3)` RGBA pixels.
+pub extern fn result() [*]u8 {
+    return pixels.ptr
+}
+
+/// Width (0) and height (1) of the picture, and of the thumbnail (2 and 3).
+pub extern fn size(which: i32) usize {
+    return match which {
+        0 => full.width
+        1 => full.height
+        2 => small.width
+        _ => small.height
+    }
+}

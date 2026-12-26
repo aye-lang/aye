@@ -1,9 +1,9 @@
 # ayelang.dev
 
 The language's website: static files in `public/`, served by a Cloudflare
-Worker with static assets (`wrangler.toml`). Plain HTML and CSS, no
-JavaScript. One build step, `build.sh`, writes the std reference into
-`public/std/` (not committed).
+Worker with static assets (`wrangler.toml`). Plain HTML and CSS; only the
+showcase page has JavaScript. One build step, `build.sh`, writes the std
+reference into `public/std/` (not committed).
 
 `public/install.sh` is the one-line installer (card A6), served at
 https://ayelang.dev/install.sh: `curl -fsSL https://ayelang.dev/install.sh | sh`.
@@ -32,6 +32,26 @@ Exit 0 means: every `samples/*.aye` passes `aye check`; every code block in
 `public/index.html` equals its sample and every sample is on the page
 (`highlight.py --check`); and no stale wording (the old browser name, "no public
 repository", "pre-release", ...) is left in `public/`.
+
+## The showcase
+
+`public/showcase/` runs Aye programs in the visitor's browser. Their sources
+are in `demos/`: `learn` (a network on `kit/tensor` that paints a drawing),
+`photo` (thumbnails with `kit/image`) and `stale` (a stale pointer, in debug
+and in fast mode). The compiled `.wasm` files are committed, so a deploy needs
+no clang for wasm32. After a change to `demos/`, the two packages or the
+compiler's messages:
+
+```sh
+sh site/demos/build.sh        # needs a clang that targets wasm32
+node site/demos/check.mjs     # runs the .wasm files and checks their answers
+```
+
+`sample.jpg` was drawn by a script, `dweller.webp` is a window of Dweller with
+`public/index.html` (`dweller URL --frames 40 --save OUT.png`), `og.jpg` is
+the top of the page, and `outfit.woff2` is the Outfit typeface (SIL Open Font
+License, `outfit-LICENSE.txt`). The numbers of the JSON service are the
+references of P3.S4 in `docs/aye-compare.md`.
 
 ## Preview
 

@@ -1,0 +1,215 @@
+// The painter of the showcase page: a small network learns the drawing that
+// the page writes into `drawing()`, from random pixels, and `paint` shows
+// what it has learned so far.
+
+import std.heap.Arena
+import std.heap.General
+import std.math
+import std.mem.Allocator
+import tensor.Adam
+import tensor.Param
+import tensor.Rng
+import tensor.Tape
+import tensor.Var
+
+let SIDE: usize = 96
+let PIXELS: usize = 9216
+let WAVES: usize = 24
+let INPUTS: usize = 48
+let HIDDEN: usize = 64
+let COLORS: usize = 6
+let BATCH: usize = 256
+
+struct Painter {
+    alloc: Allocator
+    rng: Rng
+    // What the network sees of each pixel: waves of several lengths.
+    waves: []mut f32
+    drawing: []mut u8
+    palette: []mut u8
+    picture: []mut u8
+    layers: []*mut Param
+    adam: Adam
+    tape: Tape
+    batch: []mut f32
+    labels: []mut u32
+    // For each pixel, 1 if its likeliest color was the drawing's.
+    right: []mut u8
+}
+
+var heap: ?General = null
+// Holds all of the painter but its tape, whose memory comes and goes.
+var arena: ?Arena = null
+var painter: ?*mut Painter = null
+
+fn layer(alloc: Allocator, rows: usize, cols: usize, rng: *mut Rng) !*mut Param {
+    return alloc.create(try Param.init(alloc, rows, cols, rng))
+}
+
+// `sin` and `cos` of each pixel's place along WAVES random directions, so
+// that a small network can draw an edge.
+fn makeWaves(alloc: Allocator, rng: *mut Rng) ![]mut f32 {
+    let waves = try alloc.alloc(0.0 as f32, PIXELS * INPUTS)
+    for w in 0..WAVES {
+        let reach = 1.0 + 11.0 * (w as f64 / WAVES as f64)
+        let turn = rng.uniform(0.0, 6.2831853) as f64
+        let dx = reach * math.cos(turn)
+        let dy = reach * math.sin(turn)
+        for i in 0..PIXELS {
+            let x = (i % SIDE) as f64 / SIDE as f64 - 0.5
+            let y = (i / SIDE) as f64 / SIDE as f64 - 0.5
+            let at = x * dx + y * dy
+            waves[i * INPUTS + 2 * w] = math.sin(at) as f32
+            waves[i * INPUTS + 2 * w + 1] = math.cos(at) as f32
+        }
+    }
+    return waves
+}
+
+fn make(alloc: Allocator, tape: Tape, seed: u64) !*mut Painter {
+    var rng = Rng.init(seed)
+    let waves = try makeWaves(alloc, &mut rng)
+    let first: *mut Param = try layer(alloc, INPUTS, HIDDEN, &mut rng)
+    let layers = try alloc.alloc(first, 6)
+    layers[1] = try layer(alloc, 1, HIDDEN, &mut rng)
+    layers[2] = try layer(alloc, HIDDEN, HIDDEN, &mut rng)
+    layers[3] = try layer(alloc, 1, HIDDEN, &mut rng)
+    layers[4] = try layer(alloc, HIDDEN, COLORS, &mut rng)
+    layers[5] = try layer(alloc, 1, COLORS, &mut rng)
+    return alloc.create(Painter {
+        alloc: alloc,
+        rng: rng,
+        waves: waves,
+        drawing: try alloc.alloc(0 as u8, PIXELS),
+        palette: try alloc.alloc(0 as u8, COLORS * 3),
+        picture: try alloc.alloc(255 as u8, PIXELS * 4),
+        layers: layers,
+        adam: try Adam.init(alloc, layers, 0.004),
+        tape: tape,
+        batch: try alloc.alloc(0.0 as f32, BATCH * INPUTS),
+        labels: try alloc.alloc(0 as u32, BATCH),
+        right: try alloc.alloc(0 as u8, PIXELS),
+    })
+}
+
+// For each row of `x`, a score per color.
+fn scores(p: *mut Painter, x: []f32, rows: usize) !Var {
+    var h = try p.tape.input(x, rows, INPUTS)
+    for l in 0..3 {
+        let w = try p.tape.param(p.layers[2 * l])
+        let b = try p.tape.param(p.layers[2 * l + 1])
+        h = try (try h.matmul(w)).addRow(b)
+        if l < 2 {
+            h = try h.relu()
+        }
+    }
+    return h
+}
+
+fn step(p: *mut Painter) !f32 {
+    for i in 0..BATCH {
+        let at = math.minOf(usize, PIXELS - 1, (p.rng.uniform(0.0, 1.0) * PIXELS as f32) as usize)
+        p.labels[i] = p.drawing[at] as u32
+        for j in 0..INPUTS {
+            p.batch[i * INPUTS + j] = p.waves[at * INPUTS + j]
+        }
+    }
+    defer p.tape.reset()
+    let out = try scores(p, p.batch, BATCH)
+    let loss = try out.crossEntropy(p.labels)
+    let value = loss.value()[0]
+    try p.tape.backward(loss)
+    p.adam.step()
+    return value
+}
+
+fn paintRows(p: *mut Painter, from: usize, rows: usize) !void {
+    defer p.tape.reset()
+    let begin = from * SIDE
+    let count = rows * SIDE
+    let out = try scores(p, p.waves[begin * INPUTS..(begin + count) * INPUTS], count)
+    let s = out.value()
+    for i in 0..count {
+        var top = s[i * COLORS]
+        var best: usize = 0
+        for c in 1..COLORS {
+            if s[i * COLORS + c] > top {
+                top = s[i * COLORS + c]
+                best = c
+            }
+        }
+        p.right[begin + i] = if best == p.drawing[begin + i] as usize { 1 } else { 0 }
+        // The mean of the colors, each weighted by how sure the network is.
+        var total: f64 = 0.0
+        var mix = [3]f64{0.0, ..}
+        for c in 0..COLORS {
+            let weight = math.exp((s[i * COLORS + c] - top) as f64)
+            total += weight
+            for k in 0..3 {
+                mix[k] += weight * p.palette[c * 3 + k] as f64
+            }
+        }
+        for k in 0..3 {
+            p.picture[(begin + i) * 4 + k] = (mix[k] / total) as u8
+        }
+    }
+}
+
+/// Makes a new network with random weights, in the memory of the last one;
+/// false when memory runs out.
+pub extern fn start(seed: u32) bool {
+    if heap == null {
+        heap = General.init()
+        arena = Arena.init((&mut heap.?).allocator())
+    }
+    if painter != null {
+        painter.?.tape.deinit()
+        painter = null
+    }
+    (&mut arena.?).reset()
+    let tape = Tape.init((&mut heap.?).allocator())
+    painter = make((&mut arena.?).allocator(), tape, seed as u64) catch |_| {
+        return false
+    }
+    return true
+}
+
+/// The drawing to learn: a color number for each of the 96 x 96 pixels.
+pub extern fn drawing() [*]u8 {
+    return painter.?.drawing.ptr
+}
+
+/// The six colors, as red, green and blue bytes.
+pub extern fn palette() [*]u8 {
+    return painter.?.palette.ptr
+}
+
+/// What the network paints, 96 x 96 RGBA pixels.
+pub extern fn picture() [*]u8 {
+    return painter.?.picture.ptr
+}
+
+/// Learns from `steps` batches of 256 pixels; the last loss.
+pub extern fn train(steps: i32) f32 {
+    var last: f32 = -1.0
+    for i in 0..steps {
+        last = step(painter.?) catch |_| {
+            return -1.0
+        }
+    }
+    return last
+}
+
+/// Paints `rows` rows from row `from` on.
+pub extern fn paint(from: i32, rows: i32) {
+    paintRows(painter.?, from as usize, rows as usize) catch |_| {}
+}
+
+/// How many of the 9,216 pixels had the right color when they were painted.
+pub extern fn right() i32 {
+    var n: i32 = 0
+    for r in painter.?.right {
+        n += r as i32
+    }
+    return n
+}
