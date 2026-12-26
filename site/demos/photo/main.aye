@@ -7,7 +7,7 @@ import std.heap.General
 import std.mem.Allocator
 
 // Scales the file's picture to at most `max_side`. A JPEG is scaled while it
-// is decoded, so that twelve megapixels never exist in memory.
+// is decoded, so the whole picture never exists in memory.
 fn make(alloc: Allocator, max_side: usize) image.ImageError!void {
     full = try image.dimensions(file)
     let thumb = try image.thumbnail(alloc, file, max_side)

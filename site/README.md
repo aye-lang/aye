@@ -48,6 +48,10 @@ python3 site/highlight.py     # the page shows the sources
 node site/demos/check.mjs     # runs the .wasm files and checks their answers
 ```
 
+The committed files come from the clang of wasi-sdk 34 (23.1.0); another
+version gives other bytes. `stale-debug.wasm` changes with every build, but
+only in its debug information.
+
 The page is grey on purpose: a color on it comes from a running program.
 
 Where the other files come from:
